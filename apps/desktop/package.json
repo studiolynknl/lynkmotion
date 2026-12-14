@@ -1,0 +1,27 @@
+{
+  "name": "@lynkmotion/desktop",
+  "productName": "Lynk Motion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Lynk Motion for Windows: the studio as a desktop app with bundled tools and automatic updates.",
+  "author": "Studio Lynk",
+  "homepage": "https://github.com/studiolynknl/lynkmotion",
+  "scripts": {
+    "bundle": "node scripts/bundle.mjs",
+    "start": "node scripts/bundle.mjs && electron dist/main.cjs"
+  },
+  "dependencies": {
+    "@lynkmotion/cli": "workspace:*",
+    "@lynkmotion/core": "workspace:*",
+    "@lynkmotion/engine": "workspace:*",
+    "electron-updater": "^6.6.2",
+    "playwright-core": "1.63.0"
+  },
+  "devDependencies": {
+    "electron": "^39.2.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.0"
+  }
+}

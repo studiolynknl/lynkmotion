@@ -131,6 +131,26 @@ describe('studio (e2e)', () => {
     expect(h).toBe(52);
   });
 
+  it('reserves room for native window controls only inside the desktop app', async () => {
+    const pad = () => page.evaluate(() => {
+      const c = getComputedStyle(document.querySelector('header.topbar')!);
+      return { left: c.paddingLeft, right: c.paddingRight };
+    });
+    expect(await pad()).toEqual({ left: '16px', right: '16px' });
+    const win = await (await getBrowser()).newPage({ viewport: { width: 1600, height: 1000 } });
+    await win.addInitScript(() => { (window as unknown as { lynkDesktop: unknown }).lynkDesktop = { platform: 'win32' }; });
+    await win.goto(srv.url);
+    await win.waitForSelector('header.topbar');
+    expect(await win.evaluate(() => getComputedStyle(document.querySelector('header.topbar')!).paddingRight)).toBe('138px');
+    await win.close();
+    const mac = await (await getBrowser()).newPage({ viewport: { width: 1600, height: 1000 } });
+    await mac.addInitScript(() => { (window as unknown as { lynkDesktop: unknown }).lynkDesktop = { platform: 'darwin' }; });
+    await mac.goto(srv.url);
+    await mac.waitForSelector('header.topbar');
+    expect(await mac.evaluate(() => getComputedStyle(document.querySelector('header.topbar')!).paddingLeft)).toBe('76px');
+    await mac.close();
+  });
+
   it('moves a clip by dragging it on the timeline', async () => {
     const box = (await page.locator(`[data-testid=clip-${ids.text}]`).boundingBox())!;
     const zoom = await page.evaluate(() => Number((document.querySelector('input.zoom') as HTMLInputElement).value));
@@ -314,7 +334,12 @@ describe('studio (e2e)', () => {
       return { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f };
     });
     const at = await centre();
-    await page.mouse.move(at.x, at.y);
+    // The handle centre is fractional at fit zoom, but mouse events carry integer pixels, and zooming from
+    // fit (about 0.25) to 200% magnifies a sub-pixel gap by 8x or more. So the pointer sits on a rounded
+    // point and the expectation is computed from that same point: the layout of the stage does not matter.
+    const pointer = { x: Math.round(at.x), y: Math.round(at.y) };
+    const before = (await page.locator('[data-testid=viewer-canvas]').boundingBox())!.width;
+    await page.mouse.move(pointer.x, pointer.y);
     await page.keyboard.down('Control');
     for (let i = 0; i < 6 && (await page.inputValue('[data-testid=zoom]')) !== '2'; i++) {
       await page.mouse.wheel(0, -100);
@@ -327,8 +352,9 @@ describe('studio (e2e)', () => {
     expect(canvas.width).toBeCloseTo(2 * p.settings.width, -1);
     // Zooming keeps the point under the pointer: the handle is still there, outside the frame.
     const now = await centre();
-    expect(Math.abs(now.x - at.x)).toBeLessThan(8);
-    expect(Math.abs(now.y - at.y)).toBeLessThan(8);
+    const k = canvas.width / before;
+    expect(Math.abs(now.x - (pointer.x + (at.x - pointer.x) * k))).toBeLessThan(1);
+    expect(Math.abs(now.y - (pointer.y + (at.y - pointer.y) * k))).toBeLessThan(1);
     expect(now.x).toBeGreaterThan(canvas.x + canvas.width);
     const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.getAttribute('data-testid'), [now.x, now.y]);
     expect(hit).toBe('handle-e');

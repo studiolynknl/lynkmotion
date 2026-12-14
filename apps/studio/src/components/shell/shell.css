@@ -12,7 +12,7 @@
   user-select: none;
 }
 .topbar--solid { background: var(--bg-100); }
-.topbar button, .topbar a, .topbar input, .topbar select, .topbar-project { -webkit-app-region: no-drag; }
+.topbar button, .topbar a, .topbar input, .topbar select { -webkit-app-region: no-drag; }
 .topbar-left { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .topbar-sep { color: var(--text-dim-glass); }
 .topbar-project { color: var(--text-dim-glass); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

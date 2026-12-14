@@ -89,8 +89,28 @@ async function editorBoxes(p: Page): Promise<Record<string, Box | null>> {
 const overlaps = (a: Box, b: Box) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
 const inside = (a: Box, b: Box) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.x + b.w + 0.5 && a.y + a.h <= b.y + b.h + 0.5;
 
+/** Wait until the video has a real size (> 1 px) that holds still across two animation frames. */
+async function waitForStableCanvas(p: Page) {
+  const stable = () => p.evaluate(() => new Promise<boolean>((resolve) => {
+    const c = document.querySelector('[data-testid=viewer-canvas]');
+    if (!c) { resolve(false); return; }
+    const a = c.getBoundingClientRect();
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const b = c.getBoundingClientRect();
+      resolve(a.width > 1 && a.height > 1 && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
+    }));
+  }));
+  // A plain loop, not expect.poll: this also runs in beforeAll hooks.
+  const end = Date.now() + 10_000;
+  while (!(await stable())) {
+    if (Date.now() > end) throw new Error('the video never got a stable size');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
 /** Every panel inside the window, no two overlapping, the video whole inside its stage and clear of its tools. */
 async function expectEditorFits(p: Page, width: number, height: number, aspect: number) {
+  await waitForStableCanvas(p);
   const b = await editorBoxes(p);
   const win = { x: 0, y: 0, w: width, h: height };
   const panels = ['topbar', 'rail', 'viewer', 'inspector', 'timeline'] as const;
@@ -224,7 +244,6 @@ describe('studio (e2e)', () => {
     const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
     await p.goto(srv.url);
     await p.waitForSelector('[data-testid=viewer-canvas]');
-    await p.waitForTimeout(300);
     await expectEditorFits(p, 1440, 900, 9 / 16);
     await p.close();
   });
@@ -233,7 +252,6 @@ describe('studio (e2e)', () => {
     const p = await (await getBrowser()).newPage({ viewport: { width: 1100, height: 700 } });
     await p.goto(srv.url);
     await p.waitForSelector('[data-testid=viewer-canvas]');
-    await p.waitForTimeout(300);
     await expectEditorFits(p, 1100, 700, 9 / 16);
     // her frame is behind the editor
     await expect.poll(() => p.isVisible('.backdrop-frame'), { timeout: 5000 }).toBe(true);
@@ -634,7 +652,7 @@ describe('editor layout, 4:5 at 1280x800 (e2e)', () => {
     await p45.goto(srv45.url);
     await p45.waitForSelector('[data-testid=viewer-canvas]');
     await p45.waitForSelector('[data-testid=clip-c_text]');
-    await p45.waitForTimeout(300);
+    await waitForStableCanvas(p45);
   });
 
   afterAll(async () => {
@@ -655,7 +673,6 @@ describe('editor layout, 4:5 at 1280x800 (e2e)', () => {
     const p = await (await getBrowser()).newPage({ viewport: { width: 1100, height: 700 } });
     await p.goto(srv45.url);
     await p.waitForSelector('[data-testid=viewer-canvas]');
-    await p.waitForTimeout(300);
     await expectEditorFits(p, 1100, 700, 4 / 5);
     expect(await overflowingButtons(p)).toEqual([]);
     await p.close();

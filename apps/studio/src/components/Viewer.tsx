@@ -120,6 +120,8 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
   const { width: W, height: H } = project.settings;
   const duration = projectDuration(project);
   // The video fits the stage with a small margin: height-driven for portrait, never overflowing.
+  /** The stage has a size: until then the frame is not shown (a 0×0 stage would give a 1×1 box). */
+  const measured = stage.w > 0 && stage.h > 0;
   const fitK = Math.max(1e-3, Math.min((stage.w - 16) / W, (stage.h - 16) / H));
   const box = zoom === 'fit'
     ? { w: Math.max(1, Math.floor(W * fitK)), h: Math.max(1, Math.floor(H * fitK)) }
@@ -140,13 +142,15 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
     return () => { onCanvas?.(null); engineRef.current?.dispose(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Track the space the frame is shown in.
+  // Track the space the frame is shown in: measured before the first paint, then on every resize.
   useLayoutEffect(() => {
     const el = wrapRef.current!;
-    const ro = new ResizeObserver(() => {
+    const measure = () => {
       const r = el.getBoundingClientRect();
-      setStage({ w: r.width, h: r.height });
-    });
+      setStage((prev) => (prev.w === r.width && prev.h === r.height ? prev : { w: r.width, h: r.height }));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -189,10 +193,10 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
-  // Render paused frames whenever something changes.
+  // Render paused frames whenever something changes (not before the stage has a size).
   useEffect(() => {
     const engine = engineRef.current;
-    if (!engine || playing) return;
+    if (!engine || playing || !measured) return;
     let cancelled = false;
     (async () => {
       await engine.setProject(shown, analysis, fonts);
@@ -203,7 +207,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
       if (!cancelled) force((n) => n + 1);
     })();
     return () => { cancelled = true; };
-  }, [shown, analysis, fonts, time, playing, box.w, box.h]);
+  }, [shown, analysis, fonts, time, playing, box.w, box.h, measured]);
 
   // Playback clock.
   useEffect(() => {
@@ -481,7 +485,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
         className={`viewer-stage ${zoom !== 'fit' ? 'zoomed' : ''}`} ref={(el) => { wrapRef.current = el; stageRef.current = el; }} tabIndex={0} data-testid="viewer-stage"
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPointerDownCapture={onStagePointerDown} onPointerMove={onStagePointerMove} onPointerUp={onStagePointerUp} onPointerCancel={onStagePointerUp}
       >
-        <div className="frame" style={{ width: box.w, height: box.h, left: frameLeft, top: frameTop }} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
+        <div className="frame" style={{ width: box.w, height: box.h, left: frameLeft, top: frameTop, visibility: measured ? undefined : 'hidden' }} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
           <canvas ref={canvasRef} data-testid="viewer-canvas" style={{ width: box.w, height: box.h }} onPointerDown={onCanvasPointerDown} />
           <svg className="overlay" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
             {safe && vertical && (

@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const CACHE = process.env.LYNK_TEST_MEDIA ?? join(tmpdir(), 'lynk-test-media');
 
@@ -90,4 +91,11 @@ export function rotatedVfrVideo() {
     ff(['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', vfr]);
     ff(['-display_rotation:v:0', '90', '-i', vfr, '-c', 'copy', out]);
   });
+}
+
+/** The public-domain portrait (see fixtures/README.md) centred in a 1280×720 frame, 2 s at 25 fps, no audio. */
+export function faceVideo() {
+  const portrait = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'portrait.jpg');
+  return cached('face.mp4', (out) => ff(['-loop', '1', '-i', portrait, '-t', '2', '-r', '25',
+    '-vf', 'scale=-2:720,pad=1280:720:(ow-iw)/2:0:color=gray,format=yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', out]));
 }

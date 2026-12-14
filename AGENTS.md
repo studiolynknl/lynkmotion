@@ -49,6 +49,9 @@ Tools that work on a project take an optional `project` folder. Without it, the 
 - Captions hold their own words, so you can fix them with `captions.editWord` without touching the transcript. Cuts keep them in sync. If you change the transcript itself, run `captions.generate` again.
 - Transcribing media that already has a transcript is refused, because hand corrections would be lost; `all` skips it. Pass `force` (CLI `--force`) only when the user wants a fresh transcript.
 - Unknown preset, template or scene names are errors, not silent defaults. The hint lists the valid names.
+- A visual clip's `transform` has `x`/`y` (the anchor point, default the centre of its viewport), `scale`, `scaleX`/`scaleY`, `rotation`, `anchorX`/`anchorY`. Video and image clips first fit their source into the viewport with `fit` (`cover`, `contain`, `fill`, `none`) after `crop` (fractions per side).
+- `viewport` is the rectangle of the frame a clip is drawn into (default: the whole frame); nothing outside it is drawn. `background` (`blur` or `color`) fills the viewport behind a fitted video or image.
+- Place clips with ops instead of computing pixels: `clip.place` (fill, fit, a box or a named region), `clip.align` (to the frame or another clip), `clip.reframe` (centre a source point or a face, or follow a face) and `layout.apply` (fill, fit-blur, fit-color or stacked, on clips or a whole track). The context gives each clip's box and whether it `covers frame`.
 
 ### Reference
 

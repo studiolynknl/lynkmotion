@@ -63,3 +63,18 @@ describe('pointInQuad', () => {
     expect(pointInQuad({ x: 95, y: 50 }, diamond)).toBe(true);
   });
 });
+
+describe('Compositor.hitTest', () => {
+  it('ignores the part of a clip outside its viewport', async () => {
+    const { Compositor } = await import('../src/compositor.ts');
+    const c = new Compositor({} as never);
+    const quad = (y0: number, y1: number) => [{ x: 0, y: y0 }, { x: 1080, y: y0 }, { x: 1080, y: y1 }, { x: 0, y: y1 }] as [never, never, never, never];
+    // Stacked: the top half below, the bottom copy (scaled up, so its box reaches into the top half) above it.
+    c.boxes = [
+      { clipId: 'top', trackId: 't1', corners: quad(-480, 1440), viewport: { x: 0, y: 0, width: 1080, height: 960 } },
+      { clipId: 'bottom', trackId: 't2', corners: quad(240, 1680), viewport: { x: 0, y: 960, width: 1080, height: 960 } },
+    ];
+    expect(c.hitTest(540, 500)?.clipId).toBe('top');
+    expect(c.hitTest(540, 1200)?.clipId).toBe('bottom');
+  });
+});

@@ -50,6 +50,17 @@ describe('docs', () => {
     expect(read('CLAUDE.md')).toContain('AGENTS.md');
   });
 
+  it('the playbook shows landscape footage in a vertical frame, checked with context and a frame', () => {
+    const playbook = read('docs/agents/editing-playbook.md');
+    const recipe = playbook.slice(playbook.indexOf('Landscape interview into 9:16'));
+    expect(recipe.length).toBeGreaterThan(500);
+    for (const s of ['"op": "layout.apply"', '"layout": "fit-blur"', '"layout": "fill"', '"op": "clip.reframe"', '"follow": "face"', 'lynk context', 'lynk frame']) {
+      expect(recipe, `recipe is missing ${s}`).toContain(s);
+    }
+    const agents = read('AGENTS.md');
+    for (const s of ['viewport', 'background', 'clip.place', 'layout.apply', 'clip.reframe']) expect(agents, `AGENTS.md is missing ${s}`).toContain(s);
+  });
+
   it("the playbook's worked examples only use real ops", () => {
     const playbook = read('docs/agents/editing-playbook.md');
     const known = new Set([...referenceMarkdown('ops').matchAll(/^## `([a-z]+\.[a-zA-Z]+)`/gm)].map((m) => m[1]));

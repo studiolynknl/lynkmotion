@@ -68,6 +68,26 @@ export const CropSchema = z.object({
   left: z.number().min(0).max(1).default(0),
 }).describe('Fractions of the source to cut away on each side.');
 
+export const ViewportSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  width: z.number().positive(),
+  height: z.number().positive(),
+}).describe('Rectangle of the frame, in project pixels, that the clip is drawn into. fit and the default x/y use it instead of the whole frame; outside it nothing of the clip is drawn.');
+
+/** Default blur radius (project pixels) and darkening of a blurred background. */
+export const BG_BLUR = 40;
+export const BG_DIM = 0.25;
+
+export const BackgroundSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('blur'),
+    amount: z.number().min(0).default(BG_BLUR).describe('Blur radius in project pixels.'),
+    dim: z.number().min(0).max(1).default(BG_DIM).describe('How much to darken it: 0 = not at all, 1 = black.'),
+  }),
+  z.object({ type: z.literal('color'), color: ColorSchema.default('#000000') }),
+]).describe('What fills the viewport behind the clip: a blurred copy of the clip covering it, or a colour. For landscape footage fitted into a vertical frame.');
+
 export const ChromaKeySchema = z.object({
   color: ColorSchema.default('#00ff00'),
   similarity: z.number().min(0).max(1).default(0.35),

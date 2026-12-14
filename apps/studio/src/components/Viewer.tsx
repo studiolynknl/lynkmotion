@@ -1,14 +1,95 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { projectDuration, toTimecode, type Project } from '@lynkmotion/core';
+import {
+  applyOps, boundsOf, clipEnd, clipViewport, coverage, evaluateClip, findClip, nodeBox, projectDuration, sizeFor, sourceDisplaySize,
+  toTimecode, transformValueAt, type ImageClip, type Point, type Project, type Rect, type VideoClip, type VisualClip,
+} from '@lynkmotion/core';
 import { PreviewEngine } from '../preview/engine.ts';
-import { selectedClip, snapToFrame, useStudio } from '../lib/store.ts';
+import { snapToFrame, useStudio } from '../lib/store.ts';
+import { cropDrag, dragTransform, gestureOps, handlePoints, panClamp, snap, type CropStart, type DragStart, type Handle, type TransformValues } from '../lib/handles.ts';
 import { Icon } from './Icon.tsx';
 import { strings } from '../strings.ts';
 
 /** Platform UI covers these parts of a 9:16 frame (caption bar, buttons, profile row). */
 const SAFE_ZONE = { left: 0.06, right: 0.14, top: 0.08, bottom: 0.22 };
 
-interface Drag { clipId: string; startX: number; startY: number; baseX: number; baseY: number; moved: boolean }
+const HANDLES: Exclude<Handle, 'move'>[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w', 'rotate'];
+/** Snapping works within this many screen pixels. */
+const SNAP_PX = 6;
+
+/** Viewer zoom: fit the frame into the stage, or project pixels per screen pixel. */
+export type ViewZoom = 'fit' | 0.5 | 1 | 2;
+const ZOOMS: ViewZoom[] = ['fit', 0.5, 1, 2];
+/** Ctrl+wheel needs this much scrolling for one zoom step (trackpad pinches send many small deltas). */
+const WHEEL_STEP = 40;
+
+type CropHandle = Exclude<Handle, 'move' | 'rotate'>;
+type Croppable = VideoClip | ImageClip;
+const croppable = (c: VisualClip | undefined): c is Croppable => !!c && (c.type === 'video' || c.type === 'image') && c.fit !== 'fill';
+
+interface Gesture {
+  clipId: string;
+  handle: Handle;
+  from: Point;
+  start: DragStart;
+  /** Clip-local time the gesture writes keyframes at. */
+  localTime: number;
+  /** Bounds of the clip's box when the gesture started (for snapping moves). */
+  bounds: { x: number; y: number; width: number; height: number };
+  moved: boolean;
+  values: TransformValues;
+  guides: { x?: number; y?: number };
+  /**
+   * Set for a move of a clip that covers its viewport at rest: the move stops where it would
+   * uncover it. `bounds` is the box without animation presets, so an intro's extra zoom does not count.
+   */
+  clamp?: { viewport: Rect; bounds: Rect };
+  /** Set in crop mode for edge and corner handles. */
+  crop?: CropStart;
+  ops?: Record<string, unknown>[];
+}
+
+/** Crop, scale and position ops for a crop gesture (transform values go to keyframes where the clip has them). */
+function cropOps(clip: Croppable, r: ReturnType<typeof cropDrag>, localTime: number): Record<string, unknown>[] {
+  return [{ op: 'clip.update', id: clip.id, set: { crop: r.crop } }, ...gestureOps(clip, { x: r.x, y: r.y, scale: r.scale }, localTime)];
+}
+
+/**
+ * Box of a rectangle of the source (display pixels) where it is drawn at timeline time `t`,
+ * plus the source time shown then. Null when the media has no known size.
+ */
+function sourceMapper(project: Project, clip: Croppable, t: number) {
+  const media = project.media.find((m) => m.id === clip.mediaId);
+  if (!media?.probe.width || !media.probe.height) return null;
+  const src = sourceDisplaySize(media);
+  const s = sizeFor(src.width, src.height, clip, clipViewport(project, clip));
+  const kx = s.w / s.crop.sw;
+  const ky = s.h / s.crop.sh;
+  const node = evaluateClip(project, clip, t);
+  const rect = (r: Rect): Point[] => {
+    const w = r.width * kx;
+    const h = r.height * ky;
+    const ox = (r.x - s.crop.sx) * kx;
+    const oy = (r.y - s.crop.sy) * ky;
+    return nodeBox({ ...node, anchorX: (node.anchorX * s.w - ox) / w, anchorY: (node.anchorY * s.h - oy) / h }, w, h).corners;
+  };
+  return { rect, source: src, sourceTime: node.sourceTime ?? 0 };
+}
+
+/** Where the whole source of a cropped clip would be drawn, with the kept part where it is now. */
+function sourceExtent(project: Project, clip: Croppable, t: number): Point[] | null {
+  const m = sourceMapper(project, clip, t);
+  return m ? m.rect({ x: 0, y: 0, width: m.source.width, height: m.source.height }) : null;
+}
+
+/** The selected clip's transform at timeline time `t`, plus its unscaled size from the drawn box. */
+function dragStartFor(project: Project, clip: VisualClip, t: number, corners: readonly Point[]): DragStart {
+  const lt = t - clip.start;
+  const node = evaluateClip(project, clip, t);
+  const v = (k: 'x' | 'y' | 'scale' | 'scaleX' | 'scaleY' | 'rotation') => transformValueAt(project, clip, k, lt);
+  const w = Math.hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y) / (Math.abs(node.scaleX) || 1);
+  const h = Math.hypot(corners[3].x - corners[0].x, corners[3].y - corners[0].y) / (Math.abs(node.scaleY) || 1);
+  return { x: v('x'), y: v('y'), scale: v('scale'), scaleX: v('scaleX'), scaleY: v('scaleY'), rotation: v('rotation'), anchorX: clip.transform.anchorX, anchorY: clip.transform.anchorY, w, h };
+}
 
 export function Viewer() {
   const project = useStudio((s) => s.project)!;
@@ -17,34 +98,93 @@ export function Viewer() {
   const time = useStudio((s) => s.time);
   const playing = useStudio((s) => s.playing);
   const selection = useStudio((s) => s.selection);
-  const wrapRef = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<PreviewEngine | null>(null);
-  const [box, setBox] = useState({ w: 0, h: 0 });
+  const [stage, setStage] = useState({ w: 0, h: 0 });
+  const [zoom, setZoom] = useState<ViewZoom>('fit');
+  /** Offset of the frame's centre from the stage's centre, in screen pixels (zoomed views only). */
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [cropMode, setCropMode] = useState(false);
   const [safe, setSafe] = useState(true);
-  const [drag, setDrag] = useState<Drag | null>(null);
+  const [faces, setFaces] = useState(false);
+  const spaceRef = useRef<{ held: boolean; used: boolean }>({ held: false, used: false });
+  const panRef = useRef<{ x: number; y: number; pan: { x: number; y: number } } | null>(null);
+  const wheelRef = useRef(0);
+  const [gesture, setGesture] = useState<Gesture | null>(null);
   const [dragProject, setDragProject] = useState<Project | null>(null);
   const [, force] = useState(0);
   const shown = dragProject ?? project;
   const { width: W, height: H, fps } = project.settings;
   const duration = projectDuration(project);
+  const fitK = Math.max(1e-3, Math.min((stage.w - 32) / W, (stage.h - 32) / H));
+  const box = zoom === 'fit'
+    ? { w: Math.max(1, Math.floor(W * fitK)), h: Math.max(1, Math.floor(H * fitK)) }
+    : { w: W * zoom, h: H * zoom };
+  const view = zoom === 'fit' ? { x: 0, y: 0 } : pan;
+  const frameLeft = (stage.w - box.w) / 2 + view.x;
+  const frameTop = (stage.h - box.h) / 2 + view.y;
+  // Read by the wheel listener, which is registered once.
+  // The scale the frame is drawn at, per axis (the fitted frame is rounded to whole pixels).
+  const zx = box.w / W;
+  const zy = box.h / H;
+  const viewRef = useRef({ zoom, zx, zy, fitK, frameLeft, frameTop, stage });
+  viewRef.current = { zoom, zx, zy, fitK, frameLeft, frameTop, stage };
 
   useEffect(() => {
     engineRef.current = new PreviewEngine(canvasRef.current!);
     return () => engineRef.current?.dispose();
   }, []);
 
-  // Fit the frame into the available space.
+  // Track the space the frame is shown in.
   useLayoutEffect(() => {
     const el = wrapRef.current!;
     const ro = new ResizeObserver(() => {
       const r = el.getBoundingClientRect();
-      const k = Math.min((r.width - 32) / W, (r.height - 32) / H);
-      setBox({ w: Math.max(1, Math.floor(W * k)), h: Math.max(1, Math.floor(H * k)) });
+      setStage({ w: r.width, h: r.height });
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [W, H]);
+  }, []);
+
+  // Crop mode belongs to one selected clip.
+  const selectionKey = selection.join(',');
+  useEffect(() => { setCropMode(false); }, [selectionKey]);
+
+  /** Change the zoom so the project point under (clientX, clientY) stays there. */
+  const zoomAt = (next: ViewZoom, clientX: number, clientY: number) => {
+    const v = viewRef.current;
+    const r = wrapRef.current!.getBoundingClientRect();
+    const px = (clientX - r.left - v.frameLeft) / v.zx;
+    const py = (clientY - r.top - v.frameTop) / v.zy;
+    setZoom(next);
+    if (next === 'fit') { setPan({ x: 0, y: 0 }); return; }
+    const left = clientX - r.left - px * next;
+    const top = clientY - r.top - py * next;
+    setPan({ x: left - (v.stage.w - W * next) / 2, y: top - (v.stage.h - H * next) / 2 });
+  };
+  const zoomAtRef = useRef(zoomAt);
+  zoomAtRef.current = zoomAt;
+
+  // Ctrl/Cmd+wheel zooms at the pointer. Registered natively: React's wheel listener is passive.
+  useEffect(() => {
+    const el = wrapRef.current!;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      wheelRef.current += e.deltaY;
+      if (Math.abs(wheelRef.current) < WHEEL_STEP) return;
+      const dir = wheelRef.current < 0 ? 1 : -1;
+      wheelRef.current = 0;
+      const v = viewRef.current;
+      const levels = [...ZOOMS].sort((a, b) => (a === 'fit' ? v.fitK : a) - (b === 'fit' ? v.fitK : b));
+      const next = levels[Math.min(levels.length - 1, Math.max(0, levels.indexOf(v.zoom) + dir))];
+      if (next !== v.zoom) zoomAtRef.current(next, e.clientX, e.clientY);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   // Render paused frames whenever something changes.
   useEffect(() => {
@@ -59,7 +199,7 @@ export function Viewer() {
       if (!cancelled) force((n) => n + 1);
     })();
     return () => { cancelled = true; };
-  }, [shown, analysis, fonts, time, playing, box]);
+  }, [shown, analysis, fonts, time, playing, box.w, box.h]);
 
   // Playback clock.
   useEffect(() => {
@@ -92,14 +232,59 @@ export function Viewer() {
     };
   }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const toProject = (e: React.PointerEvent) => {
+  const toProject = (e: { clientX: number; clientY: number }) => {
     const r = canvasRef.current!.getBoundingClientRect();
     return { x: ((e.clientX - r.left) / r.width) * W, y: ((e.clientY - r.top) / r.height) * H };
   };
+  /** Project pixels per screen pixel. */
+  const perPx = () => W / Math.max(1, box.w);
 
-  const onPointerDown = (e: React.PointerEvent) => {
+  /** The clip under the playhead that a gesture may change, or a reason it may not. */
+  const editable = (clipId: string): { clip: VisualClip } | { reason: string } | null => {
+    const f = findClip(project, clipId);
+    if (!f || f.clip.type === 'audio') return null;
+    if (f.track.locked) return { reason: strings.viewer.locked };
+    if (time < f.clip.start - 1e-6 || time >= clipEnd(f.clip) - 1e-6) return { reason: strings.viewer.outsideClip };
+    return { clip: f.clip };
+  };
+  const notice = (message: string) => useStudio.setState({ error: { message, at: Date.now() } });
+
+  const begin = (e: React.PointerEvent, clipId: string, handle: Handle) => {
+    const engine = engineRef.current;
+    const drawn = engine?.compositor.boxes.find((b) => b.clipId === clipId);
+    const ok = editable(clipId);
+    if (!drawn || !ok) return;
+    if ('reason' in ok) { notice(ok.reason); return; }
+    e.stopPropagation();
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    stageRef.current?.focus({ preventScroll: true });
+    const start = dragStartFor(project, ok.clip, time, drawn.corners);
+    const g: Gesture = {
+      clipId, handle, from: toProject(e), start, localTime: snapToFrame(time - ok.clip.start),
+      bounds: boundsOf(drawn.corners), moved: false, values: {}, guides: {},
+    };
+    const clip = ok.clip;
+    const upright = Math.abs(drawn.corners[0].y - drawn.corners[1].y) < 0.01;
+    if (handle === 'move' && upright && (clip.type === 'video' || clip.type === 'image')) {
+      const vp = clipViewport(project, clip);
+      const rest = nodeBox({ ...start, scaleX: start.scale * start.scaleX, scaleY: start.scale * start.scaleY }, start.w, start.h);
+      if (coverage(rest, vp).covers) g.clamp = { viewport: vp, bounds: rest.bounds };
+    }
+    if (cropMode && handle !== 'move' && handle !== 'rotate' && croppable(clip)) {
+      const media = project.media.find((m) => m.id === clip.mediaId);
+      if (!media) return;
+      g.crop = {
+        ...start, crop: { top: 0, right: 0, bottom: 0, left: 0, ...clip.crop }, fit: clip.fit,
+        source: sourceDisplaySize(media), viewport: clipViewport(project, clip),
+      };
+    }
+    setGesture(g);
+  };
+
+  const onCanvasPointerDown = (e: React.PointerEvent) => {
     const engine = engineRef.current;
     if (!engine) return;
+    stageRef.current?.focus({ preventScroll: true });
     const p = toProject(e);
     const hit = engine.compositor.hitTest(p.x, p.y);
     if (!hit) {
@@ -107,68 +292,245 @@ export function Viewer() {
       return;
     }
     useStudio.getState().select([hit.clipId]);
-    const track = project.tracks.find((t) => t.id === hit.trackId);
-    if (track?.locked) return;
-    const sel = selectedClip({ project, selection: [hit.clipId] });
-    if (!sel || !('transform' in sel.clip)) return;
-    (e.target as Element).setPointerCapture(e.pointerId);
-    setDrag({ clipId: hit.clipId, startX: p.x, startY: p.y, baseX: sel.clip.transform.x ?? W / 2, baseY: sel.clip.transform.y ?? (sel.clip.type === 'captions' ? H * (W < H ? 0.7 : 0.82) : H / 2), moved: false });
+    begin(e, hit.clipId, 'move');
+  };
+
+  /** Lines a moved box snaps to: frame, safe zone, viewports and other visible clips. */
+  const snapTargets = (clipId: string) => {
+    const xs = [0, W / 2, W];
+    const ys = [0, H / 2, H];
+    if (safe && H > W) {
+      xs.push(W * SAFE_ZONE.left, W * (1 - SAFE_ZONE.right));
+      ys.push(H * SAFE_ZONE.top, H * (1 - SAFE_ZONE.bottom));
+    }
+    const vp = findClip(project, clipId)?.clip;
+    if (vp && 'viewport' in vp && vp.viewport) {
+      const v = vp.viewport;
+      xs.push(v.x, v.x + v.width / 2, v.x + v.width);
+      ys.push(v.y, v.y + v.height / 2, v.y + v.height);
+    }
+    for (const b of engineRef.current?.compositor.boxes ?? []) {
+      if (b.clipId === clipId) continue;
+      const r = boundsOf(b.corners);
+      xs.push(r.x, r.x + r.width / 2, r.x + r.width);
+      ys.push(r.y, r.y + r.height / 2, r.y + r.height);
+    }
+    return { x: xs, y: ys };
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
-    if (!drag) return;
+    const g = gesture;
+    if (!g) return;
     const p = toProject(e);
-    const dx = p.x - drag.startX;
-    const dy = p.y - drag.startY;
-    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
-    let x = drag.baseX + dx;
-    let y = drag.baseY + dy;
-    // Snap to the frame centre lines.
-    if (Math.abs(x - W / 2) < W * 0.015) x = W / 2;
-    if (Math.abs(y - H / 2) < H * 0.01) y = H / 2;
-    const next = structuredClone(project);
-    for (const t of next.tracks) for (const c of t.clips) if (c.id === drag.clipId && 'transform' in c) c.transform = { ...c.transform, x, y };
-    setDrag({ ...drag, moved: true });
-    setDragProject(next);
+    if (!g.moved && Math.hypot(p.x - g.from.x, p.y - g.from.y) < 3 * perPx()) return;
+    const clip = findClip(project, g.clipId)?.clip;
+    if (!clip || !('transform' in clip)) return;
+    if (g.crop) {
+      if (!croppable(clip)) return;
+      const ops = cropOps(clip, cropDrag(g.crop, g.handle as CropHandle, g.from, p), g.localTime);
+      const preview = applyOps(project, ops as never);
+      setGesture({ ...g, moved: true, ops });
+      if (preview.ok) setDragProject(preview.project);
+      return;
+    }
+    let values = dragTransform(g.start, g.handle, g.from, p, { shift: e.shiftKey, alt: e.altKey });
+    let guides: Gesture['guides'] = {};
+    if (g.handle === 'move' && !(e.ctrlKey || e.metaKey)) {
+      const dx = values.x! - g.start.x;
+      const dy = values.y! - g.start.y;
+      const moved = { ...g.bounds, x: g.bounds.x + dx, y: g.bounds.y + dy };
+      const sn = snap(moved, snapTargets(g.clipId), SNAP_PX * perPx());
+      values = { x: values.x! + sn.dx, y: values.y! + sn.dy };
+      guides = sn.guides;
+    }
+    if (g.handle === 'move' && g.clamp && !e.altKey) {
+      // Alt lets a filled clip go past the edge of its viewport.
+      const c = panClamp(g.clamp.bounds, g.clamp.viewport, values.x! - g.start.x, values.y! - g.start.y);
+      const x = g.start.x + c.dx;
+      const y = g.start.y + c.dy;
+      if (Math.abs(x - values.x!) > 1e-6) delete guides.x;
+      if (Math.abs(y - values.y!) > 1e-6) delete guides.y;
+      values = { x, y };
+    }
+    const preview = applyOps(project, gestureOps(clip, values, g.localTime) as never);
+    setGesture({ ...g, moved: true, values, guides });
+    if (preview.ok) setDragProject(preview.project);
   };
 
   const onPointerUp = async () => {
-    if (!drag) return;
-    const d = drag;
-    const moved = dragProject;
-    setDrag(null);
-    if (d.moved && moved) {
-      const clip = moved.tracks.flatMap((t) => t.clips).find((c) => c.id === d.clipId);
-      if (clip && 'transform' in clip) {
-        await useStudio.getState().apply([{ op: 'clip.update', id: d.clipId, set: { transform: { x: Math.round(clip.transform.x!), y: Math.round(clip.transform.y!) } } }]);
-      }
+    const g = gesture;
+    if (!g) return;
+    setGesture(null);
+    const clip = findClip(project, g.clipId)?.clip;
+    if (g.moved && g.crop && g.ops) {
+      const r = await useStudio.getState().apply(g.ops);
+      const keyed = clip && 'keyframes' in clip && (['x', 'y', 'scale'] as const).some((k) => clip.keyframes[k]?.length);
+      if (r && keyed) notice(strings.viewer.cropKeyframes);
+    } else if (g.moved && clip && 'transform' in clip) {
+      const values: TransformValues = { ...g.values };
+      if (values.x !== undefined) values.x = Math.round(values.x * 10) / 10;
+      if (values.y !== undefined) values.y = Math.round(values.y * 10) / 10;
+      const ops = gestureOps(clip, values, g.localTime);
+      if (ops.length) await useStudio.getState().apply(ops);
     }
     setDragProject(null);
   };
 
+  /** Arrow keys nudge the selected clip by 1 project pixel (Shift: 10) while the viewer has focus. */
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === ' ' && zoom !== 'fit') {
+      // Hold Space and drag to pan a zoomed view; a tap still plays and pauses.
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) spaceRef.current = { held: true, used: false };
+      return;
+    }
+    if ((e.key === 'c' || e.key === 'C') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (canCrop) { e.stopPropagation(); setCropMode(!cropMode); }
+      return;
+    }
+    if (e.key === 'Escape' && cropMode) { e.stopPropagation(); setCropMode(false); return; }
+    const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (!dir || selection.length !== 1 || e.metaKey || e.ctrlKey || e.altKey) return;
+    const ok = editable(selection[0]);
+    if (!ok) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if ('reason' in ok) { notice(ok.reason); return; }
+    const lt = snapToFrame(time - ok.clip.start);
+    const step = e.shiftKey ? 10 : 1;
+    const values: TransformValues = dir[0] ? { x: transformValueAt(project, ok.clip, 'x', lt) + dir[0] * step } : { y: transformValueAt(project, ok.clip, 'y', lt) + dir[1] * step };
+    void useStudio.getState().apply(gestureOps(ok.clip, values, lt));
+  };
+
+  const onKeyUp = (e: React.KeyboardEvent) => {
+    if (e.key !== ' ' || !spaceRef.current.held) return;
+    e.preventDefault();
+    const tap = !spaceRef.current.used;
+    spaceRef.current = { held: false, used: false };
+    if (tap) useStudio.getState().togglePlay();
+  };
+
+  const onStagePointerDown = (e: React.PointerEvent) => {
+    if (!spaceRef.current.held || zoom === 'fit') return;
+    e.stopPropagation();
+    e.preventDefault();
+    spaceRef.current.used = true;
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    panRef.current = { x: e.clientX, y: e.clientY, pan };
+  };
+  const onStagePointerMove = (e: React.PointerEvent) => {
+    const p = panRef.current;
+    if (!p) return;
+    setPan({ x: p.pan.x + e.clientX - p.x, y: p.pan.y + e.clientY - p.y });
+  };
+  const onStagePointerUp = () => { panRef.current = null; };
+
+  const selectedClip = selection.length === 1 ? findClip(project, selection[0])?.clip : undefined;
+  const canCrop = croppable(selectedClip as VisualClip | undefined);
+  const cropping = cropMode && canCrop;
+
   const engine = engineRef.current;
   const selBoxes = engine ? engine.compositor.boxes.filter((b) => selection.includes(b.clipId)) : [];
   const vertical = H > W;
+  const k = perPx();
+  const single = selBoxes.length === 1 && selection.length === 1 ? selBoxes[0] : null;
+  const handles = single && !playing ? handlePoints(single.corners, 28 * k) : null;
+  const shownHandles = cropping ? HANDLES.filter((h) => h !== 'rotate') : HANDLES;
+  const extent = cropping && single ? (() => {
+    const c = findClip(shown, single.clipId)?.clip;
+    return croppable(c as VisualClip | undefined) ? sourceExtent(shown, c as Croppable, time) : null;
+  })() : null;
+  const quad = (pts: readonly Point[]) => `M${pts.map((c) => `${c.x},${c.y}`).join('L')}Z`;
+
+  // Detected faces at the playhead, on every visible video clip with face data.
+  const faceQuads: { key: string; pts: Point[] }[] = [];
+  if (faces && engine) {
+    for (const b of engine.compositor.boxes) {
+      const c = findClip(shown, b.clipId)?.clip;
+      if (c?.type !== 'video') continue;
+      const fa = analysis[c.mediaId]?.faces;
+      const m = fa?.frames.length ? sourceMapper(shown, c, time) : null;
+      if (!fa || !m) continue;
+      let best = fa.frames[0];
+      for (const f of fa.frames) if (Math.abs(f.t - m.sourceTime) < Math.abs(best.t - m.sourceTime)) best = f;
+      if (Math.abs(best.t - m.sourceTime) > 1 / fa.sampleRate + 1e-6) continue;
+      best.faces.forEach((f, i) => faceQuads.push({ key: `${c.id}-${i}`, pts: m.rect({ x: f.x, y: f.y, width: f.w, height: f.h }) }));
+    }
+  }
+  const faceClip = selectedClip?.type === 'video' && analysis[selectedClip.mediaId]?.faces?.frames.length ? selectedClip : null;
+  const reframe = (follow: boolean) => {
+    if (!faceClip) return;
+    const ok = editable(faceClip.id);
+    if (!ok) return;
+    if ('reason' in ok) { notice(ok.reason); return; }
+    // Keep the zoom the clip has now (clip.reframe sets scale = cover × zoom).
+    const zoomNow = Math.max(1, transformValueAt(project, faceClip, 'scale', snapToFrame(time - faceClip.start)));
+    void useStudio.getState().apply([follow
+      ? { op: 'clip.reframe', id: faceClip.id, follow: 'face', zoom: zoomNow }
+      : { op: 'clip.reframe', id: faceClip.id, focus: 'face', zoom: zoomNow, at: snapToFrame(time - faceClip.start) }]);
+  };
 
   return (
     <section className="viewer">
-      <div className="viewer-stage" ref={wrapRef}>
-        <div className="frame" style={{ width: box.w, height: box.h }}>
-          <canvas ref={canvasRef} data-testid="viewer-canvas" style={{ width: box.w, height: box.h }}
-            onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} />
+      <div
+        className={`viewer-stage ${zoom !== 'fit' ? 'zoomed' : ''}`} ref={(el) => { wrapRef.current = el; stageRef.current = el; }} tabIndex={0} data-testid="viewer-stage"
+        onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPointerDownCapture={onStagePointerDown} onPointerMove={onStagePointerMove} onPointerUp={onStagePointerUp} onPointerCancel={onStagePointerUp}
+      >
+        <div className="frame" style={{ width: box.w, height: box.h, left: frameLeft, top: frameTop }} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
+          <canvas ref={canvasRef} data-testid="viewer-canvas" style={{ width: box.w, height: box.h }} onPointerDown={onCanvasPointerDown} />
           <svg className="overlay" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
             {safe && vertical && (
               <rect className="safe" x={W * SAFE_ZONE.left} y={H * SAFE_ZONE.top} width={W * (1 - SAFE_ZONE.left - SAFE_ZONE.right)} height={H * (1 - SAFE_ZONE.top - SAFE_ZONE.bottom)} />
             )}
+            {faceQuads.map((f) => <path key={f.key} className="face" data-testid="face-box" d={quad(f.pts)} />)}
+            {extent && single && <path className="crop-dim" data-testid="crop-extent" d={quad(extent) + quad(single.corners)} fillRule="evenodd" />}
             {selBoxes.map((b) => (
               <polygon key={b.clipId} className="sel" points={b.corners.map((c) => `${c.x},${c.y}`).join(' ')} />
             ))}
+            {gesture?.guides.x !== undefined && <line className="guide" x1={gesture.guides.x} x2={gesture.guides.x} y1={-H} y2={2 * H} />}
+            {gesture?.guides.y !== undefined && <line className="guide" y1={gesture.guides.y} y2={gesture.guides.y} x1={-W} x2={2 * W} />}
+            {single && handles && (
+              <g data-testid="handles" className={cropping ? 'cropping' : undefined}>
+                {!cropping && <line className="rotate-stem" x1={(single.corners[0].x + single.corners[1].x) / 2} y1={(single.corners[0].y + single.corners[1].y) / 2} x2={handles.rotate.x} y2={handles.rotate.y} />}
+                {shownHandles.map((h) => (
+                  h === 'rotate'
+                    ? <circle key={h} className="handle rotate" data-testid="handle-rotate" cx={handles.rotate.x} cy={handles.rotate.y} r={5 * k} onPointerDown={(e) => begin(e, single.clipId, 'rotate')} />
+                    : <rect key={h} className={`handle h-${h}`} data-testid={`handle-${h}`} x={handles[h].x - 4.5 * k} y={handles[h].y - 4.5 * k} width={9 * k} height={9 * k} onPointerDown={(e) => begin(e, single.clipId, h)} />
+                ))}
+              </g>
+            )}
           </svg>
         </div>
       </div>
       <div className="transport">
         <div className="transport-left">
           <button className={`chip ${safe ? 'on' : ''}`} onClick={() => setSafe(!safe)} title={strings.viewer.safeZoneHint}>{strings.viewer.safeZone}</button>
+          <button
+            className={`chip ${cropping ? 'on' : ''}`} data-testid="crop-mode" disabled={!canCrop}
+            title={canCrop ? strings.viewer.cropHint : strings.viewer.cropUnavailable} onClick={() => setCropMode(!cropMode)}
+          >{strings.viewer.crop}</button>
+          <button className={`chip ${faces ? 'on' : ''}`} data-testid="faces-toggle" title={strings.viewer.facesHint} onClick={() => {
+            if (!faces && selectedClip?.type === 'video' && !analysis[selectedClip.mediaId]?.faces) notice(strings.viewer.noFaces);
+            setFaces(!faces);
+          }}>{strings.viewer.faces}</button>
+          {faces && faceClip && (
+            <>
+              <button className="chip" data-testid="centre-face" title={strings.viewer.centreFaceHint} onClick={() => reframe(false)}>{strings.viewer.centreFace}</button>
+              <button className="chip" data-testid="follow-face" title={strings.viewer.followFaceHint} onClick={() => reframe(true)}>{strings.viewer.followFace}</button>
+            </>
+          )}
+          <select
+            className="zoom-select" data-testid="zoom" title={strings.viewer.zoomHint} value={String(zoom)}
+            onChange={(e) => {
+              const v = e.target.value === 'fit' ? 'fit' : (Number(e.target.value) as ViewZoom);
+              const r = wrapRef.current!.getBoundingClientRect();
+              zoomAt(v, r.left + r.width / 2, r.top + r.height / 2);
+              e.target.blur();
+            }}
+          >
+            {ZOOMS.map((z) => <option key={String(z)} value={String(z)}>{z === 'fit' ? strings.viewer.zoomFit : `${z * 100}%`}</option>)}
+          </select>
         </div>
         <div className="transport-buttons">
           <button className="icon-btn" title={strings.viewer.toStart} onClick={() => useStudio.getState().setTime(0)}><Icon name="start" /></button>

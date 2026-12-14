@@ -96,12 +96,13 @@ export function contextAction(store: ProjectStore, opts: ContextOptions = {}): s
   return generateContext(store.project, { transcripts: store.transcripts, analysis: store.analysis }, opts);
 }
 
-export async function importAction(store: ProjectStore, files: string[], opts: { analyze?: boolean; copy?: boolean } = {}) {
+export async function importAction(store: ProjectStore, files: string[], opts: { analyze?: boolean; copy?: boolean; faces?: boolean } = {}) {
   const out = [];
   for (const f of files) {
-    const asset = await store.importMedia(f, { analyze: opts.analyze, copy: opts.copy });
+    const asset = await store.importMedia(f, { analyze: opts.analyze, copy: opts.copy, faces: opts.faces });
     const a = store.analysis[asset.id];
-    out.push({ ...asset, analysis: a ? { silences: a.silences?.length ?? 0, scenes: a.scenes?.length ?? 0, loudness: a.loudness?.integrated } : undefined });
+    const faces = a?.faces ? Math.max(0, ...a.faces.frames.map((fr) => fr.faces.length)) : undefined;
+    out.push({ ...asset, analysis: a ? { silences: a.silences?.length ?? 0, scenes: a.scenes?.length ?? 0, loudness: a.loudness?.integrated, faces, warnings: a.warnings } : undefined });
   }
   return out;
 }

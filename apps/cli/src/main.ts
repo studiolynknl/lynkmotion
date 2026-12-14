@@ -47,24 +47,35 @@ program.command('import')
   .argument('<dir>', 'project folder')
   .argument('<files...>', 'video, audio or image files')
   .option('--no-analyze', 'skip analysis')
+  .option('--no-faces', 'skip face detection (also LYNK_FACES=0)')
   .option('--link', 'reference the file in place instead of copying it')
   .option('--json', 'machine-readable output')
   .action(async (dir: string, files: string[], o) => {
     const store = await ws.open(dir);
-    const assets = await importAction(store, files, { analyze: o.analyze, copy: !o.link });
-    print(o.json, assets, () => assets.map((a) => `${a.id}  ${a.kind}  ${a.name}  ${a.probe.width ? `${a.probe.width}×${a.probe.height} ` : ''}${a.probe.duration ? a.probe.duration.toFixed(2) + 's' : ''}${a.analysis ? `  · ${a.analysis.silences} silences, ${a.analysis.scenes} scene changes` : ''}`).join('\n'));
+    const assets = await importAction(store, files, { analyze: o.analyze, copy: !o.link, faces: o.faces === false ? false : undefined });
+    print(o.json, assets, () => assets.map((a) => {
+      const an = a.analysis;
+      const facesNote = an?.faces !== undefined ? `, up to ${an.faces} face${an.faces === 1 ? '' : 's'}` : '';
+      const warn = an?.warnings?.length ? `\n  ! ${an.warnings.join('\n  ! ')}` : '';
+      return `${a.id}  ${a.kind}  ${a.name}  ${a.probe.width ? `${a.probe.width}×${a.probe.height} ` : ''}${a.probe.duration ? a.probe.duration.toFixed(2) + 's' : ''}${an ? `  · ${an.silences} silences, ${an.scenes} scene changes${facesNote}` : ''}${warn}`;
+    }).join('\n'));
   });
 
 program.command('analyze')
-  .description('Re-run media analysis')
+  .description('Re-run media analysis (silences, scenes, loudness, faces)')
   .argument('<dir>', 'project folder')
   .argument('[mediaId]', 'media id (default: all)')
-  .action(async (dir: string, mediaId?: string) => {
+  .option('--faces', 'only (re)run face detection')
+  .option('--no-faces', 'skip face detection')
+  .action(async (dir: string, mediaId: string | undefined, o) => {
     const store = await ws.open(dir);
     const ids = mediaId ? [mediaId] : store.project.media.map((m) => m.id);
+    const faces = o.faces === true ? 'only' : o.faces === false ? false : undefined;
     for (const id of ids) {
-      const a = await store.analyze(id);
-      console.log(`${id}: ${a.silences.length} silences, ${a.scenes.length} scene changes${a.loudness ? `, ${a.loudness.integrated.toFixed(1)} LUFS` : ''}`);
+      const a = await store.analyze(id, { faces });
+      const n = a.faces ? Math.max(0, ...a.faces.frames.map((f) => f.faces.length)) : undefined;
+      console.log(`${id}: ${a.silences.length} silences, ${a.scenes.length} scene changes${a.loudness ? `, ${a.loudness.integrated.toFixed(1)} LUFS` : ''}${n !== undefined ? `, up to ${n} face${n === 1 ? '' : 's'}` : ''}`);
+      for (const w of a.warnings ?? []) console.log(`  ! ${w}`);
     }
   });
 

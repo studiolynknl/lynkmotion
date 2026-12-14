@@ -8,6 +8,7 @@ import { strings } from '../strings.ts';
 import { ColorField, KeyframeButton, NumberField, Row, Section, Select, TextField, Toggle } from './fields.tsx';
 import { Icon } from './Icon.tsx';
 import { clipLabel } from './Timeline.tsx';
+import { FramingButtons, LayoutButtons, LayoutSection, trackUnderPlayhead } from './LayoutSection.tsx';
 
 const S = strings.inspector;
 const presetsOfKind = (kind: string) => Object.entries(ANIMATION_PRESETS).filter(([, p]) => p.kind === kind).map(([n]) => n);
@@ -19,7 +20,20 @@ export function Inspector() {
   const apply = useStudio((s) => s.apply);
   const sel = selectedClip({ project, selection });
   if (!sel) {
-    return <div className="panel-empty">{selection.length > 1 ? `${selection.length} clips selected` : S.empty}</div>;
+    // Layout still works without a single selection: on the selected media clips, or on the track under the playhead.
+    const media = project.tracks.flatMap((t) => t.clips).filter((c) => selection.includes(c.id) && (c.type === 'video' || c.type === 'image')).map((c) => c.id);
+    const track = selection.length ? undefined : trackUnderPlayhead(project, time);
+    return (
+      <div className="inspector">
+        <div className="panel-empty">{selection.length > 1 ? `${selection.length} clips selected` : S.empty}</div>
+        {media.length > 0 && <Section title={S.layout}><LayoutButtons target={{ ids: media }} /></Section>}
+        {track && (
+          <Section title={S.layout} right={<span className="hint">{S.layoutTrack(track.name)}</span>}>
+            <LayoutButtons target={{ track: track.id }} />
+          </Section>
+        )}
+      </div>
+    );
   }
   const { clip } = sel;
   const fps = project.settings.fps;
@@ -115,6 +129,8 @@ export function Inspector() {
         <Row label={S.end} wide><span className="mono dim">{toTimecode(clip.start, fps)} → {toTimecode(clipEnd(clip), fps)}</span></Row>
       </Section>
 
+      {(clip.type === 'video' || clip.type === 'image') && <LayoutSection clip={clip} ids={[clip.id]} />}
+
       {clip.type === 'text' && (
         <Section title={S.text}>
           <Row label={S.text} wide><TextField multiline value={clip.text} testId="insp-text" onCommit={(v) => void update({ text: v })} /></Row>
@@ -130,6 +146,7 @@ export function Inspector() {
           <Row label={S.scale}>{kfProp('scale', clip.transform.scale, { step: 0.01, min: 0, precision: 2 })}</Row>
           <Row label={S.rotation}>{kfProp('rotation', clip.transform.rotation, { step: 1, precision: 1, suffix: '°' })}</Row>
           <Row label={S.opacity}>{kfProp('opacity', clip.opacity, { step: 0.01, min: 0, max: 1, precision: 2 })}</Row>
+          {clip.type !== 'captions' && <FramingButtons clip={clip} time={time} />}
         </Section>
       )}
 

@@ -110,6 +110,12 @@ jobs:
           $reel = Join-Path $work 'Mijn reel'
           & $lynk init $reel --name 'Mijn reel'; Check 'lynk init'
           $media = (& $lynk import $reel (Join-Path $work 'talk.mp4') --json | ConvertFrom-Json)[0].id; Check 'lynk import'
+          # face detection runs at import in the bundled Chromium, from the bundled model files
+          $context = (& $lynk context $reel) -join "`n"; Check 'lynk context'
+          if ($context -notmatch '- faces \d') { throw "lynk context has no face summary:`n$context" }
+          if ($context -match 'Face detection skipped') { throw "face detection was skipped:`n$context" }
+          $analysis = Get-Content (Join-Path $reel "analysis/$media.json") -Raw | ConvertFrom-Json
+          if ($analysis.warnings) { throw "analysis warnings: $($analysis.warnings -join '; ')" }
           $track = (Get-Content (Join-Path $reel 'project.json') -Raw | ConvertFrom-Json).tracks[0].id
           $ops = Join-Path $work 'ops.json'
           ConvertTo-Json -Depth 5 -InputObject @(@{ op = 'clip.add'; trackId = $track; clip = @{ type = 'video'; mediaId = $media; start = 0 } }) | Set-Content $ops

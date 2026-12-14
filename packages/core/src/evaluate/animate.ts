@@ -1,4 +1,7 @@
-import { ANIMATION_PRESETS, ease, type Animation, type Easing } from '@lynkmotion/core';
+import { ease } from '../animation-math.ts';
+import { ANIMATION_PRESETS } from '../presets.ts';
+import type { Easing } from '../presets.ts';
+import type { Animation } from '../types.ts';
 import type { Direction } from './types.ts';
 
 export interface Modifiers {
@@ -8,6 +11,9 @@ export interface Modifiers {
   rotation: number;
   opacity: number;
   blur: number;
+  /** The part of dx/dy from in- and out-presets: the clip moving in or out as a whole (its background moves along). */
+  moveX: number;
+  moveY: number;
   wipe?: { progress: number; direction: Direction };
   textReveal?: { preset: 'typewriter' | 'wordByWord' | 'wordPop' | 'wordRise'; progress: number; duration: number; localTime: number };
 }
@@ -55,7 +61,7 @@ export function applyPresets(
   frame: { width: number; height: number },
   seedKey: string,
 ): Modifiers {
-  const m: Modifiers = { dx: 0, dy: 0, scale: 1, rotation: 0, opacity: 1, blur: 0 };
+  const m: Modifiers = { dx: 0, dy: 0, scale: 1, rotation: 0, opacity: 1, blur: 0, moveX: 0, moveY: 0 };
   const dist = Math.max(120, 0.12 * Math.max(frame.width, frame.height));
   for (const a of animations) {
     const info = ANIMATION_PRESETS[a.preset];
@@ -63,6 +69,7 @@ export function applyPresets(
     const I = a.intensity ?? 1;
     const dur = Math.max(1e-6, a.duration ?? info.defaultDuration);
     const easing = a.easing ?? DEFAULT_EASING[a.preset] ?? 'easeOut';
+    const [dx0, dy0] = [m.dx, m.dy];
     if (info.kind === 'in') {
       const raw = (lt - a.delay) / dur;
       const p = Math.min(1, Math.max(0, raw));
@@ -102,6 +109,10 @@ export function applyPresets(
         case 'blurOut': m.blur += 20 * I * e; m.opacity *= 1 - e; break;
         case 'wipeOut': m.wipe = { progress: 1 - e, direction: a.direction ?? 'right' }; break;
       }
+    }
+    if (info.kind === 'in' || info.kind === 'out') {
+      m.moveX += m.dx - dx0;
+      m.moveY += m.dy - dy0;
     } else if (info.kind === 'loop') {
       const seed = hashString(seedKey + a.preset);
       switch (a.preset) {

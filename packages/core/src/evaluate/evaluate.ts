@@ -1,7 +1,6 @@
-import {
-  clipEnd, ease, interpolateKeyframes,
-  type AnimatableProperty, type CaptionWord, type CaptionsClip, type Project, type VisualClip,
-} from '@lynkmotion/core';
+import { ease, interpolateKeyframes } from '../animation-math.ts';
+import { clipEnd } from '../project.ts';
+import type { AnimatableProperty, CaptionWord, CaptionsClip, Project, VisualClip } from '../types.ts';
 import { applyPresets } from './animate.ts';
 import type { Direction, RenderNode } from './types.ts';
 
@@ -13,7 +12,22 @@ function prop(clip: VisualClip, name: AnimatableProperty, lt: number, fallback: 
   return fallback;
 }
 
+/** Default centre x: the middle of the clip's viewport (the frame unless it has one). */
+/** Move a node as a whole (a transition), so its background goes along. */
+function moveBy(node: RenderNode, dx: number, dy: number) {
+  node.x += dx;
+  node.y += dy;
+  node.move = { x: (node.move?.x ?? 0) + dx, y: (node.move?.y ?? 0) + dy };
+}
+
+export function defaultX(project: Project, clip: VisualClip): number {
+  if (clip.viewport) return clip.viewport.x + clip.viewport.width / 2;
+  return project.settings.width / 2;
+}
+
+/** Default centre y: the middle of the viewport; captions sit lower in a full frame. */
 export function defaultY(project: Project, clip: VisualClip): number {
+  if (clip.viewport) return clip.viewport.y + clip.viewport.height / 2;
   const { width, height } = project.settings;
   if (clip.type === 'captions') return height * (height >= width ? 0.7 : 0.84);
   return height / 2;
@@ -50,7 +64,7 @@ function baseNode(project: Project, clip: VisualClip, trackIndex: number, trackI
     trackIndex,
     trackId,
     localTime: lt,
-    x: prop(clip, 'x', lt, tr.x ?? width / 2) + mods.dx,
+    x: prop(clip, 'x', lt, tr.x ?? defaultX(project, clip)) + mods.dx,
     y: prop(clip, 'y', lt, tr.y ?? defaultY(project, clip)) + mods.dy,
     scaleX: scale * prop(clip, 'scaleX', lt, tr.scaleX),
     scaleY: scale * prop(clip, 'scaleY', lt, tr.scaleY),
@@ -68,7 +82,9 @@ function baseNode(project: Project, clip: VisualClip, trackIndex: number, trackI
     },
     blendMode: clip.blendMode ?? 'normal',
   };
+  if (clip.viewport) node.viewport = clip.viewport;
   if (mods.wipe) node.wipe = mods.wipe;
+  if (mods.moveX || mods.moveY) node.move = { x: mods.moveX, y: mods.moveY };
   if (mods.textReveal && clip.type === 'text') node.textReveal = mods.textReveal;
   if (clip.type === 'video') {
     const media = project.media.find((m) => m.id === clip.mediaId);
@@ -138,15 +154,15 @@ export function evaluateFrame(project: Project, t: number): RenderNode[] {
           case 'slide': {
             if (prevNode) out.push(prevNode);
             const [ox, oy] = directionOffset(tr.direction, 1 - e, W, H);
-            node.x += ox; node.y += oy;
+            moveBy(node, ox, oy);
             out.push(node);
             break;
           }
           case 'push': {
             const [ox, oy] = directionOffset(tr.direction, 1 - e, W, H);
             const [px, py] = directionOffset(tr.direction, -e, W, H);
-            if (prevNode) { prevNode.x += px; prevNode.y += py; out.push(prevNode); }
-            node.x += ox; node.y += oy;
+            if (prevNode) { moveBy(prevNode, px, py); out.push(prevNode); }
+            moveBy(node, ox, oy);
             out.push(node);
             break;
           }
@@ -172,4 +188,15 @@ export function evaluateFrame(project: Project, t: number): RenderNode[] {
     }
   });
   return out;
+}
+
+/**
+ * One clip's evaluated state at timeline time t, as `evaluateFrame` draws it (transitions
+ * included). Clips on hidden tracks or outside their range get their own transform at t.
+ */
+export function evaluateClip(project: Project, clip: VisualClip, t: number): RenderNode {
+  const found = evaluateFrame(project, t).filter((n) => n.clip.id === clip.id && !n.solid);
+  if (found.length) return found[found.length - 1];
+  const ti = project.tracks.findIndex((tr) => tr.clips.some((c) => c.id === clip.id));
+  return baseNode(project, clip, ti, ti >= 0 ? project.tracks[ti].id : '', t);
 }

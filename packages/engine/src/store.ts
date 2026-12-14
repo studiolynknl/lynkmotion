@@ -8,6 +8,7 @@ import {
   type Analysis, type ApplyResult, type MediaAsset, type Op, type OpInput, type Project, type Transcript,
 } from '@lynkmotion/core';
 import { analyzeMedia } from './analysis.ts';
+import { detectFaces } from './faces.ts';
 import { probe } from './probe.ts';
 import { ffmpeg } from './ffmpeg.ts';
 import { mediaAbsPath, projectPaths, type ProjectPaths } from './paths.ts';
@@ -275,7 +276,7 @@ export class ProjectStore extends EventEmitter {
   }
 
   /** Copy (or reference) a file into the project, probe it, register it and analyse it. */
-  async importMedia(file: string, opts: { copy?: boolean; analyze?: boolean; id?: string; name?: string } = {}): Promise<MediaAsset> {
+  async importMedia(file: string, opts: { copy?: boolean; analyze?: boolean; faces?: boolean; id?: string; name?: string } = {}): Promise<MediaAsset> {
     const src = resolve(file);
     if (!existsSync(src)) throw new Error(`File not found: ${src}`);
     let info = await probe(src);
@@ -301,21 +302,37 @@ export class ProjectStore extends EventEmitter {
     const asset: MediaAsset = { id: opts.id ?? newId('m'), kind, path: rel, name: opts.name ?? basename(src), probe: p };
     const r = await this.apply([{ op: 'media.add', asset }], { source: 'import' });
     if (!r.ok) throw new Error(r.error.message);
-    if (opts.analyze !== false) await this.analyze(asset.id);
+    if (opts.analyze !== false) await this.analyze(asset.id, { faces: opts.faces });
     return asset;
   }
 
-  /** (Re)run analysis for a media asset and store it in analysis/<id>.json. */
-  async analyze(mediaId: string): Promise<Analysis> {
+  /**
+   * (Re)run analysis for a media asset and store it in analysis/<id>.json. Face detection runs
+   * for video and images unless `faces` is false or LYNK_FACES=0 (an explicit `faces: true` wins);
+   * `faces: "only"` reruns just that step. A failed face step leaves a warning, not an error.
+   */
+  async analyze(mediaId: string, opts: { faces?: boolean | 'only' } = {}): Promise<Analysis> {
     const asset = this.project.media.find((m) => m.id === mediaId);
     if (!asset) throw new Error(`Media ${mediaId} not found`);
     this.analyzing.add(mediaId);
     this.emit('analysis', { mediaId, status: 'running' });
     try {
-      const a = await analyzeMedia(asset, this.mediaPath(asset), {
+      const prev = this.analysis[mediaId];
+      const a: Analysis = opts.faces === 'only' && prev ? structuredClone(prev) : await analyzeMedia(asset, this.mediaPath(asset), {
         proxy: this.paths.proxy(mediaId), waveform: this.paths.waveform(mediaId),
         filmstrip: this.paths.filmstrip(mediaId), filmstripMeta: this.paths.filmstripMeta(mediaId),
       });
+      const wantFaces = opts.faces === true || opts.faces === 'only' || (opts.faces !== false && process.env.LYNK_FACES !== '0');
+      if (wantFaces && (asset.kind === 'video' || asset.kind === 'image')) {
+        a.warnings = (a.warnings ?? []).filter((w) => !w.startsWith('Face detection'));
+        try {
+          a.faces = await detectFaces(this, asset);
+        } catch (e) {
+          delete a.faces;
+          a.warnings.push(`Face detection skipped: ${(e as Error).message.split('\n')[0]}`);
+        }
+        if (!a.warnings.length) delete a.warnings;
+      }
       await mkdir(this.paths.analysisDir, { recursive: true });
       await writeAtomic(this.paths.analysis(mediaId), JSON.stringify(a, null, 2));
       this.analysis[mediaId] = a;

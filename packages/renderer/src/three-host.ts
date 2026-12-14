@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Project, ThreeClip } from '@lynkmotion/core';
 import { BUILTIN_SCENE_FACTORIES } from './scenes/index.ts';
-import type { RenderNode } from './types.ts';
+import type { RenderNode } from '@lynkmotion/core';
 
 export interface SceneInstance {
   scene: THREE.Scene;

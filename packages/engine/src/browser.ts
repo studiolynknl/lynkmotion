@@ -84,7 +84,17 @@ export function getRenderSession(store: ProjectStore, existing?: { routes: Rende
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
         baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
       }
-      const page = await openRenderPage(baseUrl);
+      let page: Page;
+      try {
+        page = await openRenderPage(baseUrl);
+      } catch (e) {
+        // Without a page nothing will close this server, and it would keep the process alive.
+        if (server) {
+          server.close();
+          routes.dispose();
+        }
+        throw e;
+      }
       return { routes, server, baseUrl, page, pages: [page], queue: Promise.resolve() };
     })();
     sessions.set(store, s);

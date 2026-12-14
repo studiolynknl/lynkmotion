@@ -1,9 +1,9 @@
-import { ease, type CaptionsClip, type ImageClip, type Project, type ShapeClip, type TextClip, type VideoClip } from '@lynkmotion/core';
+import { clipViewport, ease, sizeFor, type CaptionsClip, type ImageClip, type Project, type ShapeClip, type TextClip, type VideoClip } from '@lynkmotion/core';
 import { applyChromaKey } from './chroma.ts';
 import { resolveTextStyle, type ResolvedTextStyle } from './style.ts';
 import { layoutText, type Measurer, type TextLayout } from './text-layout.ts';
 import type { ThreeHost } from './three-host.ts';
-import type { RenderNode } from './types.ts';
+import type { RenderNode } from '@lynkmotion/core';
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 type Drawable = CanvasImageSource & { width?: number; height?: number };
@@ -29,7 +29,8 @@ function sourceSize(src: CanvasImageSource): [number, number] {
 
 export interface Point { x: number; y: number }
 /** Where a clip was drawn in the last frame, in project pixels (for selection and dragging in the viewer). */
-export interface DrawnBox { clipId: string; trackId: string; corners: [Point, Point, Point, Point] }
+/** Where a clip was drawn; `viewport` is the rectangle it was clipped to, when it has one. */
+export interface DrawnBox { clipId: string; trackId: string; corners: [Point, Point, Point, Point]; viewport?: { x: number; y: number; width: number; height: number } }
 
 /** Point-in-convex-quad test (corners in drawing order). */
 export function pointInQuad(p: Point, q: readonly Point[]): boolean {
@@ -119,8 +120,21 @@ export class Compositor {
       ctx.restore();
       return;
     }
+    const clip = node.clip;
+    let mediaSrc: CanvasImageSource | null = null;
+    if (clip.type === 'video' || clip.type === 'image') {
+      mediaSrc = clip.type === 'video' ? sources.video(node) : sources.image(clip.mediaId);
+      if (!mediaSrc && this.strict) throw new Error(clip.type === 'image' ? `image media ${clip.mediaId} could not be loaded` : `no video frame for media ${clip.mediaId}`);
+    }
+    if (node.viewport) {
+      const v = node.viewport;
+      ctx.beginPath();
+      ctx.rect(v.x, v.y, v.width, v.height);
+      ctx.clip();
+    }
     ctx.globalAlpha = node.opacity;
     ctx.globalCompositeOperation = BLEND[node.blendMode] ?? 'source-over';
+    if (mediaSrc && (clip.type === 'video' || clip.type === 'image') && clip.background) this.drawBackground(project, node, clip, mediaSrc);
     const f = node.filters;
     const parts: string[] = [];
     if (f.blur > 0.01) parts.push(`blur(${(f.blur * S).toFixed(2)}px)`);
@@ -134,15 +148,11 @@ export class Compositor {
     ctx.rotate((node.rotation * Math.PI) / 180);
     ctx.scale(node.scaleX, node.scaleY);
 
-    const clip = node.clip;
     switch (clip.type) {
       case 'video':
-      case 'image': {
-        const src = clip.type === 'video' ? sources.video(node) : sources.image(clip.mediaId);
-        if (src) this.drawMedia(project, node, clip, src);
-        else if (this.strict) throw new Error(clip.type === 'image' ? `image media ${clip.mediaId} could not be loaded` : `no video frame for media ${clip.mediaId}`);
+      case 'image':
+        if (mediaSrc) this.drawMedia(project, node, clip, mediaSrc);
         break;
-      }
       case 'text':
         this.drawText(project, node, clip);
         break;
@@ -164,7 +174,11 @@ export class Compositor {
 
   /** Topmost clip drawn at a point (project pixels) in the last frame. */
   hitTest(x: number, y: number): DrawnBox | null {
-    for (let i = this.boxes.length - 1; i >= 0; i--) if (pointInQuad({ x, y }, this.boxes[i].corners)) return this.boxes[i];
+    const inside = (v: DrawnBox['viewport']) => !v || (x >= v.x && x <= v.x + v.width && y >= v.y && y <= v.y + v.height);
+    for (let i = this.boxes.length - 1; i >= 0; i--) {
+      const b = this.boxes[i];
+      if (inside(b.viewport) && pointInQuad({ x, y }, b.corners)) return b;
+    }
     return null;
   }
 
@@ -176,7 +190,7 @@ export class Compositor {
       const m = ctx.getTransform();
       const S = this.scale;
       const pt = (x: number, y: number): Point => ({ x: (m.a * x + m.c * y + m.e) / S, y: (m.b * x + m.d * y + m.f) / S });
-      this.boxes.push({ clipId: node.clip.id, trackId: node.trackId, corners: [pt(0, 0), pt(w, 0), pt(w, h), pt(0, h)] });
+      this.boxes.push({ clipId: node.clip.id, trackId: node.trackId, corners: [pt(0, 0), pt(w, 0), pt(w, h), pt(0, h)], ...(node.viewport ? { viewport: { ...node.viewport } } : {}) });
     }
     if (node.wipe && node.wipe.progress < 1) {
       const p = Math.max(0, node.wipe.progress);
@@ -193,27 +207,51 @@ export class Compositor {
     draw();
   }
 
+  /**
+   * The viewport behind a fitted clip: its own frame blurred and darkened, or a colour. Unrotated.
+   * It comes and goes with the clip: moved by slides and pushes, cut by wipes.
+   */
+  private drawBackground(project: Project, node: RenderNode, clip: VideoClip | ImageClip, src: CanvasImageSource) {
+    const bg = clip.background!;
+    const vp = clipViewport(project, clip);
+    const area = { ...vp, x: vp.x + (node.move?.x ?? 0), y: vp.y + (node.move?.y ?? 0) };
+    const ctx = this.ctx;
+    ctx.save();
+    if (node.wipe && node.wipe.progress < 1) {
+      const p = Math.max(0, node.wipe.progress);
+      const { x, y, width: w, height: h } = area;
+      ctx.beginPath();
+      switch (node.wipe.direction) {
+        case 'right': ctx.rect(x, y, w * p, h); break;
+        case 'left': ctx.rect(x + w * (1 - p), y, w * p, h); break;
+        case 'down': ctx.rect(x, y, w, h * p); break;
+        case 'up': ctx.rect(x, y + h * (1 - p), w, h * p); break;
+      }
+      ctx.clip();
+    }
+    if (bg.type === 'color') {
+      ctx.fillStyle = bg.color;
+      ctx.fillRect(area.x, area.y, area.width, area.height);
+    } else {
+      const [sw, sh] = sourceSize(src);
+      // a little larger than the viewport, so the blur does not fade out at its edges
+      const pad = bg.amount * 2;
+      const s = Math.max((area.width + 2 * pad) / sw, (area.height + 2 * pad) / sh);
+      const w = sw * s;
+      const h = sh * s;
+      ctx.filter = `blur(${(bg.amount * this.scale).toFixed(2)}px) brightness(${1 - bg.dim})`;
+      ctx.drawImage(src, area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h);
+    }
+    ctx.restore();
+  }
+
   private drawMedia(project: Project, node: RenderNode, clip: VideoClip | ImageClip, src: CanvasImageSource) {
-    const { width: W, height: H } = project.settings;
-    let [sw, sh] = sourceSize(src);
-    let sx = 0;
-    let sy = 0;
-    if (clip.crop) {
-      sx = sw * clip.crop.left;
-      sy = sh * clip.crop.top;
-      sw = Math.max(1, sw * (1 - clip.crop.left - clip.crop.right));
-      sh = Math.max(1, sh * (1 - clip.crop.top - clip.crop.bottom));
-    }
-    let w = sw;
-    let h = sh;
-    if (clip.fit === 'cover' || clip.fit === 'contain') {
-      const s = clip.fit === 'cover' ? Math.max(W / sw, H / sh) : Math.min(W / sw, H / sh);
-      w = sw * s;
-      h = sh * s;
-    } else if (clip.fit === 'fill') {
-      w = W;
-      h = H;
-    }
+    const [pw, ph] = sourceSize(src);
+    const media = project.media.find((m) => m.id === clip.mediaId);
+    const display = media?.probe.width && media.probe.height ? { width: media.probe.width, height: media.probe.height } : undefined;
+    // core's geometry, computed on the pixels of the frame we have (proxy or decoded frame)
+    const { w, h, crop } = sizeFor(pw, ph, clip, clipViewport(project, clip), display);
+    const { sx, sy, sw, sh } = crop;
     let drawable: CanvasImageSource = src;
     let dsx = sx, dsy = sy, dsw = sw, dsh = sh;
     if (clip.chromaKey) {

@@ -33,3 +33,7 @@ export type Analysis = z.infer<typeof S.AnalysisSchema>;
 
 export type VisualClip = Exclude<Clip, AudioClip>;
 export type MediaClip = VideoClip | AudioClip;
+export type Viewport = z.infer<typeof S.ViewportSchema>;
+export type Background = z.infer<typeof S.BackgroundSchema>;
+export type Faces = z.infer<typeof S.FacesSchema>;
+export type FaceBox = z.infer<typeof S.FaceBoxSchema>;

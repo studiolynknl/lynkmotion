@@ -1,5 +1,6 @@
 // Package the desktop app: bundle → stage → electron-builder.
 //   node scripts/package.mjs --win   NSIS installer for Windows x64 (run on Windows)
+//   node scripts/package.mjs --mac   dmg + zip for Apple Silicon (run on macOS; see builder-config.mjs for signing)
 //   node scripts/package.mjs --dir   unpacked app for this system (packaging tests)
 // Never publishes: the release workflow uploads the files after its smoke test.
 import { execFileSync } from 'node:child_process';
@@ -7,10 +8,11 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { macSigning } from './builder-config.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(root, 'package.json'));
-const { build, Platform } = require('electron-builder');
+const { Arch, build, Platform } = require('electron-builder');
 
 execFileSync(process.execPath, [join(root, 'scripts', 'bundle.mjs')], { stdio: 'inherit' });
 execFileSync(process.execPath, [join(root, 'scripts', 'stage.mjs')], { stdio: 'inherit' });
@@ -18,11 +20,18 @@ execFileSync(process.execPath, [join(root, 'scripts', 'stage.mjs')], { stdio: 'i
 const config = JSON.parse(readFileSync(join(root, 'electron-builder.json'), 'utf8'));
 config.electronVersion = JSON.parse(readFileSync(require.resolve('electron/package.json'), 'utf8')).version;
 const win = process.argv.includes('--win');
+const mac = process.argv.includes('--mac');
+if (mac) config.mac = { ...config.mac, ...macSigning(process.env) };
+const targets = win
+  ? { targets: Platform.WINDOWS.createTarget('nsis', Arch.x64) }
+  : mac
+    ? { targets: Platform.MAC.createTarget(['dmg', 'zip'], Arch.arm64) }
+    : { dir: true };
 
 const files = await build({
   projectDir: join(root, 'stage'),
   config,
   publish: 'never',
-  ...(win ? { targets: Platform.WINDOWS.createTarget('nsis', 1 /* x64 */) } : { dir: true }),
+  ...targets,
 });
 console.log(files.join('\n'));

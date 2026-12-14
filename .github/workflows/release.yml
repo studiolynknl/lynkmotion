@@ -1,16 +1,21 @@
 name: Release
 
-# Builds the Windows installer, tests the packaged app, and attaches the files the app's updater
-# reads (installer, blockmap, latest.yml) to the GitHub release of the tag. Installed apps update
-# once that release is published and has these files.
+# Builds the Windows installer and the macOS (Apple Silicon) app, tests both packaged apps, and
+# attaches the files the updater reads (installers, blockmaps, latest.yml, latest-mac.yml) to the
+# GitHub release of the tag. Installed apps update once that release is published and has them.
+#
+# macOS signing: with the repository secrets MAC_CSC_LINK (Developer ID Application certificate,
+# .p12 as base64) and MAC_CSC_KEY_PASSWORD the app is signed; with APPLE_ID,
+# APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID as well it is notarized. Without them it is signed
+# ad hoc: users allow it once in System Settings, and it announces updates instead of installing them.
 #
 # Release: bump "version" in apps/desktop/package.json and get it onto main. Then either push a
 # tag v<version>, which gets a new DRAFT release to check and publish, or publish a release with
 # a new tag v<version> on GitHub's website, which keeps its title and notes and gets the files.
 # Publishing on the website may fire both the tag push and the release event; the first run
 # builds, the second finds the files there and stops. Files already attached are never replaced.
-# Started by hand (Actions → Release → Run workflow) it only builds and tests: the installer is
-# attached to the run as an artifact.
+# Started by hand (Actions → Release → Run workflow) it only builds and tests: the installers are
+# attached to the run as artifacts.
 
 on:
   push:
@@ -42,9 +47,12 @@ jobs:
             if [[ "$GITHUB_REF_NAME" != v* ]]; then
               echo "$GITHUB_REF_NAME is not a version tag (v<version>): nothing to build"
               build=false
-            elif gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' 2> /dev/null | grep -qx latest.yml; then
-              echo "The release $GITHUB_REF_NAME already has its installer: nothing to build"
-              build=false
+            else
+              assets=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' 2> /dev/null || true)
+              if grep -qx latest.yml <<< "$assets" && grep -qx latest-mac.yml <<< "$assets"; then
+                echo "The release $GITHUB_REF_NAME already has its installers: nothing to build"
+                build=false
+              fi
             fi
           fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
@@ -138,20 +146,132 @@ jobs:
             apps/desktop/release/latest.yml
           if-no-files-found: error
 
-      - name: Attach the installer to the GitHub release
-        if: startsWith(github.ref, 'refs/tags/')
+  macos:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Check the version
+        id: version
+        run: |
+          v=$(node -p "require('./apps/desktop/package.json').version")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$v" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match apps/desktop/package.json version $v"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the studio
+        run: pnpm build
+
+      # FFmpeg, x264 and whisper.cpp are built from source on macOS; that takes a while, so keep
+      # the result until the pinned versions or Playwright change.
+      - name: Reuse the bundled tools
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/vendor/tools
+          key: macos-arm64-tools-${{ hashFiles('apps/desktop/scripts/fetch-tools.mjs', 'pnpm-lock.yaml') }}
+
+      - name: Build the bundled tools (FFmpeg, whisper.cpp) and fetch Chromium
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: pnpm --filter @lynkmotion/desktop fetch-tools
+
+      - name: Build the app
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: pnpm --filter @lynkmotion/desktop dist:mac
+
+      - name: Smoke test the packaged app
+        run: |
+          set -euo pipefail
+          app="$PWD/apps/desktop/release/mac-arm64/Lynk Motion.app"
+          codesign --verify --deep --strict "$app"
+          codesign --display --verbose=2 "$app" 2>&1 | grep -E 'Authority|Signature' || true
+          lynk="$app/Contents/Resources/bin/lynk"
+          tools="$app/Contents/Resources/tools"
+          for bin in ffmpeg/ffmpeg ffmpeg/ffprobe whisper/whisper-cli; do otool -L "$tools/$bin"; done
+          # a folder with a space, like "Application Support"
+          work="$RUNNER_TEMP/smoke test"
+          mkdir -p "$work"
+          # no system FFmpeg or Chromium: the app must use its own
+          export PATH=$(tr ':' '\n' <<< "$PATH" | grep -v -e homebrew -e '^/usr/local' | paste -sd: -)
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/no-browsers"
+          if command -v ffmpeg; then echo 'a system FFmpeg is still on PATH'; exit 1; fi
+          "$tools/ffmpeg/ffmpeg" -v error -f lavfi -i 'testsrc2=size=1080x1920:rate=30:duration=2' -f lavfi -i 'sine=frequency=440:duration=2' -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$work/talk.mp4"
+          reel="$work/Mijn reel"
+          "$lynk" init "$reel" --name 'Mijn reel'
+          media=$("$lynk" import "$reel" "$work/talk.mp4" --json | jq -r '.[0].id')
+          # face detection runs at import in the bundled Chromium, from the bundled model files
+          context=$("$lynk" context "$reel")
+          grep -Eq -- '- faces [0-9]' <<< "$context" || { echo "lynk context has no face summary:"; echo "$context"; exit 1; }
+          if grep -q 'Face detection skipped' <<< "$context"; then echo "face detection was skipped:"; echo "$context"; exit 1; fi
+          warnings=$(jq -r '.warnings // [] | join("; ")' "$reel/analysis/$media.json")
+          [ -z "$warnings" ] || { echo "analysis warnings: $warnings"; exit 1; }
+          track=$(jq -r '.tracks[0].id' "$reel/project.json")
+          jq -n --arg t "$track" --arg m "$media" '[{op: "clip.add", trackId: $t, clip: {type: "video", mediaId: $m, start: 0}}]' > "$work/ops.json"
+          "$lynk" ops "$reel" --file "$work/ops.json"
+          "$lynk" providers --json
+          "$lynk" transcribe "$reel" all --provider whisper --language en
+          out=$("$lynk" export "$reel" --json | jq -r '.file')
+          probe=$("$tools/ffmpeg/ffprobe" -v error -select_streams v:0 -show_entries stream=codec_name,width,height,color_primaries -of csv=p=0 "$out")
+          echo "export: $out — $probe"
+          [ "$probe" = "h264,1080,1920,bt709" ] || { echo "unexpected export"; exit 1; }
+
+      - name: Keep the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: lynk-motion-${{ steps.version.outputs.version }}-macos
+          path: |
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.dmg.blockmap
+            apps/desktop/release/*.zip
+            apps/desktop/release/*.zip.blockmap
+            apps/desktop/release/latest-mac.yml
+          if-no-files-found: error
+
+  publish:
+    needs: [check, windows, macos]
+    if: needs.check.outputs.build == 'true' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Attach the installers to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TITLE: Lynk Motion ${{ steps.version.outputs.version }}
         run: |
-          cd apps/desktop/release
-          files=(*.exe *.exe.blockmap latest.yml)
+          cd files
+          ls -l
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            # made on GitHub's website: add the files, keep its title, notes and status
-            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
-            echo "Added the installer to the existing release $GITHUB_REF_NAME"
+            # made on GitHub's website: add the files it lacks, keep its title, notes and status
+            have=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')
+            files=()
+            for f in *; do grep -qxF "$f" <<< "$have" || files+=("$f"); done
+            if [ ${#files[@]} -gt 0 ]; then gh release upload "$GITHUB_REF_NAME" "${files[@]}"; fi
+            echo "Added ${#files[@]} files to the existing release $GITHUB_REF_NAME"
           else
-            gh release create "$GITHUB_REF_NAME" --draft --title "$TITLE" --generate-notes "${files[@]}"
+            gh release create "$GITHUB_REF_NAME" --draft --title "Lynk Motion ${GITHUB_REF_NAME#v}" --generate-notes *
             echo "Created the draft release $GITHUB_REF_NAME"
           fi

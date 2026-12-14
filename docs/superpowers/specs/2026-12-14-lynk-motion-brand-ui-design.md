@@ -63,7 +63,7 @@ Anti-goals (a failure even if it looks good)
 
 **The logo is flat.** A flat vector mark, with no 3D or glossy rendering. Its richness comes from the form and the way it moves, not from lighting.
 
-**Chosen logo direction (round 1, 2026-12-14): B, Lus, made more fluid.** One line that ties itself into a handwritten l. The resolved mark has script contrast: heavy on downstrokes, light on upstrokes, tapered ends. A small version with less contrast is used at 32 px and below, so no part of the line disappears.
+**Chosen logo (round 1, 2026-12-14): B, Lus, the resolved form of version 1.** One line of even thickness with round ends that ties itself into a handwritten l. It is the only version of the mark, at every size from 16 px up; there is no contrast version and no separate small version (Lars rejected the fluid contrast variant).
 
 **No monospaced type in the design.** Timecodes, sizes and other numbers use Inter with tabular (equal-width) figures. Roboto Mono leaves the interface; it can stay available as a caption font for her videos, which is content, not interface.
 

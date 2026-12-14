@@ -134,6 +134,8 @@ Lars asked that the UI follows the rules professionals work by. These apply to e
 - A short motion test of the logo from loose to resolved and the panels animating in, playable in the browser.
 - A one-page summary of the standards check per screen (contrast, targets, focus, reduced motion).
 
+**Round 2 status:** screens 01 to 13 approved by Lars on 2026-12-14, after a pass that made the UI calmer: lime only for the primary action, progress and selection; softer blurred backdrop; lighter panels; Inter for UI headings, Bricolage Grotesque only in the wordmark.
+
 **After approval of round 2:** an implementation plan for the studio code, including the agent-side plan and progress messages from section 3. That is a separate approval.
 
 ## 9. Calls Claude made while checking this document

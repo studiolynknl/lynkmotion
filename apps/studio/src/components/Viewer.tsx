@@ -50,8 +50,11 @@ function cropOps(clip: Croppable, r: ReturnType<typeof cropDrag>, localTime: num
   return [{ op: 'clip.update', id: clip.id, set: { crop: r.crop } }, ...gestureOps(clip, { x: r.x, y: r.y, scale: r.scale }, localTime)];
 }
 
-/** Where the whole source of a cropped clip would be drawn, with the kept part where it is now. */
-function sourceExtent(project: Project, clip: Croppable, t: number): Point[] | null {
+/**
+ * Box of a rectangle of the source (display pixels) where it is drawn at timeline time `t`,
+ * plus the source time shown then. Null when the media has no known size.
+ */
+function sourceMapper(project: Project, clip: Croppable, t: number) {
   const media = project.media.find((m) => m.id === clip.mediaId);
   if (!media?.probe.width || !media.probe.height) return null;
   const src = sourceDisplaySize(media);
@@ -59,9 +62,20 @@ function sourceExtent(project: Project, clip: Croppable, t: number): Point[] | n
   const kx = s.w / s.crop.sw;
   const ky = s.h / s.crop.sh;
   const node = evaluateClip(project, clip, t);
-  const w = src.width * kx;
-  const h = src.height * ky;
-  return nodeBox({ ...node, anchorX: (node.anchorX * s.w + s.crop.sx * kx) / w, anchorY: (node.anchorY * s.h + s.crop.sy * ky) / h }, w, h).corners;
+  const rect = (r: Rect): Point[] => {
+    const w = r.width * kx;
+    const h = r.height * ky;
+    const ox = (r.x - s.crop.sx) * kx;
+    const oy = (r.y - s.crop.sy) * ky;
+    return nodeBox({ ...node, anchorX: (node.anchorX * s.w - ox) / w, anchorY: (node.anchorY * s.h - oy) / h }, w, h).corners;
+  };
+  return { rect, source: src, sourceTime: node.sourceTime ?? 0 };
+}
+
+/** Where the whole source of a cropped clip would be drawn, with the kept part where it is now. */
+function sourceExtent(project: Project, clip: Croppable, t: number): Point[] | null {
+  const m = sourceMapper(project, clip, t);
+  return m ? m.rect({ x: 0, y: 0, width: m.source.width, height: m.source.height }) : null;
 }
 
 /** The selected clip's transform at timeline time `t`, plus its unscaled size from the drawn box. */
@@ -91,6 +105,7 @@ export function Viewer() {
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [cropMode, setCropMode] = useState(false);
   const [safe, setSafe] = useState(true);
+  const [faces, setFaces] = useState(false);
   const spaceRef = useRef<{ held: boolean; used: boolean }>({ held: false, used: false });
   const panRef = useRef<{ x: number; y: number; pan: { x: number; y: number } } | null>(null);
   const wheelRef = useRef(0);
@@ -424,6 +439,34 @@ export function Viewer() {
   })() : null;
   const quad = (pts: readonly Point[]) => `M${pts.map((c) => `${c.x},${c.y}`).join('L')}Z`;
 
+  // Detected faces at the playhead, on every visible video clip with face data.
+  const faceQuads: { key: string; pts: Point[] }[] = [];
+  if (faces && engine) {
+    for (const b of engine.compositor.boxes) {
+      const c = findClip(shown, b.clipId)?.clip;
+      if (c?.type !== 'video') continue;
+      const fa = analysis[c.mediaId]?.faces;
+      const m = fa?.frames.length ? sourceMapper(shown, c, time) : null;
+      if (!fa || !m) continue;
+      let best = fa.frames[0];
+      for (const f of fa.frames) if (Math.abs(f.t - m.sourceTime) < Math.abs(best.t - m.sourceTime)) best = f;
+      if (Math.abs(best.t - m.sourceTime) > 1 / fa.sampleRate + 1e-6) continue;
+      best.faces.forEach((f, i) => faceQuads.push({ key: `${c.id}-${i}`, pts: m.rect({ x: f.x, y: f.y, width: f.w, height: f.h }) }));
+    }
+  }
+  const faceClip = selectedClip?.type === 'video' && analysis[selectedClip.mediaId]?.faces?.frames.length ? selectedClip : null;
+  const reframe = (follow: boolean) => {
+    if (!faceClip) return;
+    const ok = editable(faceClip.id);
+    if (!ok) return;
+    if ('reason' in ok) { notice(ok.reason); return; }
+    // Keep the zoom the clip has now (clip.reframe sets scale = cover × zoom).
+    const zoomNow = Math.max(1, transformValueAt(project, faceClip, 'scale', snapToFrame(time - faceClip.start)));
+    void useStudio.getState().apply([follow
+      ? { op: 'clip.reframe', id: faceClip.id, follow: 'face', zoom: zoomNow }
+      : { op: 'clip.reframe', id: faceClip.id, focus: 'face', zoom: zoomNow, at: snapToFrame(time) }]);
+  };
+
   return (
     <section className="viewer">
       <div
@@ -436,6 +479,7 @@ export function Viewer() {
             {safe && vertical && (
               <rect className="safe" x={W * SAFE_ZONE.left} y={H * SAFE_ZONE.top} width={W * (1 - SAFE_ZONE.left - SAFE_ZONE.right)} height={H * (1 - SAFE_ZONE.top - SAFE_ZONE.bottom)} />
             )}
+            {faceQuads.map((f) => <path key={f.key} className="face" data-testid="face-box" d={quad(f.pts)} />)}
             {extent && single && <path className="crop-dim" data-testid="crop-extent" d={quad(extent) + quad(single.corners)} fillRule="evenodd" />}
             {selBoxes.map((b) => (
               <polygon key={b.clipId} className="sel" points={b.corners.map((c) => `${c.x},${c.y}`).join(' ')} />
@@ -462,6 +506,16 @@ export function Viewer() {
             className={`chip ${cropping ? 'on' : ''}`} data-testid="crop-mode" disabled={!canCrop}
             title={canCrop ? strings.viewer.cropHint : strings.viewer.cropUnavailable} onClick={() => setCropMode(!cropMode)}
           >{strings.viewer.crop}</button>
+          <button className={`chip ${faces ? 'on' : ''}`} data-testid="faces-toggle" title={strings.viewer.facesHint} onClick={() => {
+            if (!faces && selectedClip?.type === 'video' && !analysis[selectedClip.mediaId]?.faces) notice(strings.viewer.noFaces);
+            setFaces(!faces);
+          }}>{strings.viewer.faces}</button>
+          {faces && faceClip && (
+            <>
+              <button className="chip" data-testid="centre-face" title={strings.viewer.centreFaceHint} onClick={() => reframe(false)}>{strings.viewer.centreFace}</button>
+              <button className="chip" data-testid="follow-face" title={strings.viewer.followFaceHint} onClick={() => reframe(true)}>{strings.viewer.followFace}</button>
+            </>
+          )}
           <select
             className="zoom-select" data-testid="zoom" title={strings.viewer.zoomHint} value={String(zoom)}
             onChange={(e) => {

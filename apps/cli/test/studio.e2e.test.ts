@@ -2,7 +2,7 @@
  * End-to-end: drive the real studio UI in Chromium against a real studio server and project.
  * Needs the studio bundle (`pnpm --filter @lynkmotion/studio build`), like server.test.ts.
  */
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
@@ -81,6 +81,14 @@ beforeAll(async () => {
       { id: 'w3', text: 'works', start: 3.6, end: 4.0 },
     ],
   });
+  // Landscape footage with a synthetic face walking from left to right (detection is off in tests).
+  const wide = await store.importMedia(m.wide, { id: 'm_wide' });
+  const wa = store.analysis[wide.id];
+  wa.faces = {
+    model: 'synthetic', sampleRate: 4,
+    frames: Array.from({ length: 13 }, (_, i) => ({ t: i * 0.25, faces: [{ x: 300 + i * 90, y: 300, w: 200, h: 200, score: 0.9 }] })),
+  };
+  writeFileSync(store.paths.analysis(wide.id), JSON.stringify(wa, null, 2));
   const [main, overlay] = store.project.tracks;
   const r = await store.apply([
     { op: 'clip.add', trackId: main.id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } },
@@ -303,6 +311,54 @@ describe('studio (e2e)', () => {
     const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.getAttribute('data-testid'), [now.x, now.y]);
     expect(hit).toBe('handle-e');
     await page.selectOption('[data-testid=zoom]', 'fit');
+  });
+
+  it('Fit with blurred background sets contain and background blur on the selected clip', async () => {
+    await page.click(`[data-testid=clip-${ids.video}]`, { position: { x: 20, y: 10 } });
+    await page.click('[data-testid=layout-fit-blur]');
+    const p = await until((pr) => { const v = find(pr, ids.video); return v?.type === 'video' && v.background?.type === 'blur'; });
+    const v = find(p, ids.video)!;
+    expect(v.type === 'video' && v.fit).toBe('contain');
+  });
+
+  it('Reset transform clears scale and position', async () => {
+    await serverOps([{ op: 'clip.update', id: ids.video, set: { transform: { x: 700, y: 900, scale: 1.3, rotation: 10 } } }]);
+    await page.waitForTimeout(300);
+    await page.click('[data-testid=reset-transform]');
+    const p = await until((pr) => { const v = find(pr, ids.video); return !!v && 'transform' in v && v.transform.scale === 1; });
+    const v = find(p, ids.video) as VisualClip;
+    expect(v.transform.x).toBeUndefined();
+    expect(v.transform.y).toBeUndefined();
+    expect(v.transform.rotation).toBe(0);
+  });
+
+  it('Follow face writes x keyframes', async () => {
+    const main = (await state()).tracks[0];
+    await serverOps([{ op: 'clip.add', trackId: main.id, clip: { id: 'c_wide', type: 'video', mediaId: 'm_wide', start: 6 } }]);
+    await page.locator('[data-testid=clip-c_wide]').waitFor();
+    await seek(6.5);
+    await page.click('[data-testid=clip-c_wide]', { position: { x: 20, y: 10 } });
+    await page.click('[data-testid=faces-toggle]');
+    await page.locator('[data-testid=face-box]').first().waitFor({ state: 'attached' });
+    await page.click('[data-testid=follow-face]');
+    const p = await until((pr) => { const c = find(pr, 'c_wide'); return !!c && 'keyframes' in c && (c.keyframes.x?.length ?? 0) >= 2; });
+    const c = find(p, 'c_wide')!;
+    if (!('keyframes' in c)) throw new Error('no keyframes');
+    // The face walks right, so the picture moves left.
+    const kf = c.keyframes.x!;
+    expect(kf[kf.length - 1].value).toBeLessThan(kf[0].value);
+    await page.click('[data-testid=faces-toggle]');
+  });
+
+  it('Stacked creates a second track', async () => {
+    const before = (await state()).tracks.length;
+    await page.click('[data-testid=clip-c_wide]', { position: { x: 20, y: 10 } });
+    await page.click('[data-testid=layout-stacked]');
+    const p = await until((pr) => pr.tracks.length === before + 1);
+    const stacked = p.tracks.find((t) => t.name === 'Stacked')!;
+    expect(stacked.clips).toHaveLength(1);
+    const top = find(p, 'c_wide') as VisualClip;
+    expect(top.viewport).toEqual({ x: 0, y: 0, width: p.settings.width, height: p.settings.height / 2 });
   });
 
   it('exports an H.264 MP4 through the export dialog', async () => {

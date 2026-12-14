@@ -49,6 +49,11 @@ describe('context geometry', () => {
     expect(l).toContain('animated');
   });
 
+  it('analysis warnings are listed under the media line', () => {
+    const a = { ...analysis(), warnings: ['Face detection skipped: no Chromium'] };
+    expect(generateContext(project(), { analysis: { m_l: a } }, { catalogue: false })).toContain('  - ! Face detection skipped: no Chromium');
+  });
+
   it('the media line lists faces per scene segment', () => {
     expect(ctx).toContain('faces 0:00–0:03 1× at x 1220–1480 (of 1920)');
     expect(ctx).toContain('faces 0:03–0:06 none');

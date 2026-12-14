@@ -98,4 +98,5 @@ export const AnalysisSchema = z.object({
   scenes: z.array(z.number()).default([]).describe('Source times of detected shot changes.'),
   loudness: z.object({ integrated: z.number(), truePeak: z.number().optional(), lra: z.number().optional() }).optional(),
   faces: FacesSchema.optional(),
+  warnings: z.array(z.string()).optional().describe('Analysis steps that were skipped or failed, and why.'),
 });

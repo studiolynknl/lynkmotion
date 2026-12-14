@@ -144,7 +144,7 @@ export function generateContext(
     const a = analysis[m.id];
     if (a) parts.push(`${a.silences.length} silences${a.loudness ? `, ${a.loudness.integrated.toFixed(1)} LUFS` : ''}${a.scenes.length ? `, ${a.scenes.length} scene cuts` : ''}`);
     L.push(`- ${parts.join(' · ')}`);
-    if (a) L.push(...faceLines(a));
+    if (a) L.push(...faceLines(a), ...(a.warnings ?? []).map((w) => `  - ! ${w}`));
   }
 
   L.push('', '## Tracks (bottom → top)');

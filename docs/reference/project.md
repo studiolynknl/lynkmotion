@@ -106,4 +106,5 @@ Shape: `{ "<property>": [{ "t": <clip seconds>, "value": <number>, "easing": "<e
 | `scenes` | number[] | `[]` | Source times of detected shot changes. |
 | `loudness` | object |  |  |
 | `faces` | object |  | Face detection over the source, sampled at sampleRate. |
+| `warnings` | string[] |  | Analysis steps that were skipped or failed, and why. |
 

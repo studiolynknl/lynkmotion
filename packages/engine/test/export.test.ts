@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   closeRenderers, exportProject, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderStill, resolveExportSettings,
@@ -241,7 +241,7 @@ describe('render sources', () => {
     const dir = tempDir();
     const s = await ProjectStore.init(dir, { name: 'Linked', width: 200, height: 200 });
     const logo = await s.importMedia(testMedia().logo, { copy: false, analyze: false });
-    expect(logo.path.startsWith('/')).toBe(true);
+    expect(isAbsolute(logo.path)).toBe(true);
     expect((await s.apply([{ op: 'clip.add', trackId: s.project.tracks[0].id, clip: logoClip(logo.id) }])).ok).toBe(true);
     const [r, g, b] = pngCentre(await renderStill(s, 0.5, { width: 200 }), dir, 200, 200);
     expect([r, g, b].map((v) => Math.round(v / 10))).toEqual([12, 6, 24]); // #7C3AED

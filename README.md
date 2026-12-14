@@ -19,6 +19,14 @@ What you can make with it in v0.1:
 - Unlimited video and audio tracks, chroma key, and people cut-out through remove.bg (images) or Replicate video matting.
 - H.264 exports tuned per platform: TikTok, Instagram Reels and Feed, YouTube Shorts and YouTube, LinkedIn, X, WhatsApp. Loudness is normalised to −14 LUFS.
 
+## Windows app
+
+Download `Lynk-Motion-Setup-<version>.exe` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest) and run it. The app includes FFmpeg, Chromium and whisper.cpp, so you need nothing else, and it updates itself when a new release is published. The installer is not code-signed yet: when SmartScreen warns, choose **More info** and then **Run anyway**.
+
+**Help → Connect an AI agent** in the app gives you the MCP configuration for Claude or another agent. Installing, updates, the bundled `lynk` command and how to make a release are described in [docs/desktop.md](docs/desktop.md).
+
+The rest of this README is about running Lynk Motion from source, on Windows, macOS or Linux.
+
 ## Requirements
 
 - Node.js 22 or newer and pnpm 10 (`corepack enable` gives you pnpm).
@@ -134,8 +142,10 @@ packages/renderer   frame evaluation and the Canvas2D/Three.js compositor (runs 
 packages/engine     project store, FFmpeg, media analysis, providers, frame server, export (Node)
 apps/cli            the lynk CLI, the studio HTTP/WebSocket server and the MCP server
 apps/studio         the React editor; its render page draws export frames in headless Chromium
+apps/desktop        the Windows app (Electron): window, bundled tools, installer and updates
 docs/reference      generated schema and ops reference
 docs/agents         the editing playbook for agents
+docs/desktop.md     the desktop app: installing, updates, agents, releases
 examples            op batches, a custom Three.js scene and a CLI walkthrough
 ```
 

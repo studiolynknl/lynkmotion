@@ -30,6 +30,7 @@ The dev server proxies `/api`, `/ws` and project files to port 4310. Rebuild wit
 - `packages/engine`: the Node side. Project store (atomic writes, file lock, history, shared undo), FFmpeg wrappers, media analysis, transcription and cut-out providers, the frame server and the export pipeline.
 - `apps/cli`: the CLI, the studio HTTP/WebSocket server and the MCP server. All three call the actions in `src/actions.ts`.
 - `apps/studio`: the React editor, plus `render.html`, the page headless Chromium uses to draw export frames.
+- `apps/desktop`: the Windows app. Electron main process, welcome screen, bundled tools, installer and updater. How to run, package and release it is in [docs/desktop.md](docs/desktop.md).
 
 The design document is [docs/superpowers/specs/2026-12-14-lynk-motion-design.md](docs/superpowers/specs/2026-12-14-lynk-motion-design.md).
 

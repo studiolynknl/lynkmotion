@@ -27,6 +27,13 @@ export interface ExportResult {
   settings: EncodeSettings;
 }
 
+/**
+ * Tag frames as BT.709 limited range inside the filter graph. Since FFmpeg 8 the command line
+ * negotiates colour space and range in the filter graph and takes primaries/transfer from the
+ * frames, so output options alone would convert untagged frames as BT.601 and drop the tags.
+ */
+const BT709_FRAMES = 'setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv';
+
 function slug(s: string) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'video';
 }
@@ -39,7 +46,7 @@ function startIntermediate(file: string, s: EncodeSettings) {
   const proc = spawn(FFMPEG, [
     '-hide_banner', '-nostdin', '-v', 'error', '-y',
     '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', `${s.width}x${s.height}`, '-r', String(s.fps), '-i', 'pipe:0',
-    '-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0',
+    '-vf', BT709_FRAMES, '-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0',
     '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', file,
   ]);
   let err = '';
@@ -122,6 +129,8 @@ export async function exportProject(
         }));
       } catch (e) {
         for (const enc of encoders) enc.proc.kill('SIGKILL');
+        // wait until the encoders have exited: Windows cannot delete files they still hold open
+        await Promise.allSettled(encoders.map((enc) => enc.done));
         throw e;
       } finally {
         for (const c of chunks) session.routes.jobs.delete(c.job);
@@ -136,7 +145,7 @@ export async function exportProject(
     const audioIn = hasAudio ? ['-i', wav] : ['-f', 'lavfi', '-t', exactDuration.toFixed(6), '-i', 'anullsrc=r=48000:cl=stereo'];
     const audioFilter = loud ? ['-af', loudnormFilter(loud, s.loudnessTarget)] : [];
     const common = [
-      '-c:v', 'libx264', '-preset', s.x264Preset, '-profile:v', 'high', '-pix_fmt', 'yuv420p',
+      '-vf', BT709_FRAMES, '-c:v', 'libx264', '-preset', s.x264Preset, '-profile:v', 'high', '-pix_fmt', 'yuv420p',
       '-g', String(Math.round(s.fps * 2)), '-keyint_min', String(Math.round(s.fps)), '-bf', '3',
       '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
     ];
@@ -165,7 +174,8 @@ export async function exportProject(
     onProgress({ stage: 'done', progress: 1 });
     return result;
   } finally {
-    await rm(tmp, { recursive: true, force: true });
+    // a failed cleanup leaves files in .cache/tmp; it must not hide the export's own result or error
+    await rm(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => undefined);
   }
 }
 

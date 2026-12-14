@@ -1,12 +1,32 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const CACHE = join(tmpdir(), 'lynk-test-media');
+const CACHE = process.env.LYNK_TEST_MEDIA ?? join(tmpdir(), 'lynk-test-media');
 
 function ff(args: string[]) {
   execFileSync('ffmpeg', ['-v', 'error', '-y', ...args]);
+}
+
+/**
+ * Return CACHE/name, building it first if needed. Test files run in parallel processes, so a file is
+ * built in a private folder (with its intermediate files) and then renamed into the cache: other
+ * processes see either no file or a complete one, never a half-written one.
+ */
+function cached(name: string, build: (out: string, dir: string) => void): string {
+  const final = join(CACHE, name);
+  if (existsSync(final)) return final;
+  mkdirSync(CACHE, { recursive: true });
+  const dir = mkdtempSync(join(CACHE, '.build-'));
+  try {
+    const out = join(dir, name);
+    build(out, dir);
+    renameSync(out, final);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return final;
 }
 
 /**
@@ -18,26 +38,17 @@ function ff(args: string[]) {
  * - logo.png: 400x200 image
  */
 export function testMedia() {
-  mkdirSync(CACHE, { recursive: true });
-  const p = (n: string) => join(CACHE, n);
-  if (!existsSync(p('talk.mp4'))) {
-    ff(['-f', 'lavfi', '-i', 'testsrc2=size=1080x1920:rate=30:duration=6', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=6',
-      '-af', "volume=enable='between(t,2,3)+between(t,4.5,5)':volume=0", '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', p('talk.mp4')]);
-  }
-  if (!existsSync(p('wide.mp4'))) {
-    ff(['-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=25:duration=3', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', p('wide.mp4')]);
-  }
-  if (!existsSync(p('rotated.mp4'))) {
-    ff(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=2', '-f', 'lavfi', '-i', 'sine=frequency=300:duration=2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', p('rot-src.mp4')]);
-    ff(['-display_rotation:v:0', '90', '-i', p('rot-src.mp4'), '-c', 'copy', p('rotated.mp4')]);
-  }
-  if (!existsSync(p('music.m4a'))) {
-    ff(['-f', 'lavfi', '-i', 'sine=frequency=220:sample_rate=48000:duration=8', '-ac', '2', '-c:a', 'aac', p('music.m4a')]);
-  }
-  if (!existsSync(p('logo.png'))) {
-    ff(['-f', 'lavfi', '-i', 'color=c=0x7C3AED:size=400x200:duration=1', '-frames:v', '1', p('logo.png')]);
-  }
-  return { talk: p('talk.mp4'), wide: p('wide.mp4'), rotated: p('rotated.mp4'), music: p('music.m4a'), logo: p('logo.png') };
+  const talk = cached('talk.mp4', (out) => ff(['-f', 'lavfi', '-i', 'testsrc2=size=1080x1920:rate=30:duration=6', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=6',
+    '-af', "volume=enable='between(t,2,3)+between(t,4.5,5)':volume=0", '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', out]));
+  const wide = cached('wide.mp4', (out) => ff(['-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=25:duration=3', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', out]));
+  const rotated = cached('rotated.mp4', (out, dir) => {
+    const src = join(dir, 'rot-src.mp4');
+    ff(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=2', '-f', 'lavfi', '-i', 'sine=frequency=300:duration=2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', src]);
+    ff(['-display_rotation:v:0', '90', '-i', src, '-c', 'copy', out]);
+  });
+  const music = cached('music.m4a', (out) => ff(['-f', 'lavfi', '-i', 'sine=frequency=220:sample_rate=48000:duration=8', '-ac', '2', '-c:a', 'aac', out]));
+  const logo = cached('logo.png', (out) => ff(['-f', 'lavfi', '-i', 'color=c=0x7C3AED:size=400x200:duration=1', '-frames:v', '1', out]));
+  return { talk, wide, rotated, music, logo };
 }
 
 export function tempDir(prefix = 'lynk-') {
@@ -46,17 +57,15 @@ export function tempDir(prefix = 'lynk-') {
 
 /** Synthetic speech (ffmpeg flite) with a pause, 16 kHz, plus a matching 1080x1920 video. */
 export function speechVideo() {
-  mkdirSync(CACHE, { recursive: true });
-  const out = join(CACHE, 'speech.mp4');
-  if (!existsSync(out)) {
-    const a = join(CACHE, 'speech-a.wav');
-    const b = join(CACHE, 'speech-b.wav');
+  return cached('speech.mp4', (out, dir) => {
+    const a = join(dir, 'speech-a.wav');
+    const b = join(dir, 'speech-b.wav');
+    const wav = join(dir, 'speech.wav');
     ff(['-f', 'lavfi', '-i', "flite=text='Hello everyone. Welcome to Lynk Motion.':voice=slt", '-ar', '48000', a]);
     ff(['-f', 'lavfi', '-i', "flite=text='Today I will show you three tips for better reels.':voice=slt", '-ar', '48000', b]);
-    ff(['-i', a, '-f', 'lavfi', '-t', '1.5', '-i', 'anullsrc=r=48000:cl=mono', '-i', b, '-filter_complex', '[0:a][1:a][2:a]concat=n=3:v=0:a=1[a]', '-map', '[a]', join(CACHE, 'speech.wav')]);
-    ff(['-f', 'lavfi', '-i', 'testsrc2=size=1080x1920:rate=30', '-i', join(CACHE, 'speech.wav'), '-shortest', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', out]);
-  }
-  return out;
+    ff(['-i', a, '-f', 'lavfi', '-t', '1.5', '-i', 'anullsrc=r=48000:cl=mono', '-i', b, '-filter_complex', '[0:a][1:a][2:a]concat=n=3:v=0:a=1[a]', '-map', '[a]', wav]);
+    ff(['-f', 'lavfi', '-i', 'testsrc2=size=1080x1920:rate=30', '-i', wav, '-shortest', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', out]);
+  });
 }
 
 /**
@@ -64,23 +73,21 @@ export function speechVideo() {
  * (1 s at 30 fps red|blue, then 1 s at 12 fps green|yellow), with audio.
  */
 export function rotatedVfrVideo() {
-  mkdirSync(CACHE, { recursive: true });
-  const out = join(CACHE, 'rotated-vfr.mp4');
-  if (existsSync(out)) return out;
-  const seg = (name: string, left: string, right: string, fps: number) => {
-    const file = join(CACHE, name);
-    ff(['-f', 'lavfi', '-i', `color=${left}:s=320x360:r=${fps}:d=1`, '-f', 'lavfi', '-i', `color=${right}:s=320x360:r=${fps}:d=1`,
-      '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000:duration=1',
-      '-filter_complex', '[0:v][1:v]hstack=inputs=2[v]', '-map', '[v]', '-map', '2:a', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
-      '-video_track_timescale', '90000', '-c:a', 'aac', '-shortest', file]);
-    return file;
-  };
-  const a = seg('vfr-a.mp4', 'red', 'blue', 30);
-  const b = seg('vfr-b.mp4', 'green', 'yellow', 12);
-  const list = join(CACHE, 'vfr.txt');
-  writeFileSync(list, `file '${a}'\nfile '${b}'\n`);
-  const vfr = join(CACHE, 'vfr.mp4');
-  ff(['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', vfr]);
-  ff(['-display_rotation:v:0', '90', '-i', vfr, '-c', 'copy', out]);
-  return out;
+  return cached('rotated-vfr.mp4', (out, dir) => {
+    const seg = (name: string, left: string, right: string, fps: number) => {
+      const file = join(dir, name);
+      ff(['-f', 'lavfi', '-i', `color=${left}:s=320x360:r=${fps}:d=1`, '-f', 'lavfi', '-i', `color=${right}:s=320x360:r=${fps}:d=1`,
+        '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000:duration=1',
+        '-filter_complex', '[0:v][1:v]hstack=inputs=2[v]', '-map', '[v]', '-map', '2:a', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+        '-video_track_timescale', '90000', '-c:a', 'aac', '-shortest', file]);
+      return file;
+    };
+    const a = seg('vfr-a.mp4', 'red', 'blue', 30);
+    const b = seg('vfr-b.mp4', 'green', 'yellow', 12);
+    const list = join(dir, 'vfr.txt');
+    writeFileSync(list, `file '${a}'\nfile '${b}'\n`);
+    const vfr = join(dir, 'vfr.mp4');
+    ff(['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', vfr]);
+    ff(['-display_rotation:v:0', '90', '-i', vfr, '-c', 'copy', out]);
+  });
 }

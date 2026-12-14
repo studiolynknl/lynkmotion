@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.superpowers/
+*.log
+.DS_Store
+coverage/
+test-output/
+.cache/

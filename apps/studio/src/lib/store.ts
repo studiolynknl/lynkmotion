@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { findClip, projectDuration, snapTime, type Analysis, type Clip, type Project, type Transcript } from '@lynkmotion/core';
+import { findClip, projectDuration, snapTime, type Analysis, type Clip, type Progress, type Project, type Transcript } from '@lynkmotion/core';
+import { deriveStage, type Stage } from './stage.ts';
 import { api, connectEvents, type ExportJob, type OpError, type ServerEvent } from './api.ts';
 
 export interface Activity { id: number; source: string; kind: string; revision: number; at: number }
@@ -34,6 +35,19 @@ interface Studio {
   error: (OpError & { at: number }) | { message: string; at: number; code?: string; hint?: string } | null;
   busy: string | null;
 
+  /** The agent's announced plan (null = none) and when it last changed (0/null = unknown). */
+  progress: Progress | null;
+  progressAt: number | null;
+  /** Where she is in the journey, see lib/stage.ts. */
+  stage: Stage;
+  stoppedAt: { step: number; total: number } | null;
+  /** She chose "Toch zelf bewerken". */
+  skipped: boolean;
+  /** When the first hello arrived; null until then. */
+  openedAt: number | null;
+
+  skipToEditor(): void;
+  finishHandover(): void;
   setTime(t: number): void;
   setPlaying(p: boolean): void;
   togglePlay(): void;
@@ -71,7 +85,19 @@ export const useStudio = create<Studio>((set, get) => ({
   activity: [],
   error: null,
   busy: null,
+  progress: null,
+  progressAt: null,
+  stage: 'waiting',
+  stoppedAt: null,
+  skipped: false,
+  openedAt: null,
 
+  skipToEditor() {
+    set({ skipped: true, stage: 'editing' });
+  },
+  finishHandover() {
+    if (get().stage === 'handover') set({ stage: 'editing' });
+  },
   setTime(t) {
     const p = get().project;
     if (!p) return;
@@ -128,6 +154,28 @@ export const useStudio = create<Studio>((set, get) => ({
   },
 }));
 
+let evaluated = false;
+
+/** Re-derive the journey stage from the current store state. */
+export function evaluateStage(now = Date.now()) {
+  const s = useStudio.getState();
+  if (s.openedAt === null || !s.project) return;
+  const r = deriveStage({
+    hasClips: s.project.tracks.some((t) => t.clips.length > 0),
+    progress: s.progress,
+    lastAgentEditAt: s.activity[0]?.at ?? null,
+    lastProgressAt: s.progressAt,
+    openedAt: s.openedAt,
+    now,
+    skipped: s.skipped,
+    previous: evaluated ? s.stage : null,
+  });
+  evaluated = true;
+  const stoppedAt = r.stoppedAt ?? null;
+  const same = s.stoppedAt?.step === stoppedAt?.step && s.stoppedAt?.total === stoppedAt?.total;
+  if (r.stage !== s.stage || !same) useStudio.setState({ stage: r.stage, stoppedAt });
+}
+
 /** Keep the newest project only (HTTP replies and WS events can cross). */
 function acceptProject(project: Project) {
   const cur = useStudio.getState().project;
@@ -140,12 +188,18 @@ function acceptProject(project: Project) {
 
 function onEvent(e: ServerEvent) {
   switch (e.type) {
-    case 'hello':
+    case 'hello': {
+      const first = useStudio.getState().openedAt === null;
       useStudio.setState({
+        // A reconnect must not count as a fresh open: the handover never replays.
+        ...(first ? { openedAt: Date.now() } : {}),
+        progress: e.progress ?? null, progressAt: e.progressAt ?? null,
         loaded: true, project: e.project, transcripts: e.transcripts, analysis: e.analysis, analyzing: e.analyzing,
         canUndo: e.canUndo, canRedo: e.canRedo, fonts: e.fonts, jobs: Object.fromEntries(e.jobs.map((j) => [j.id, j])),
       });
+      evaluateStage();
       break;
+    }
     case 'change': {
       const transcripts = { ...useStudio.getState().transcripts };
       for (const [id, t] of Object.entries(e.transcripts)) {
@@ -159,6 +213,7 @@ function onEvent(e: ServerEvent) {
         const a: Activity = { id: ++activityId, source: e.source, kind: e.kind, revision: e.revision, at: Date.now() };
         useStudio.setState({ activity: [a, ...useStudio.getState().activity].slice(0, 20) });
       }
+      evaluateStage();
       break;
     }
     case 'analysis': {
@@ -170,6 +225,10 @@ function onEvent(e: ServerEvent) {
       useStudio.setState({ analyzing: [...analyzing], analysis });
       break;
     }
+    case 'progress':
+      useStudio.setState({ progress: e.progress, progressAt: e.at });
+      evaluateStage();
+      break;
     case 'export': {
       const { type: _t, ...job } = e;
       useStudio.setState({ jobs: { ...useStudio.getState().jobs, [job.id]: job } });
@@ -179,7 +238,12 @@ function onEvent(e: ServerEvent) {
 }
 
 export function startSync() {
-  return connectEvents(onEvent, (connected) => useStudio.setState({ connected }));
+  const stop = connectEvents(onEvent, (connected) => useStudio.setState({ connected }));
+  const ticker = setInterval(() => evaluateStage(), 1000);
+  return () => {
+    clearInterval(ticker);
+    stop();
+  };
 }
 
 // ---- helpers used across components ----

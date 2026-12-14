@@ -1,4 +1,4 @@
-import type { Analysis, Project, Transcript } from '@lynkmotion/core';
+import type { Analysis, Progress, Project, Transcript } from '@lynkmotion/core';
 
 export interface ExportJob {
   id: string;
@@ -18,6 +18,8 @@ export interface StudioState {
   canRedo: boolean;
   fonts: { family: string; url: string }[];
   jobs: ExportJob[];
+  progress?: Progress | null;
+  progressAt?: number | null;
 }
 
 export interface OpError { opIndex: number; op?: string; code: string; path?: string; message: string; hint?: string }
@@ -27,7 +29,8 @@ export type ServerEvent =
   | ({ type: 'hello' } & StudioState)
   | { type: 'change'; kind: string; source: string; revision: number; project: Project; transcripts: Record<string, Transcript | null>; canUndo: boolean; canRedo: boolean }
   | { type: 'analysis'; mediaId: string; status: 'running' | 'done' | 'error'; analysis?: Analysis; error?: string }
-  | ({ type: 'export' } & ExportJob);
+  | ({ type: 'export' } & ExportJob)
+  | { type: 'progress'; progress: Progress | null; at: number };
 
 async function post<T>(path: string, body?: unknown): Promise<T> {
   const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });

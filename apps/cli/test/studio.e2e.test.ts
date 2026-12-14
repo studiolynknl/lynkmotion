@@ -638,6 +638,24 @@ describe('studio (e2e)', () => {
     await page.keyboard.press('Enter');
     expect(await page.locator('[data-testid=note-field]').count()).toBe(0);
     expect((await state()).markers.length).toBe(0);
+    // Typed text survives a click elsewhere; Annuleren drops it; Bewaren saves it.
+    await page.click('[data-testid=add-note]');
+    await page.locator('[data-testid=note-field]').fill('Tijdelijk');
+    await page.click('[data-testid=viewer-canvas]', { position: { x: 5, y: 5 } });
+    expect(await page.locator('[data-testid=note-field]').inputValue()).toBe('Tijdelijk');
+    expect(await page.getAttribute('[data-testid=note-popover]', 'role')).toBe('dialog');
+    await page.click('[data-testid=note-cancel]');
+    expect(await page.locator('[data-testid=note-field]').count()).toBe(0);
+    expect((await state()).markers.length).toBe(0);
+    await page.click('[data-testid=add-note]');
+    await page.locator('[data-testid=note-field]').fill('Eerst bewaren');
+    await page.click('[data-testid=note-save]');
+    await until((x) => x.markers.some((m) => m.label === 'Eerst bewaren'));
+    await page.click('[data-testid=note-tag]');
+    await page.click('[data-testid=rail-notes]');
+    await page.click('[data-testid=note-delete]');
+    await until((x) => x.markers.length === 0);
+    await page.click('[data-testid=rail-notes]');
     // Enter saves.
     await page.click('[data-testid=add-note]');
     await page.locator('[data-testid=note-field]').fill('  Maak deze titel iets groter  ');

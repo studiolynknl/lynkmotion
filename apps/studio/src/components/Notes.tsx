@@ -53,10 +53,22 @@ export function NoteEditor() {
     setPos({ x: Math.max(8, Math.min(x - 24, window.innerWidth - 288)), y });
   }, [draft]);
   useEffect(() => { if (draft !== null && pos) ref.current?.focus(); }, [draft, pos]);
+  // A click elsewhere closes an empty editor; with text in it the popover stays, so nothing she typed is lost.
+  const textRef = useRef(text);
+  textRef.current = text;
+  useEffect(() => {
+    if (draft === null) return;
+    const onDown = (e: PointerEvent) => {
+      if ((e.target as Element | null)?.closest('[data-testid=note-popover]')) return;
+      if (!textRef.current.trim()) useStudio.setState({ noteDraft: null });
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    return () => document.removeEventListener('pointerdown', onDown, true);
+  }, [draft]);
 
   if (draft === null || !pos) return null;
   return createPortal(
-    <div className="note-popover glass" style={{ left: pos.x, top: pos.y }} data-testid="note-popover">
+    <div className="note-popover glass" role="dialog" aria-label={s.notes.label} style={{ left: pos.x, top: pos.y }} data-testid="note-popover">
       <span className="note-overline t-overline">{s.notes.label}</span>
       <input
         ref={ref} className="note-field" type="text" value={text} placeholder={s.notes.placeholder} aria-label={s.notes.field} data-testid="note-field"
@@ -66,8 +78,11 @@ export function NoteEditor() {
           if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); saveNote(draft, text); close(); }
           else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
         }}
-        onBlur={close}
       />
+      <div className="note-actions">
+        <button type="button" className="btn ghost small" data-testid="note-cancel" onClick={close}>{s.notes.cancel}</button>
+        <button type="button" className="btn small" data-testid="note-save" onClick={() => { saveNote(draft, text); close(); }}>{s.notes.save}</button>
+      </div>
     </div>,
     document.body,
   );

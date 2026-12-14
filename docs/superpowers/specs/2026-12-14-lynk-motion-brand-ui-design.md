@@ -65,6 +65,8 @@ Anti-goals (a failure even if it looks good)
 
 **Chosen logo (round 1, 2026-12-14): B, Lus, the resolved form of version 1.** One line of even thickness with round ends that ties itself into a handwritten l. It is the only version of the mark, at every size from 16 px up; there is no contrast version and no separate small version (Lars rejected the fluid contrast variant).
 
+**Progress without a morphing logo (Claude's reading of Lars's "die progressie niet doen", to confirm).** The logo keeps its one fixed form. While the AI works, progress shows as a step list, a progress bar and an estimate; the logo only breathes gently (a slow scale of a few percent), and not at all with reduced motion.
+
 **No monospaced type in the design.** Timecodes, sizes and other numbers use Inter with tabular (equal-width) figures. Roboto Mono leaves the interface; it can stay available as a caption font for her videos, which is content, not interface.
 
 **Language.** The interface is Dutch first, with English as the second language. All mockups are written in Dutch, so Lars judges real labels and lengths. The language can be switched in settings; the app's text is already kept in one place (`strings.ts`), so this is a translation table, not a redesign.

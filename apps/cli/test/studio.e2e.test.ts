@@ -38,6 +38,35 @@ async function until(pred: (p: Project) => boolean, ms = 10_000): Promise<Projec
   }
 }
 
+
+async function serverOps(ops: unknown[]) {
+  const r = await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops, source: 'test' }) });
+  if (!r.ok) throw new Error(await r.text());
+}
+
+/** Put the playhead at timeline time `t` by clicking the ruler. */
+async function seek(t: number) {
+  const ruler = (await page.locator('[data-testid=ruler]').boundingBox())!;
+  const zoom = await page.evaluate(() => Number((document.querySelector('input.zoom') as HTMLInputElement).value));
+  await page.mouse.click(ruler.x + zoom * t + 1, ruler.y + ruler.height / 2);
+  await page.waitForTimeout(250);
+}
+
+/** Screen position of a project point in the viewer. */
+async function toScreen(x: number, y: number) {
+  const c = (await page.locator('[data-testid=viewer-canvas]').boundingBox())!;
+  const p = await state();
+  return { x: c.x + (x / p.settings.width) * c.width, y: c.y + (y / p.settings.height) * c.height, k: c.width / p.settings.width };
+}
+
+async function drag(from: { x: number; y: number }, to: { x: number; y: number }) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
+  await page.mouse.move(to.x, to.y, { steps: 4 });
+  await page.mouse.up();
+}
+
 beforeAll(async () => {
   dir = tempDir('lynk-e2e-');
   const m = testMedia();
@@ -155,6 +184,50 @@ describe('studio (e2e)', () => {
       const c = find(pr, ids.captions);
       return c?.type === 'captions' && c.words[0]?.text === 'Hallo';
     });
+  });
+
+  it('scales a clip by dragging its corner handle in one undo step', async () => {
+    await seek(1);
+    await page.click(`[data-testid=clip-${ids.video}]`, { position: { x: 20, y: 10 } });
+    const handle = page.locator('[data-testid=handle-se]');
+    await handle.waitFor();
+    const h = (await handle.boundingBox())!;
+    const from = { x: h.x + h.width / 2, y: h.y + h.height / 2 };
+    const c = (await page.locator('[data-testid=viewer-canvas]').boundingBox())!;
+    await drag(from, { x: from.x - c.width / 4, y: from.y - c.height / 4 });
+    const p = await until((pr) => { const v = find(pr, ids.video); return !!v && 'transform' in v && v.transform.scale < 0.9; });
+    const v = find(p, ids.video)!;
+    // Scaling is around the anchor (the centre): the corner moved halfway to it.
+    expect('transform' in v && v.transform.scale).toBeCloseTo(0.5, 1);
+    await page.keyboard.press('Control+z');
+    await until((pr) => { const x = find(pr, ids.video); return !!x && 'transform' in x && x.transform.scale === 1; });
+  });
+
+  it('dragging an animated clip writes a keyframe at the playhead', async () => {
+    const before = find(await state(), ids.text)!;
+    await serverOps([{ op: 'keyframe.set', clipId: ids.text, property: 'x', t: 0, value: 540 }]);
+    await seek(before.start + 0.5);
+    const from = await toScreen(540, 960);
+    await page.mouse.click(from.x, from.y);
+    await drag(from, { x: from.x + 100 * from.k, y: from.y });
+    const p = await until((pr) => { const t = find(pr, ids.text); return !!t && 'keyframes' in t && (t.keyframes.x?.length ?? 0) === 2; });
+    const t = find(p, ids.text)!;
+    if (!('keyframes' in t)) throw new Error('no keyframes');
+    const kf = t.keyframes.x!;
+    expect(kf[1].t).toBeCloseTo(0.5, 1);
+    expect(kf[1].value).toBeGreaterThan(600);
+    expect(t.transform.x).toBeUndefined();
+  });
+
+  it('snaps the clip centre to the frame centre line', async () => {
+    await serverOps([{ op: 'keyframe.remove', clipId: ids.text, property: 'x' }, { op: 'clip.update', id: ids.text, set: { transform: { x: 600 } } }]);
+    await page.waitForTimeout(300);
+    const from = await toScreen(600, 960);
+    // Drop the centre 2 screen pixels right of the frame's centre line.
+    await drag(from, { x: from.x - 60 * from.k + 2, y: from.y });
+    const p = await until((pr) => { const t = find(pr, ids.text); return !!t && 'transform' in t && t.transform.x !== 600; });
+    const t = find(p, ids.text)!;
+    expect('transform' in t && t.transform.x).toBe(540);
   });
 
   it('exports an H.264 MP4 through the export dialog', async () => {

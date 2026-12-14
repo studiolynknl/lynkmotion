@@ -52,6 +52,8 @@ export const strings = {
   viewer: {
     safeZone: 'Safe zone', safeZoneHint: 'Show where platform UI covers the video',
     toStart: 'Go to start (Home)', prevFrame: 'Previous frame (←)', play: 'Play/pause (Space)', nextFrame: 'Next frame (→)', toEnd: 'Go to end (End)',
+    outsideClip: 'Move the playhead onto the clip to change it here.',
+    locked: 'This clip is on a locked track.',
   },
   fields: { scrub: 'Drag to change' },
   common: { dismiss: 'Dismiss', zoom: 'Zoom' },

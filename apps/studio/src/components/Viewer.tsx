@@ -1,14 +1,44 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { projectDuration, toTimecode, type Project } from '@lynkmotion/core';
+import {
+  applyOps, boundsOf, clipEnd, evaluateClip, findClip, projectDuration, toTimecode, transformValueAt,
+  type Point, type Project, type VisualClip,
+} from '@lynkmotion/core';
 import { PreviewEngine } from '../preview/engine.ts';
-import { selectedClip, snapToFrame, useStudio } from '../lib/store.ts';
+import { snapToFrame, useStudio } from '../lib/store.ts';
+import { dragTransform, gestureOps, handlePoints, snap, type DragStart, type Handle, type TransformValues } from '../lib/handles.ts';
 import { Icon } from './Icon.tsx';
 import { strings } from '../strings.ts';
 
 /** Platform UI covers these parts of a 9:16 frame (caption bar, buttons, profile row). */
 const SAFE_ZONE = { left: 0.06, right: 0.14, top: 0.08, bottom: 0.22 };
 
-interface Drag { clipId: string; startX: number; startY: number; baseX: number; baseY: number; moved: boolean }
+const HANDLES: Exclude<Handle, 'move'>[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w', 'rotate'];
+/** Snapping works within this many screen pixels. */
+const SNAP_PX = 6;
+
+interface Gesture {
+  clipId: string;
+  handle: Handle;
+  from: Point;
+  start: DragStart;
+  /** Clip-local time the gesture writes keyframes at. */
+  localTime: number;
+  /** Bounds of the clip's box when the gesture started (for snapping moves). */
+  bounds: { x: number; y: number; width: number; height: number };
+  moved: boolean;
+  values: TransformValues;
+  guides: { x?: number; y?: number };
+}
+
+/** The selected clip's transform at timeline time `t`, plus its unscaled size from the drawn box. */
+function dragStartFor(project: Project, clip: VisualClip, t: number, corners: readonly Point[]): DragStart {
+  const lt = t - clip.start;
+  const node = evaluateClip(project, clip, t);
+  const v = (k: 'x' | 'y' | 'scale' | 'scaleX' | 'scaleY' | 'rotation') => transformValueAt(project, clip, k, lt);
+  const w = Math.hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y) / (Math.abs(node.scaleX) || 1);
+  const h = Math.hypot(corners[3].x - corners[0].x, corners[3].y - corners[0].y) / (Math.abs(node.scaleY) || 1);
+  return { x: v('x'), y: v('y'), scale: v('scale'), scaleX: v('scaleX'), scaleY: v('scaleY'), rotation: v('rotation'), anchorX: clip.transform.anchorX, anchorY: clip.transform.anchorY, w, h };
+}
 
 export function Viewer() {
   const project = useStudio((s) => s.project)!;
@@ -17,12 +47,13 @@ export function Viewer() {
   const time = useStudio((s) => s.time);
   const playing = useStudio((s) => s.playing);
   const selection = useStudio((s) => s.selection);
-  const wrapRef = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<PreviewEngine | null>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [safe, setSafe] = useState(true);
-  const [drag, setDrag] = useState<Drag | null>(null);
+  const [gesture, setGesture] = useState<Gesture | null>(null);
   const [dragProject, setDragProject] = useState<Project | null>(null);
   const [, force] = useState(0);
   const shown = dragProject ?? project;
@@ -92,14 +123,42 @@ export function Viewer() {
     };
   }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const toProject = (e: React.PointerEvent) => {
+  const toProject = (e: { clientX: number; clientY: number }) => {
     const r = canvasRef.current!.getBoundingClientRect();
     return { x: ((e.clientX - r.left) / r.width) * W, y: ((e.clientY - r.top) / r.height) * H };
   };
+  /** Project pixels per screen pixel. */
+  const perPx = () => W / Math.max(1, canvasRef.current?.getBoundingClientRect().width ?? box.w);
 
-  const onPointerDown = (e: React.PointerEvent) => {
+  /** The clip under the playhead that a gesture may change, or a reason it may not. */
+  const editable = (clipId: string): { clip: VisualClip } | { reason: string } | null => {
+    const f = findClip(project, clipId);
+    if (!f || f.clip.type === 'audio') return null;
+    if (f.track.locked) return { reason: strings.viewer.locked };
+    if (time < f.clip.start - 1e-6 || time >= clipEnd(f.clip) - 1e-6) return { reason: strings.viewer.outsideClip };
+    return { clip: f.clip };
+  };
+  const notice = (message: string) => useStudio.setState({ error: { message, at: Date.now() } });
+
+  const begin = (e: React.PointerEvent, clipId: string, handle: Handle) => {
+    const engine = engineRef.current;
+    const drawn = engine?.compositor.boxes.find((b) => b.clipId === clipId);
+    const ok = editable(clipId);
+    if (!drawn || !ok) return;
+    if ('reason' in ok) { notice(ok.reason); return; }
+    e.stopPropagation();
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    stageRef.current?.focus({ preventScroll: true });
+    setGesture({
+      clipId, handle, from: toProject(e), start: dragStartFor(project, ok.clip, time, drawn.corners), localTime: snapToFrame(time - ok.clip.start),
+      bounds: boundsOf(drawn.corners), moved: false, values: {}, guides: {},
+    });
+  };
+
+  const onCanvasPointerDown = (e: React.PointerEvent) => {
     const engine = engineRef.current;
     if (!engine) return;
+    stageRef.current?.focus({ preventScroll: true });
     const p = toProject(e);
     const hit = engine.compositor.hitTest(p.x, p.y);
     if (!hit) {
@@ -107,55 +166,96 @@ export function Viewer() {
       return;
     }
     useStudio.getState().select([hit.clipId]);
-    const track = project.tracks.find((t) => t.id === hit.trackId);
-    if (track?.locked) return;
-    const sel = selectedClip({ project, selection: [hit.clipId] });
-    if (!sel || !('transform' in sel.clip)) return;
-    (e.target as Element).setPointerCapture(e.pointerId);
-    setDrag({ clipId: hit.clipId, startX: p.x, startY: p.y, baseX: sel.clip.transform.x ?? W / 2, baseY: sel.clip.transform.y ?? (sel.clip.type === 'captions' ? H * (W < H ? 0.7 : 0.82) : H / 2), moved: false });
+    begin(e, hit.clipId, 'move');
+  };
+
+  /** Lines a moved box snaps to: frame, safe zone, viewports and other visible clips. */
+  const snapTargets = (clipId: string) => {
+    const xs = [0, W / 2, W];
+    const ys = [0, H / 2, H];
+    if (safe && H > W) {
+      xs.push(W * SAFE_ZONE.left, W * (1 - SAFE_ZONE.right));
+      ys.push(H * SAFE_ZONE.top, H * (1 - SAFE_ZONE.bottom));
+    }
+    const vp = findClip(project, clipId)?.clip;
+    if (vp && 'viewport' in vp && vp.viewport) {
+      const v = vp.viewport;
+      xs.push(v.x, v.x + v.width / 2, v.x + v.width);
+      ys.push(v.y, v.y + v.height / 2, v.y + v.height);
+    }
+    for (const b of engineRef.current?.compositor.boxes ?? []) {
+      if (b.clipId === clipId) continue;
+      const r = boundsOf(b.corners);
+      xs.push(r.x, r.x + r.width / 2, r.x + r.width);
+      ys.push(r.y, r.y + r.height / 2, r.y + r.height);
+    }
+    return { x: xs, y: ys };
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
-    if (!drag) return;
+    const g = gesture;
+    if (!g) return;
     const p = toProject(e);
-    const dx = p.x - drag.startX;
-    const dy = p.y - drag.startY;
-    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
-    let x = drag.baseX + dx;
-    let y = drag.baseY + dy;
-    // Snap to the frame centre lines.
-    if (Math.abs(x - W / 2) < W * 0.015) x = W / 2;
-    if (Math.abs(y - H / 2) < H * 0.01) y = H / 2;
-    const next = structuredClone(project);
-    for (const t of next.tracks) for (const c of t.clips) if (c.id === drag.clipId && 'transform' in c) c.transform = { ...c.transform, x, y };
-    setDrag({ ...drag, moved: true });
-    setDragProject(next);
+    if (!g.moved && Math.hypot(p.x - g.from.x, p.y - g.from.y) < 3 * perPx()) return;
+    let values = dragTransform(g.start, g.handle, g.from, p, { shift: e.shiftKey, alt: e.altKey });
+    let guides: Gesture['guides'] = {};
+    if (g.handle === 'move' && !(e.ctrlKey || e.metaKey)) {
+      const dx = values.x! - g.start.x;
+      const dy = values.y! - g.start.y;
+      const moved = { ...g.bounds, x: g.bounds.x + dx, y: g.bounds.y + dy };
+      const sn = snap(moved, snapTargets(g.clipId), SNAP_PX * perPx());
+      values = { x: values.x! + sn.dx, y: values.y! + sn.dy };
+      guides = sn.guides;
+    }
+    const clip = findClip(project, g.clipId)?.clip;
+    if (!clip || !('transform' in clip)) return;
+    const preview = applyOps(project, gestureOps(clip, values, g.localTime) as never);
+    setGesture({ ...g, moved: true, values, guides });
+    if (preview.ok) setDragProject(preview.project);
   };
 
   const onPointerUp = async () => {
-    if (!drag) return;
-    const d = drag;
-    const moved = dragProject;
-    setDrag(null);
-    if (d.moved && moved) {
-      const clip = moved.tracks.flatMap((t) => t.clips).find((c) => c.id === d.clipId);
-      if (clip && 'transform' in clip) {
-        await useStudio.getState().apply([{ op: 'clip.update', id: d.clipId, set: { transform: { x: Math.round(clip.transform.x!), y: Math.round(clip.transform.y!) } } }]);
-      }
+    const g = gesture;
+    if (!g) return;
+    setGesture(null);
+    const clip = findClip(project, g.clipId)?.clip;
+    if (g.moved && clip && 'transform' in clip) {
+      const values: TransformValues = { ...g.values };
+      if (values.x !== undefined) values.x = Math.round(values.x * 10) / 10;
+      if (values.y !== undefined) values.y = Math.round(values.y * 10) / 10;
+      const ops = gestureOps(clip, values, g.localTime);
+      if (ops.length) await useStudio.getState().apply(ops);
     }
     setDragProject(null);
+  };
+
+  /** Arrow keys nudge the selected clip by 1 project pixel (Shift: 10) while the viewer has focus. */
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (!dir || selection.length !== 1 || e.metaKey || e.ctrlKey || e.altKey) return;
+    const ok = editable(selection[0]);
+    if (!ok) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if ('reason' in ok) { notice(ok.reason); return; }
+    const lt = snapToFrame(time - ok.clip.start);
+    const step = e.shiftKey ? 10 : 1;
+    const values: TransformValues = dir[0] ? { x: transformValueAt(project, ok.clip, 'x', lt) + dir[0] * step } : { y: transformValueAt(project, ok.clip, 'y', lt) + dir[1] * step };
+    void useStudio.getState().apply(gestureOps(ok.clip, values, lt));
   };
 
   const engine = engineRef.current;
   const selBoxes = engine ? engine.compositor.boxes.filter((b) => selection.includes(b.clipId)) : [];
   const vertical = H > W;
+  const k = perPx();
+  const single = selBoxes.length === 1 && selection.length === 1 ? selBoxes[0] : null;
+  const handles = single && !playing ? handlePoints(single.corners, 28 * k) : null;
 
   return (
     <section className="viewer">
-      <div className="viewer-stage" ref={wrapRef}>
-        <div className="frame" style={{ width: box.w, height: box.h }}>
-          <canvas ref={canvasRef} data-testid="viewer-canvas" style={{ width: box.w, height: box.h }}
-            onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} />
+      <div className="viewer-stage" ref={(el) => { wrapRef.current = el; stageRef.current = el; }} tabIndex={0} data-testid="viewer-stage" onKeyDown={onKeyDown}>
+        <div className="frame" style={{ width: box.w, height: box.h }} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
+          <canvas ref={canvasRef} data-testid="viewer-canvas" style={{ width: box.w, height: box.h }} onPointerDown={onCanvasPointerDown} />
           <svg className="overlay" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
             {safe && vertical && (
               <rect className="safe" x={W * SAFE_ZONE.left} y={H * SAFE_ZONE.top} width={W * (1 - SAFE_ZONE.left - SAFE_ZONE.right)} height={H * (1 - SAFE_ZONE.top - SAFE_ZONE.bottom)} />
@@ -163,6 +263,18 @@ export function Viewer() {
             {selBoxes.map((b) => (
               <polygon key={b.clipId} className="sel" points={b.corners.map((c) => `${c.x},${c.y}`).join(' ')} />
             ))}
+            {gesture?.guides.x !== undefined && <line className="guide" x1={gesture.guides.x} x2={gesture.guides.x} y1={-H} y2={2 * H} />}
+            {gesture?.guides.y !== undefined && <line className="guide" y1={gesture.guides.y} y2={gesture.guides.y} x1={-W} x2={2 * W} />}
+            {single && handles && (
+              <g data-testid="handles">
+                <line className="rotate-stem" x1={(single.corners[0].x + single.corners[1].x) / 2} y1={(single.corners[0].y + single.corners[1].y) / 2} x2={handles.rotate.x} y2={handles.rotate.y} />
+                {HANDLES.map((h) => (
+                  h === 'rotate'
+                    ? <circle key={h} className="handle rotate" data-testid="handle-rotate" cx={handles.rotate.x} cy={handles.rotate.y} r={5 * k} onPointerDown={(e) => begin(e, single.clipId, 'rotate')} />
+                    : <rect key={h} className={`handle h-${h}`} data-testid={`handle-${h}`} x={handles[h].x - 4.5 * k} y={handles[h].y - 4.5 * k} width={9 * k} height={9 * k} onPointerDown={(e) => begin(e, single.clipId, h)} />
+                ))}
+              </g>
+            )}
           </svg>
         </div>
       </div>

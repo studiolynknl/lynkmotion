@@ -89,17 +89,21 @@ To update a bundled tool, change its `url` and `version` in `PINNED`, set `sha25
 
 ## Releasing
 
-1. Set `"version"` in `apps/desktop/package.json` to the new version, for example `0.2.0`, and commit it.
-2. Tag the commit and push the tag:
+First set `"version"` in `apps/desktop/package.json` to the new version, for example `0.2.0`, and get that commit onto `main`. Then start the release in one of two ways.
 
-   ```bash
-   git tag v0.2.0
-   git push origin v0.2.0
-   ```
+**With git.** Tag the commit and push the tag:
 
-3. The Release workflow (`.github/workflows/release.yml`) builds the installer on Windows and smoke-tests the packaged app (the unpacked copy the installer is made from) with the system FFmpeg and Chromium out of reach: it creates a project, imports media, transcribes it with the bundled whisper.cpp and exports an MP4. If that passes, it creates a **draft** release with the installer, its `.blockmap` and `latest.yml`.
-4. Check the draft on GitHub, edit the notes, and publish it. From that moment installed apps pick up the update on their next start.
+```bash
+git tag v0.2.0 origin/main
+git push origin v0.2.0
+```
 
-The workflow stops when the tag does not match the version in `package.json`. Started by hand (**Actions → Release → Run workflow**), it builds and tests without making a release and keeps the installer as a run artifact.
+The Release workflow creates a **draft** release with the installer, its `.blockmap` and `latest.yml`. Check the draft on GitHub, edit the notes, and publish it.
 
-Never change or delete the files of a published release: installed apps compare against `latest.yml` and the blockmap to download only what changed.
+**On GitHub's website.** Under **Releases**, choose **Draft a new release**. Type `v0.2.0` as the tag, pick **Create new tag: v0.2.0 on publish** with target `main`, write the title and notes, and click **Publish release**. Publishing starts the Release workflow, which adds the three files to your release and leaves its title, notes and status alone. Saving the release as a draft starts nothing, so nothing is built until you publish.
+
+Either way, the workflow (`.github/workflows/release.yml`) builds the installer on Windows and smoke-tests the packaged app (the unpacked copy the installer is made from) with the system FFmpeg and Chromium out of reach: it creates a project, imports media, transcribes it with the bundled whisper.cpp and exports an MP4. Only when that passes are the files attached. Installed apps pick up a release once it is published and has its files, on their next start. With the website route that is about 10 minutes after you click Publish.
+
+The workflow stops when the tag does not match the version in `package.json`. A release published on the website then stays without files: delete the release and its tag, fix the version, and publish again. Started by hand (**Actions → Release → Run workflow**), the workflow builds and tests without touching any release and keeps the installer as a run artifact.
+
+The workflow never replaces files a release already has: once a release has its `latest.yml`, later runs for that tag stop straight away. Never change or delete those files by hand either: installed apps compare against `latest.yml` and the blockmap to download only what changed.

@@ -3,7 +3,7 @@ import { applyChromaKey } from './chroma.ts';
 import { resolveTextStyle, type ResolvedTextStyle } from './style.ts';
 import { layoutText, type Measurer, type TextLayout } from './text-layout.ts';
 import type { ThreeHost } from './three-host.ts';
-import type { RenderNode } from './types.ts';
+import type { RenderNode } from '@lynkmotion/core';
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 type Drawable = CanvasImageSource & { width?: number; height?: number };

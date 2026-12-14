@@ -1,7 +1,6 @@
-import {
-  clipEnd, ease, interpolateKeyframes,
-  type AnimatableProperty, type CaptionWord, type CaptionsClip, type Project, type VisualClip,
-} from '@lynkmotion/core';
+import { ease, interpolateKeyframes } from '../animation-math.ts';
+import { clipEnd } from '../project.ts';
+import type { AnimatableProperty, CaptionWord, CaptionsClip, Project, VisualClip } from '../types.ts';
 import { applyPresets } from './animate.ts';
 import type { Direction, RenderNode } from './types.ts';
 

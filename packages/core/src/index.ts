@@ -10,3 +10,4 @@ export * from './captions.ts';
 export * from './ops/index.ts';
 export * from './context.ts';
 export * from './reference.ts';
+export * from './evaluate/index.ts';

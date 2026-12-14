@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ProjectSchema, type Project } from '@lynkmotion/core';
-import { evaluateFrame } from '../src/evaluate.ts';
+import { evaluateFrame, ProjectSchema, type Project } from '../src/index.ts';
 
 function project(tracks: unknown[], media: unknown[] = []): Project {
   return ProjectSchema.parse({ format: 'lynkmotion.project', version: 1, id: 'prj_t', settings: { width: 1000, height: 2000, fps: 30 }, media, tracks });

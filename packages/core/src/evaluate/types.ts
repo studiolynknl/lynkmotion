@@ -1,4 +1,4 @@
-import type { CaptionWord, VisualClip } from '@lynkmotion/core';
+import type { CaptionWord, VisualClip } from '../types.ts';
 
 export type Direction = 'up' | 'down' | 'left' | 'right';
 

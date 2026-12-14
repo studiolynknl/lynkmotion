@@ -1,4 +1,7 @@
-import { ANIMATION_PRESETS, ease, type Animation, type Easing } from '@lynkmotion/core';
+import { ease } from '../animation-math.ts';
+import { ANIMATION_PRESETS } from '../presets.ts';
+import type { Easing } from '../presets.ts';
+import type { Animation } from '../types.ts';
 import type { Direction } from './types.ts';
 
 export interface Modifiers {

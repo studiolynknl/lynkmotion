@@ -4,3 +4,7 @@ export * from './presets.ts';
 export * from './time.ts';
 export * from './ids.ts';
 export * from './project.ts';
+export * from './animation-math.ts';
+export * from './transcript.ts';
+export * from './captions.ts';
+export * from './ops/index.ts';

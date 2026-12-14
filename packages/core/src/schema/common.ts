@@ -9,7 +9,7 @@ export const EasingSchema = z.enum(EASINGS).describe('Easing curve.');
 
 export const ANIMATABLE_PROPERTIES = [
   'x', 'y', 'scale', 'scaleX', 'scaleY', 'rotation', 'opacity',
-  'blur', 'brightness', 'contrast', 'saturate', 'width', 'height', 'volume',
+  'blur', 'brightness', 'contrast', 'saturate', 'width', 'height',
 ] as const;
 export const AnimatablePropertySchema = z.enum(ANIMATABLE_PROPERTIES);
 
@@ -31,6 +31,8 @@ export const TransformSchema = z.object({
   scaleX: z.number().default(1).describe('Multiplied with scale.'),
   scaleY: z.number().default(1).describe('Multiplied with scale.'),
   rotation: z.number().default(0).describe('Degrees, clockwise.'),
+  anchorX: z.number().default(0.5).describe('Which point of the element sits at x: 0 = left edge, 0.5 = centre, 1 = right edge.'),
+  anchorY: z.number().default(0.5).describe('Which point of the element sits at y: 0 = top, 0.5 = centre, 1 = bottom.'),
 });
 
 export const DirectionSchema = z.enum(['up', 'down', 'left', 'right']);

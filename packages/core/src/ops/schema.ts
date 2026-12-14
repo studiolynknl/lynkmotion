@@ -1,0 +1,53 @@
+import { z } from 'zod';
+import {
+  AnimatablePropertySchema, AnimationSchema, ColorSchema, EasingSchema, TransitionSchema,
+} from '../schema/common.ts';
+import { MediaAssetSchema } from '../schema/project.ts';
+
+const Time = z.union([z.number(), z.string()]).describe('Seconds (1.5), "1.5s", timecode "00:00:01:15" or "m:ss.s".');
+const Mode = z.enum(['error', 'overwrite', 'ripple']).describe('What to do when the target range is occupied: error (default), overwrite (carve existing clips) or ripple (push later clips right).');
+const ClipInput = z.record(z.string(), z.unknown()).describe('A clip object (see Clip types). `id` and `start` are optional; media clips default to the remaining source duration, others to 3 s.');
+
+export const OP_DEFS = {
+  'project.update': z.object({
+    name: z.string().optional(),
+    settings: z.object({ width: z.number().int().optional(), height: z.number().int().optional(), fps: z.number().optional(), background: ColorSchema.optional() }).optional(),
+  }).describe('Rename the project or change canvas size, fps or background colour.'),
+  'media.add': z.object({ asset: MediaAssetSchema }).describe('Register an already-imported media file (the store/CLI `import` does this for you).'),
+  'media.remove': z.object({ id: z.string(), force: z.boolean().default(false) }).describe('Remove a media asset. With force, also removes clips that use it.'),
+  'track.add': z.object({ kind: z.enum(['visual', 'audio']), name: z.string().optional(), index: z.number().int().optional(), id: z.string().optional() }).describe('Add a track. Default index: on top.'),
+  'track.update': z.object({ id: z.string(), name: z.string().optional(), muted: z.boolean().optional(), hidden: z.boolean().optional(), locked: z.boolean().optional() }).describe('Rename, mute, hide or lock a track. Locked tracks are skipped by ripple edits.'),
+  'track.remove': z.object({ id: z.string(), force: z.boolean().default(false) }).describe('Remove a track (force: even with clips).'),
+  'track.move': z.object({ id: z.string(), index: z.number().int().min(0) }).describe('Reorder a track (0 = bottom).'),
+  'clip.add': z.object({ trackId: z.string(), clip: ClipInput, mode: Mode.default('error') }).describe('Add a clip to a track.'),
+  'clip.update': z.object({ id: z.string(), set: z.record(z.string(), z.unknown()) }).describe('Deep-merge fields into a clip. Arrays are replaced; null deletes a field. Cannot change id or type.'),
+  'clip.move': z.object({ id: z.string(), start: Time.optional(), trackId: z.string().optional(), mode: Mode.default('error') }).describe('Move a clip in time and/or to another track.'),
+  'clip.trim': z.object({ id: z.string(), start: Time.optional(), end: Time.optional(), ripple: z.boolean().default(false) }).describe('Move the left edge (start) and/or right edge (end) on the timeline. Media in-points follow. ripple shifts later clips on the track.'),
+  'clip.split': z.object({ id: z.string(), at: Time }).describe('Split a clip at a timeline time. Creates the right part as a new clip.'),
+  'clip.remove': z.object({ id: z.string(), ripple: z.boolean().default(false) }).describe('Delete a clip. ripple closes the gap on its track.'),
+  'clip.duplicate': z.object({ id: z.string(), start: Time.optional(), trackId: z.string().optional() }).describe('Copy a clip. Default: right after the original on the same track (rippling).'),
+  'timeline.removeRange': z.object({ start: Time, end: Time, ripple: z.boolean().default(true), trackIds: z.array(z.string()).optional() }).describe('Cut a time range out of tracks (default: all unlocked tracks) and close the gap. The jump-cut workhorse.'),
+  'timeline.insertGap': z.object({ at: Time, duration: Time, trackIds: z.array(z.string()).optional() }).describe('Push everything at/after `at` right by `duration` (splitting clips that straddle it).'),
+  'timeline.removeSilences': z.object({ minDuration: z.number().min(0).default(0.5), padding: z.number().min(0).default(0.12), mediaIds: z.array(z.string()).optional(), trackIds: z.array(z.string()).optional() }).describe('Cut silences (from media analysis) longer than minDuration, keeping `padding` seconds of air on each side. Ripples unlocked tracks: lock music tracks first to keep them intact.'),
+  'timeline.removeWords': z.object({ wordIds: z.array(z.string()).min(1), padding: z.number().min(0).default(0) }).describe('Text-based edit: cut the timeline ranges where these transcript words are spoken (contiguous words merge into one cut).'),
+  'captions.generate': z.object({ preset: z.string().default('bold-pop'), style: z.record(z.string(), z.unknown()).optional(), trackId: z.string().optional(), maxWordsPerPage: z.number().int().min(1).optional(), mediaIds: z.array(z.string()).optional(), replace: z.boolean().default(true) }).describe('Build captions from transcripts through the current cuts. Creates/uses a top track named "Captions".'),
+  'captions.editWord': z.object({ clipId: z.string(), index: z.number().int().min(0), text: z.string().optional(), start: z.number().optional(), end: z.number().optional() }).describe('Fix a caption word (index into words). Empty text removes the word.'),
+  'captions.setStyle': z.object({ clipId: z.string(), preset: z.string().optional(), style: z.record(z.string(), z.unknown()).optional() }).describe('Apply a caption style preset and/or override style fields.'),
+  'transcript.editWord': z.object({ mediaId: z.string(), wordId: z.string(), text: z.string() }).describe('Correct a transcript word (persists in transcripts/<mediaId>.json).'),
+  'transcript.replace': z.object({ mediaId: z.string(), find: z.string().min(1), replace: z.string(), all: z.boolean().default(true) }).describe('Find/replace words in a transcript (case-insensitive, punctuation kept). Multi-word find supported.'),
+  'keyframe.set': z.object({ clipId: z.string(), property: AnimatablePropertySchema, t: Time.describe('Clip-relative time.'), value: z.number(), easing: EasingSchema.optional() }).describe('Add or replace a keyframe.'),
+  'keyframe.remove': z.object({ clipId: z.string(), property: AnimatablePropertySchema, t: Time.optional() }).describe('Remove one keyframe (t) or all keyframes of a property.'),
+  'animation.add': z.object({ clipId: z.string(), animation: AnimationSchema }).describe('Add a preset animation. In/out/text presets replace the existing one of the same kind.'),
+  'animation.remove': z.object({ clipId: z.string(), preset: z.string().optional() }).describe('Remove a preset (or all presets).'),
+  'transition.set': z.object({ clipId: z.string(), transition: TransitionSchema.nullable() }).describe('Set (or clear with null) the transition into a clip from the previous clip on its track.'),
+  'template.apply': z.object({ template: z.string(), start: Time.optional(), duration: Time.optional(), params: z.record(z.string(), z.unknown()).default({}) }).describe('Insert a ready-made motion graphic (lower third, title card, CTA, progress bar, highlight box). Uses free tracks above the main track.'),
+  'marker.add': z.object({ t: Time, label: z.string().default(''), color: ColorSchema.optional(), id: z.string().optional() }).describe('Add a timeline marker.'),
+  'marker.remove': z.object({ id: z.string() }).describe('Remove a marker.'),
+} as const;
+
+export type OpName = keyof typeof OP_DEFS;
+export const OP_NAMES = Object.keys(OP_DEFS) as OpName[];
+
+export type OpOf<K extends OpName> = { op: K } & z.infer<(typeof OP_DEFS)[K]>;
+export type Op = { [K in OpName]: OpOf<K> }[OpName];
+export type OpInput = { op: OpName } & Record<string, unknown>;

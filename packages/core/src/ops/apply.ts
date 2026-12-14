@@ -1,0 +1,642 @@
+import { z } from 'zod';
+import { newId } from '../ids.ts';
+import { ANIMATION_PRESETS, CAPTION_STYLE_PRESETS } from '../presets.ts';
+import { clipEnd, findClip, formatZodIssues, projectDuration } from '../project.ts';
+import { ClipSchema } from '../schema/clips.ts';
+import { buildCaptionPages } from '../captions.ts';
+import { parseTime } from '../time.ts';
+import { timelineWords } from '../transcript.ts';
+import type { Analysis, Clip, Keyframe, Project, Track, Transcript } from '../types.ts';
+import {
+  carveRange, EPS, overlaps, shiftFrom, snap, snapClip, sortTrack, splitClip, splitTrackAt, trimLeft, trimRight,
+  type EditCtx,
+} from './edit.ts';
+import { fail, OpFailure, type OpError } from './errors.ts';
+import { OP_DEFS, OP_NAMES, type Op, type OpInput, type OpName, type OpOf } from './schema.ts';
+import { expandTemplate, TEMPLATES } from './templates.ts';
+
+export interface ApplyContext {
+  transcripts?: Record<string, Transcript>;
+  analysis?: Record<string, Analysis>;
+}
+
+export type ApplyResult =
+  | { ok: true; project: Project; transcripts: Record<string, Transcript>; created: string[]; changedTranscripts: string[]; warnings: string[] }
+  | { ok: false; error: OpError };
+
+interface State extends EditCtx {
+  p: Project;
+  transcripts: Record<string, Transcript>;
+  analysis: Record<string, Analysis>;
+  created: string[];
+  changedTranscripts: Set<string>;
+  warnings: string[];
+}
+
+/** Apply a batch of operations atomically. Never mutates the input. */
+export function applyOps(project: Project, ops: readonly (Op | OpInput)[], ctx: ApplyContext = {}): ApplyResult {
+  const st: State = {
+    p: structuredClone(project),
+    transcripts: { ...(ctx.transcripts ?? {}) },
+    analysis: ctx.analysis ?? {},
+    created: [],
+    changedTranscripts: new Set(),
+    warnings: [],
+    fps: project.settings.fps,
+    newClipId: () => uniqueId(st.p, 'c'),
+  };
+  for (let i = 0; i < ops.length; i++) {
+    const raw = ops[i] as OpInput;
+    try {
+      const op = parseOp(raw);
+      st.fps = st.p.settings.fps;
+      HANDLERS[op.op](st, op as never);
+      checkIntegrity(st.p);
+    } catch (e) {
+      if (e instanceof OpFailure) {
+        return { ok: false, error: { opIndex: i, op: raw?.op, code: e.code, path: e.path, message: e.message, hint: e.hint } };
+      }
+      throw e;
+    }
+  }
+  st.p.revision = (project.revision ?? 0) + 1;
+  return { ok: true, project: st.p, transcripts: st.transcripts, created: st.created, changedTranscripts: [...st.changedTranscripts], warnings: st.warnings };
+}
+
+function parseOp(raw: OpInput): Op {
+  if (!raw || typeof raw !== 'object' || typeof raw.op !== 'string' || !(raw.op in OP_DEFS)) {
+    fail('INVALID_OP', `Unknown op ${JSON.stringify(raw?.op)}.`, `Valid ops: ${OP_NAMES.join(', ')}.`);
+  }
+  const { op, ...rest } = raw;
+  const r = (OP_DEFS[op as OpName] as z.ZodType).safeParse(rest);
+  if (!r.success) {
+    const issue = formatZodIssues(r.error)[0];
+    fail('INVALID', `${op}: ${issue.path || '(root)'}: ${issue.message}`, 'See `lynk reference ops` for the op fields.', issue.path);
+  }
+  return { op, ...(r.data as object) } as Op;
+}
+
+function uniqueId(p: Project, prefix: string): string {
+  const taken = new Set<string>();
+  for (const t of p.tracks) { taken.add(t.id); for (const c of t.clips) taken.add(c.id); }
+  for (const m of p.media) taken.add(m.id);
+  for (const m of p.markers) taken.add(m.id);
+  let id = newId(prefix);
+  while (taken.has(id)) id = newId(prefix);
+  return id;
+}
+
+function idTaken(p: Project, id: string) {
+  return p.tracks.some((t) => t.id === id || t.clips.some((c) => c.id === id)) || p.media.some((m) => m.id === id) || p.markers.some((m) => m.id === id);
+}
+
+function time(st: State, v: string | number | undefined, field: string): number {
+  if (v === undefined) fail('BAD_TIME', `${field} is required`);
+  try {
+    return snap(parseTime(v, st.fps), st.fps);
+  } catch (e) {
+    fail('BAD_TIME', (e as Error).message, undefined, field);
+  }
+}
+
+function getTrack(st: State, id: string): Track {
+  const t = st.p.tracks.find((x) => x.id === id);
+  if (!t) fail('NOT_FOUND', `Track ${id} not found.`, `Existing tracks: ${st.p.tracks.map((x) => `${x.id} (${x.kind} "${x.name}")`).join(', ')}.`);
+  return t;
+}
+
+function getClip(st: State, id: string) {
+  const f = findClip(st.p, id);
+  if (!f) fail('NOT_FOUND', `Clip ${id} not found.`, 'Run `lynk context` (MCP get_context) to list clip ids.');
+  return f;
+}
+
+function assertUnlocked(track: Track) {
+  if (track.locked) fail('LOCKED_TRACK', `Track ${track.id} ("${track.name}") is locked.`, `Unlock it first: {"op":"track.update","id":"${track.id}","locked":false}.`);
+}
+
+function freeTracksHint(st: State, s: number, e: number, kind: Track['kind'], exclude?: string) {
+  const free = st.p.tracks.filter((t) => t.kind === kind && t.id !== exclude && !t.locked && overlaps(t, s, e).length === 0).map((t) => t.id);
+  return free.length
+    ? `Free ${kind} tracks in that range: ${free.join(', ')}. Or pass mode: "overwrite" | "ripple".`
+    : `No free ${kind} track in that range: add one with {"op":"track.add","kind":"${kind}"}, or pass mode: "overwrite" | "ripple".`;
+}
+
+function placeClip(st: State, track: Track, clip: Clip, mode: 'error' | 'overwrite' | 'ripple') {
+  assertUnlocked(track);
+  const s = clip.start;
+  const e = clipEnd(clip);
+  if (mode === 'overwrite') {
+    st.created.push(...carveRange(track, s, e, st));
+  } else if (mode === 'ripple') {
+    st.created.push(...splitTrackAt(track, s, st));
+    shiftFrom(track, s, clip.duration);
+  } else {
+    const hit = overlaps(track, s, e, clip.id);
+    if (hit.length) {
+      fail('CLIP_OVERLAP', `Clip ${clip.id} (${s.toFixed(3)}–${e.toFixed(3)}s) overlaps ${hit.map((c) => `${c.id} (${c.start.toFixed(3)}–${clipEnd(c).toFixed(3)}s)`).join(', ')} on track ${track.id}.`, freeTracksHint(st, s, e, track.kind, track.id));
+    }
+  }
+  track.clips.push(clip);
+  sortTrack(track);
+}
+
+function parseClip(input: unknown, path: string): Clip {
+  const r = ClipSchema.safeParse(input);
+  if (!r.success) {
+    const issue = formatZodIssues(r.error)[0];
+    fail('INVALID', `Invalid clip: ${issue.path || '(root)'}: ${issue.message}`, 'See `lynk reference clips` for clip fields.', `${path}.${issue.path}`);
+  }
+  return r.data;
+}
+
+function deepMerge(target: Record<string, unknown>, patch: Record<string, unknown>) {
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null) delete target[k];
+    else if (typeof v === 'object' && !Array.isArray(v) && typeof target[k] === 'object' && target[k] !== null && !Array.isArray(target[k])) {
+      deepMerge(target[k] as Record<string, unknown>, v as Record<string, unknown>);
+    } else target[k] = structuredClone(v);
+  }
+}
+
+function presetKind(name: string) {
+  return (ANIMATION_PRESETS as Record<string, { kind: string }>)[name]?.kind;
+}
+
+function mediaDuration(st: State, mediaId: string) {
+  const m = st.p.media.find((x) => x.id === mediaId);
+  if (!m) fail('NOT_FOUND', `Media ${mediaId} not found.`, `Media: ${st.p.media.map((x) => `${x.id} (${x.name})`).join(', ') || 'none — import first with `lynk import`'}.`);
+  return m.probe.duration;
+}
+
+/** Ranges [start,end] merged and sorted. */
+function mergeRanges(ranges: [number, number][], joinGap = 0): [number, number][] {
+  const sorted = ranges.filter(([a, b]) => b - a > EPS).sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const r of sorted) {
+    const last = out[out.length - 1];
+    if (last && r[0] <= last[1] + joinGap + EPS) last[1] = Math.max(last[1], r[1]);
+    else out.push([...r]);
+  }
+  return out;
+}
+
+function removeRange(st: State, s: number, e: number, ripple: boolean, trackIds?: string[]) {
+  if (e <= s) fail('BAD_TIME', `Range end (${e}) must be after start (${s}).`);
+  const tracks = trackIds ? trackIds.map((id) => getTrack(st, id)) : st.p.tracks.filter((t) => !t.locked);
+  for (const t of tracks) {
+    assertUnlocked(t);
+    st.created.push(...carveRange(t, s, e, st));
+    if (ripple) shiftFrom(t, e, -(e - s));
+  }
+  if (ripple && !trackIds) {
+    st.p.markers = st.p.markers.map((m) => (m.t >= e ? { ...m, t: snap(m.t - (e - s), st.fps) } : m.t > s ? { ...m, t: s } : m));
+  }
+}
+
+type Handler<K extends OpName> = (st: State, op: OpOf<K>) => void;
+
+const HANDLERS: { [K in OpName]: Handler<K> } = {
+  'project.update': (st, op) => {
+    if (op.name !== undefined) st.p.name = op.name;
+    if (op.settings) {
+      const next = { ...st.p.settings, ...Object.fromEntries(Object.entries(op.settings).filter(([, v]) => v !== undefined)) };
+      if (next.width < 16 || next.height < 16 || next.fps <= 0 || next.fps > 120) fail('INVALID', 'Settings out of range (width/height ≥ 16, 0 < fps ≤ 120).');
+      st.p.settings = next;
+    }
+  },
+
+  'media.add': (st, op) => {
+    if (idTaken(st.p, op.asset.id)) fail('DUPLICATE_ID', `Id ${op.asset.id} already exists.`);
+    st.p.media.push(op.asset);
+  },
+
+  'media.remove': (st, op) => {
+    const idx = st.p.media.findIndex((m) => m.id === op.id);
+    if (idx < 0) fail('NOT_FOUND', `Media ${op.id} not found.`);
+    const users = st.p.tracks.flatMap((t) => t.clips).filter((c) => 'mediaId' in c && c.mediaId === op.id);
+    if (users.length && !op.force) fail('MEDIA_IN_USE', `Media ${op.id} is used by ${users.map((c) => c.id).join(', ')}.`, 'Pass force: true to remove those clips too.');
+    for (const t of st.p.tracks) t.clips = t.clips.filter((c) => !('mediaId' in c && c.mediaId === op.id));
+    st.p.media.splice(idx, 1);
+  },
+
+  'track.add': (st, op) => {
+    const id = op.id ?? uniqueId(st.p, 't');
+    if (op.id && idTaken(st.p, op.id)) fail('DUPLICATE_ID', `Id ${op.id} already exists.`);
+    const n = st.p.tracks.filter((t) => t.kind === op.kind).length + 1;
+    const track: Track = { id, kind: op.kind, name: op.name ?? (op.kind === 'visual' ? `V${n}` : `A${n}`), muted: false, hidden: false, locked: false, clips: [] };
+    const index = op.index === undefined ? st.p.tracks.length : Math.max(0, Math.min(op.index, st.p.tracks.length));
+    st.p.tracks.splice(index, 0, track);
+    st.created.push(id);
+  },
+
+  'track.update': (st, op) => {
+    const t = getTrack(st, op.id);
+    if (op.name !== undefined) t.name = op.name;
+    if (op.muted !== undefined) t.muted = op.muted;
+    if (op.hidden !== undefined) t.hidden = op.hidden;
+    if (op.locked !== undefined) t.locked = op.locked;
+  },
+
+  'track.remove': (st, op) => {
+    const t = getTrack(st, op.id);
+    if (t.clips.length && !op.force) fail('TRACK_NOT_EMPTY', `Track ${t.id} has ${t.clips.length} clip(s).`, 'Pass force: true to delete it with its clips.');
+    st.p.tracks = st.p.tracks.filter((x) => x.id !== op.id);
+  },
+
+  'track.move': (st, op) => {
+    const t = getTrack(st, op.id);
+    st.p.tracks = st.p.tracks.filter((x) => x.id !== op.id);
+    st.p.tracks.splice(Math.min(op.index, st.p.tracks.length), 0, t);
+  },
+
+  'clip.add': (st, op) => {
+    const track = getTrack(st, op.trackId);
+    const input = structuredClone(op.clip) as Record<string, unknown>;
+    if (typeof input.id === 'string') {
+      if (idTaken(st.p, input.id)) fail('DUPLICATE_ID', `Id ${input.id} already exists.`, 'Omit `id` to get a generated one.');
+    } else input.id = st.newClipId();
+    const trackEnd = track.clips.reduce((m, c) => Math.max(m, clipEnd(c)), 0);
+    input.start = input.start === undefined ? trackEnd : time(st, input.start as string | number, 'clip.start');
+    if (input.duration === undefined) {
+      if ((input.type === 'video' || input.type === 'audio') && typeof input.mediaId === 'string') {
+        const speed = typeof input.speed === 'number' ? input.speed : 1;
+        const inPt = typeof input.in === 'number' ? input.in : 0;
+        input.duration = Math.max(1 / st.fps, (mediaDuration(st, input.mediaId) - inPt) / speed);
+      } else input.duration = 3;
+    } else input.duration = parseTime(input.duration as string | number, st.fps);
+    const clip = parseClip(input, 'clip');
+    snapClip(clip, st.fps);
+    placeClip(st, track, clip, op.mode);
+    st.created.push(clip.id);
+  },
+
+  'clip.update': (st, op) => {
+    const f = getClip(st, op.id);
+    assertUnlocked(f.track);
+    if ('id' in op.set && op.set.id !== f.clip.id) fail('INVALID', 'Cannot change a clip id.', undefined, 'set.id');
+    if ('type' in op.set && op.set.type !== f.clip.type) fail('INVALID', 'Cannot change a clip type; remove it and add a new clip.', undefined, 'set.type');
+    const draft = structuredClone(f.clip) as unknown as Record<string, unknown>;
+    deepMerge(draft, op.set);
+    if (typeof draft.start === 'string') draft.start = parseTime(draft.start, st.fps);
+    if (typeof draft.duration === 'string') draft.duration = parseTime(draft.duration, st.fps);
+    const clip = parseClip(draft, 'set');
+    snapClip(clip, st.fps);
+    f.track.clips[f.index] = clip;
+    sortTrack(f.track);
+  },
+
+  'clip.move': (st, op) => {
+    const f = getClip(st, op.id);
+    assertUnlocked(f.track);
+    const target = op.trackId ? getTrack(st, op.trackId) : f.track;
+    if ((f.clip.type === 'audio') !== (target.kind === 'audio')) fail('WRONG_TRACK_KIND', `A ${f.clip.type} clip cannot go on a ${target.kind} track.`);
+    f.track.clips.splice(f.index, 1);
+    const clip = f.clip;
+    if (op.start !== undefined) clip.start = time(st, op.start, 'start');
+    placeClip(st, target, clip, op.mode);
+  },
+
+  'clip.trim': (st, op) => {
+    const f = getClip(st, op.id);
+    assertUnlocked(f.track);
+    const c = f.clip;
+    const oldEnd = clipEnd(c);
+    if (op.start !== undefined) {
+      const s = time(st, op.start, 'start');
+      if (s >= oldEnd - EPS) fail('BAD_TIME', `New start ${s} must be before the clip end ${oldEnd}.`);
+      if ((c.type === 'video' || c.type === 'audio') && c.in + (s - c.start) * c.speed < -EPS) {
+        fail('SOURCE_RANGE', `Cannot extend ${c.id} left past its source start.`, `Earliest start: ${(c.start - c.in / c.speed).toFixed(3)}s.`);
+      }
+      trimLeft(c, s);
+    }
+    if (op.end !== undefined) {
+      const e = time(st, op.end, 'end');
+      if (e <= c.start + EPS) fail('BAD_TIME', `New end ${e} must be after the clip start ${c.start}.`);
+      const before = clipEnd(c);
+      trimRight(c, e);
+      if (op.ripple) {
+        for (const o of f.track.clips) if (o.id !== c.id && o.start >= before - EPS) o.start = Math.max(0, o.start + (e - before));
+        sortTrack(f.track);
+      }
+    }
+    snapClip(c, st.fps);
+  },
+
+  'clip.split': (st, op) => {
+    const f = getClip(st, op.id);
+    assertUnlocked(f.track);
+    const at = time(st, op.at, 'at');
+    if (at <= f.clip.start + EPS || at >= clipEnd(f.clip) - EPS) {
+      fail('BAD_TIME', `Split point ${at}s is not inside clip ${f.clip.id} (${f.clip.start}–${clipEnd(f.clip)}s).`);
+    }
+    const [, right] = splitClip(f.clip, at, st);
+    f.track.clips.push(right);
+    sortTrack(f.track);
+    st.created.push(right.id);
+  },
+
+  'clip.remove': (st, op) => {
+    const f = getClip(st, op.id);
+    assertUnlocked(f.track);
+    f.track.clips.splice(f.index, 1);
+    if (op.ripple) shiftFrom(f.track, clipEnd(f.clip), -f.clip.duration);
+  },
+
+  'clip.duplicate': (st, op) => {
+    const f = getClip(st, op.id);
+    const target = op.trackId ? getTrack(st, op.trackId) : f.track;
+    const copy = structuredClone(f.clip);
+    copy.id = st.newClipId();
+    copy.start = op.start !== undefined ? time(st, op.start, 'start') : clipEnd(f.clip);
+    placeClip(st, target, copy, op.trackId || op.start !== undefined ? 'error' : 'ripple');
+    st.created.push(copy.id);
+  },
+
+  'timeline.removeRange': (st, op) => {
+    removeRange(st, time(st, op.start, 'start'), time(st, op.end, 'end'), op.ripple, op.trackIds);
+  },
+
+  'timeline.insertGap': (st, op) => {
+    const at = time(st, op.at, 'at');
+    const d = time(st, op.duration, 'duration');
+    const tracks = op.trackIds ? op.trackIds.map((id) => getTrack(st, id)) : st.p.tracks.filter((t) => !t.locked);
+    for (const t of tracks) {
+      st.created.push(...splitTrackAt(t, at, st));
+      shiftFrom(t, at, d);
+    }
+    if (!op.trackIds) st.p.markers = st.p.markers.map((m) => (m.t >= at ? { ...m, t: m.t + d } : m));
+  },
+
+  'timeline.removeSilences': (st, op) => {
+    const ranges: [number, number][] = [];
+    let analysed = 0;
+    for (const track of st.p.tracks) {
+      if (track.locked) continue;
+      for (const c of track.clips) {
+        if (c.type !== 'video' && c.type !== 'audio') continue;
+        if (op.mediaIds && !op.mediaIds.includes(c.mediaId)) continue;
+        const a = st.analysis[c.mediaId];
+        if (!a) continue;
+        analysed++;
+        const srcEnd = c.in + c.duration * c.speed;
+        for (const s of a.silences) {
+          if (s.end - s.start < op.minDuration) continue;
+          const a0 = Math.max(s.start, c.in);
+          const b0 = Math.min(s.end, srcEnd);
+          if (b0 - a0 <= EPS) continue;
+          // keep padding of air next to speech, but not at the clip boundaries
+          const ps = a0 > c.in + EPS ? op.padding : 0;
+          const pe = b0 < srcEnd - EPS ? op.padding : 0;
+          const ts = c.start + (a0 - c.in) / c.speed + ps;
+          const te = c.start + (b0 - c.in) / c.speed - pe;
+          if (te - ts > 1 / st.fps) ranges.push([snap(ts, st.fps), snap(te, st.fps)]);
+        }
+      }
+    }
+    if (!analysed) fail('NOT_FOUND', 'No analysed media clips on the timeline.', 'Media is analysed on import (`lynk import`); re-run `lynk analyze <mediaId>` if analysis is missing.');
+    const merged = mergeRanges(ranges);
+    for (let i = merged.length - 1; i >= 0; i--) removeRange(st, merged[i][0], merged[i][1], true, op.trackIds);
+    if (!merged.length) st.warnings.push('No silences long enough were found.');
+  },
+
+  'timeline.removeWords': (st, op) => {
+    const words = timelineWords(st.p, st.transcripts);
+    if (!words.length) fail('NOT_FOUND', 'No transcript words on the timeline.', 'Transcribe first: `lynk transcribe <project> <mediaId>` (MCP: transcribe).');
+    const wanted = new Set(op.wordIds);
+    const hits = words.filter((w) => wanted.has(w.id));
+    const missing = op.wordIds.filter((id) => !hits.some((h) => h.id === id));
+    if (missing.length) fail('NOT_FOUND', `Words not on the timeline: ${missing.slice(0, 10).join(', ')}.`, 'Use word ids from `lynk context` (they must be inside a clip).');
+    // contiguous words (adjacent in timeline order) merge into one range
+    const idx = hits.map((h) => words.indexOf(h)).sort((a, b) => a - b);
+    const ranges: [number, number][] = [];
+    let runStart = idx[0];
+    for (let k = 1; k <= idx.length; k++) {
+      if (k < idx.length && idx[k] === idx[k - 1] + 1) continue;
+      const first = words[runStart];
+      const last = words[idx[k - 1]];
+      ranges.push([snap(first.start - op.padding, st.fps), snap(last.end + op.padding, st.fps)]);
+      runStart = idx[k];
+    }
+    const merged = mergeRanges(ranges);
+    for (let i = merged.length - 1; i >= 0; i--) removeRange(st, merged[i][0], merged[i][1], true);
+  },
+
+  'captions.generate': (st, op) => {
+    const preset = CAPTION_STYLE_PRESETS[op.preset];
+    if (!preset) fail('NOT_FOUND', `Unknown caption preset "${op.preset}".`, `Presets: ${Object.keys(CAPTION_STYLE_PRESETS).join(', ')}.`);
+    const words = timelineWords(st.p, st.transcripts, { mediaIds: op.mediaIds });
+    if (!words.length) fail('NO_WORDS', 'No transcript words on the timeline to caption.', 'Transcribe first: `lynk transcribe <project> <mediaId>` (MCP: transcribe), or import subtitles with `lynk transcribe --from file.srt`.');
+    let track = op.trackId ? getTrack(st, op.trackId) : st.p.tracks.find((t) => t.kind === 'visual' && t.name === 'Captions');
+    if (!track) {
+      track = { id: uniqueId(st.p, 't'), kind: 'visual', name: 'Captions', muted: false, hidden: false, locked: false, clips: [] };
+      st.p.tracks.push(track);
+      st.created.push(track.id);
+    }
+    assertUnlocked(track);
+    if (op.replace) track.clips = track.clips.filter((c) => c.type !== 'captions');
+    const style = { preset: op.preset, ...structuredClone(preset.style), ...(op.style ?? {}) } as Record<string, unknown>;
+    const maxWords = op.maxWordsPerPage ?? (style.maxWordsPerPage as number | undefined) ?? 4;
+    style.maxWordsPerPage = maxWords;
+    const start = snap(words[0].start, st.fps);
+    const end = Math.max(start + 1 / st.fps, snap(words[words.length - 1].end, st.fps));
+    const rel = words.map((w) => ({ text: w.text, start: Math.max(0, w.start - start), end: Math.max(0, w.end - start), sourceWordId: w.id }));
+    const clip = parseClip({ id: st.newClipId(), type: 'captions', start, duration: end - start, words: buildCaptionPages(rel, { maxWordsPerPage: maxWords }), style }, 'captions');
+    placeClip(st, track, clip, 'overwrite');
+    st.created.push(clip.id);
+  },
+
+  'captions.editWord': (st, op) => {
+    const f = getClip(st, op.clipId);
+    if (f.clip.type !== 'captions') fail('INVALID', `Clip ${op.clipId} is a ${f.clip.type} clip, not captions.`);
+    assertUnlocked(f.track);
+    const w = f.clip.words[op.index];
+    if (!w) fail('NOT_FOUND', `Caption word index ${op.index} out of range (0–${f.clip.words.length - 1}).`);
+    if (op.text !== undefined) {
+      if (!op.text.trim()) { f.clip.words.splice(op.index, 1); return; }
+      w.text = op.text;
+    }
+    if (op.start !== undefined) w.start = Math.max(0, op.start);
+    if (op.end !== undefined) w.end = Math.max(w.start, op.end);
+  },
+
+  'captions.setStyle': (st, op) => {
+    const f = getClip(st, op.clipId);
+    if (f.clip.type !== 'captions') fail('INVALID', `Clip ${op.clipId} is not a captions clip.`);
+    let style = { ...f.clip.style } as Record<string, unknown>;
+    if (op.preset) {
+      const preset = CAPTION_STYLE_PRESETS[op.preset];
+      if (!preset) fail('NOT_FOUND', `Unknown caption preset "${op.preset}".`, `Presets: ${Object.keys(CAPTION_STYLE_PRESETS).join(', ')}.`);
+      style = { preset: op.preset, ...structuredClone(preset.style) };
+    }
+    deepMerge(style, op.style ?? {});
+    f.track.clips[f.index] = parseClip({ ...f.clip, style }, 'style');
+  },
+
+  'transcript.editWord': (st, op) => {
+    const tr = editableTranscript(st, op.mediaId);
+    const w = tr.words.find((x) => x.id === op.wordId);
+    if (!w) fail('NOT_FOUND', `Word ${op.wordId} not in transcript of ${op.mediaId}.`);
+    w.text = op.text;
+  },
+
+  'transcript.replace': (st, op) => {
+    const tr = editableTranscript(st, op.mediaId);
+    const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, '');
+    const find = op.find.trim().split(/\s+/).map(norm);
+    const repl = op.replace.trim().split(/\s+/);
+    let count = 0;
+    for (let i = 0; i + find.length <= tr.words.length; i++) {
+      if (!find.every((f, k) => norm(tr.words[i + k].text) === f)) continue;
+      const trailing = /[^\p{L}\p{N}']+$/u.exec(tr.words[i + find.length - 1].text)?.[0] ?? '';
+      for (let k = 0; k < find.length; k++) {
+        const w = tr.words[i + k];
+        if (find.length === repl.length) w.text = repl[k];
+        else w.text = k === 0 ? op.replace.trim() : '';
+      }
+      tr.words[i + find.length - 1].text += trailing;
+      count++;
+      if (!op.all) break;
+      i += find.length - 1;
+    }
+    if (!count) st.warnings.push(`"${op.find}" not found in transcript of ${op.mediaId}.`);
+  },
+
+  'keyframe.set': (st, op) => {
+    const f = getClip(st, op.clipId);
+    if (!('keyframes' in f.clip)) fail('INVALID', `Clip ${op.clipId} (${f.clip.type}) has no keyframes.`);
+    assertUnlocked(f.track);
+    const t = time(st, op.t, 't');
+    const kfs = f.clip.keyframes as Record<string, Keyframe[]>;
+    const list = (kfs[op.property] ?? []).filter((k) => Math.abs(k.t - t) > 1 / (2 * st.fps));
+    list.push({ t, value: op.value, easing: op.easing ?? 'easeInOut' });
+    list.sort((a, b) => a.t - b.t);
+    kfs[op.property] = list;
+  },
+
+  'keyframe.remove': (st, op) => {
+    const f = getClip(st, op.clipId);
+    if (!('keyframes' in f.clip)) fail('INVALID', `Clip ${op.clipId} has no keyframes.`);
+    const kfs = f.clip.keyframes as Record<string, Keyframe[]>;
+    if (op.t === undefined) delete kfs[op.property];
+    else {
+      const t = time(st, op.t, 't');
+      kfs[op.property] = (kfs[op.property] ?? []).filter((k) => Math.abs(k.t - t) > 1 / (2 * st.fps));
+    }
+  },
+
+  'animation.add': (st, op) => {
+    const f = getClip(st, op.clipId);
+    if (!('animations' in f.clip)) fail('INVALID', `Clip ${op.clipId} (${f.clip.type}) cannot be animated.`);
+    assertUnlocked(f.track);
+    const kind = presetKind(op.animation.preset);
+    f.clip.animations = f.clip.animations.filter((a) => (kind === 'loop' ? a.preset !== op.animation.preset : presetKind(a.preset) !== kind));
+    f.clip.animations.push(op.animation);
+  },
+
+  'animation.remove': (st, op) => {
+    const f = getClip(st, op.clipId);
+    if (!('animations' in f.clip)) fail('INVALID', `Clip ${op.clipId} cannot be animated.`);
+    f.clip.animations = op.preset ? f.clip.animations.filter((a) => a.preset !== op.preset) : [];
+  },
+
+  'transition.set': (st, op) => {
+    const f = getClip(st, op.clipId);
+    if (!('transitionIn' in f.clip) && f.clip.type === 'audio') fail('INVALID', 'Audio clips use fadeIn/fadeOut instead of transitions.');
+    const clip = f.clip as Exclude<Clip, { type: 'audio' }>;
+    if (op.transition === null) { delete clip.transitionIn; return; }
+    if (!['fadeBlack', 'fadeWhite'].includes(op.transition.type)) {
+      const prev = f.track.clips.find((c) => Math.abs(clipEnd(c) - clip.start) < 1 / (2 * st.fps));
+      if (!prev) fail('NO_ADJACENT_CLIP', `A ${op.transition.type} needs a clip ending exactly at ${clip.start}s on the same track.`, 'Move the clips together (clip.move) or use type "fadeBlack".');
+    }
+    if (op.transition.duration > clip.duration) fail('BAD_TIME', 'Transition is longer than the clip.');
+    clip.transitionIn = op.transition;
+  },
+
+  'template.apply': (st, op) => {
+    const info = TEMPLATES[op.template];
+    if (!info) fail('NOT_FOUND', `Unknown template "${op.template}".`, `Templates: ${Object.keys(TEMPLATES).join(', ')}.`);
+    const start = op.start !== undefined ? time(st, op.start, 'start') : 0;
+    let duration = op.duration !== undefined ? time(st, op.duration, 'duration') : info.defaultDuration;
+    if (!duration) duration = Math.max(1, projectDuration(st.p) - start);
+    const parts = expandTemplate(op.template, op.params, st.p, start, duration);
+    if ('error' in parts) fail('INVALID', parts.error, `Params: ${JSON.stringify(info.params)}`);
+    let minIndex = 1;
+    for (const part of parts) {
+      const clip = parseClip({ ...part.clip, id: st.newClipId() }, `template.${part.role}`);
+      snapClip(clip, st.fps);
+      let ti = st.p.tracks.findIndex((t, i) => i >= minIndex && t.kind === 'visual' && !t.locked && t.name !== 'Captions' && overlaps(t, clip.start, clipEnd(clip)).length === 0);
+      if (ti < 0) {
+        const captionsIdx = st.p.tracks.findIndex((t) => t.name === 'Captions');
+        ti = captionsIdx >= minIndex ? captionsIdx : st.p.tracks.length;
+        const id = uniqueId(st.p, 't');
+        st.p.tracks.splice(ti, 0, { id, kind: 'visual', name: `${op.template}`, muted: false, hidden: false, locked: false, clips: [] });
+        st.created.push(id);
+      }
+      placeClip(st, st.p.tracks[ti], clip, 'error');
+      st.created.push(clip.id);
+      minIndex = ti + 1;
+    }
+  },
+
+  'marker.add': (st, op) => {
+    const id = op.id ?? uniqueId(st.p, 'mk');
+    if (op.id && idTaken(st.p, op.id)) fail('DUPLICATE_ID', `Id ${op.id} already exists.`);
+    st.p.markers.push({ id, t: time(st, op.t, 't'), label: op.label, ...(op.color ? { color: op.color } : {}) });
+    st.p.markers.sort((a, b) => a.t - b.t);
+    st.created.push(id);
+  },
+
+  'marker.remove': (st, op) => {
+    if (!st.p.markers.some((m) => m.id === op.id)) fail('NOT_FOUND', `Marker ${op.id} not found.`);
+    st.p.markers = st.p.markers.filter((m) => m.id !== op.id);
+  },
+};
+
+function editableTranscript(st: State, mediaId: string): Transcript {
+  const tr = st.transcripts[mediaId];
+  if (!tr) fail('NOT_FOUND', `No transcript for ${mediaId}.`, 'Transcribe first: `lynk transcribe <project> <mediaId>`.');
+  if (!st.changedTranscripts.has(mediaId)) {
+    st.transcripts[mediaId] = structuredClone(tr);
+    st.changedTranscripts.add(mediaId);
+  }
+  return st.transcripts[mediaId];
+}
+
+/** Whole-project invariants checked after every op. */
+export function checkIntegrity(p: Project) {
+  const fps = p.settings.fps;
+  const ids = new Set<string>();
+  for (const t of p.tracks) {
+    if (ids.has(t.id)) fail('DUPLICATE_ID', `Duplicate id ${t.id}.`);
+    ids.add(t.id);
+    let prevEnd = -Infinity;
+    let prevId = '';
+    for (const c of t.clips) {
+      if (ids.has(c.id)) fail('DUPLICATE_ID', `Duplicate id ${c.id}.`);
+      ids.add(c.id);
+      if ((c.type === 'audio') !== (t.kind === 'audio')) {
+        fail('WRONG_TRACK_KIND', `A ${c.type} clip (${c.id}) cannot be on ${t.kind} track ${t.id}.`, c.type === 'audio' ? 'Put audio clips on an audio track.' : 'Put visual clips on a visual track (video clips keep their sound there).');
+      }
+      if (c.start < prevEnd - 1e-6) {
+        fail('CLIP_OVERLAP', `Clips ${prevId} and ${c.id} overlap on track ${t.id}.`, 'Use another track, or mode: "overwrite" | "ripple".');
+      }
+      prevEnd = clipEnd(c);
+      prevId = c.id;
+      if ('mediaId' in c) {
+        const m = p.media.find((x) => x.id === c.mediaId);
+        if (!m) fail('NOT_FOUND', `Clip ${c.id} references unknown media ${c.mediaId}.`, `Media: ${p.media.map((x) => x.id).join(', ') || 'none'}.`);
+        if (c.type === 'image' && m.kind !== 'image') fail('INVALID', `Image clip ${c.id} needs image media, got ${m.kind}.`);
+        if (c.type === 'video' && m.kind !== 'video') fail('INVALID', `Video clip ${c.id} needs video media, got ${m.kind}.`, m.kind === 'image' ? 'Use type "image".' : 'Use type "audio" on an audio track.');
+        if (c.type === 'audio' && !m.probe.hasAudio) fail('INVALID', `Media ${m.id} has no audio stream.`);
+        if ((c.type === 'video' || c.type === 'audio') && m.probe.duration > 0) {
+          const need = c.in + c.duration * c.speed;
+          if (need > m.probe.duration + 1 / fps + 1e-6) {
+            const max = Math.max(0, (m.probe.duration - c.in) / c.speed);
+            fail('SOURCE_RANGE', `Clip ${c.id} needs source up to ${need.toFixed(3)}s but ${m.id} is ${m.probe.duration.toFixed(3)}s long.`, `At in=${c.in.toFixed(3)} the longest duration is ${max.toFixed(3)}s.`);
+          }
+        }
+      }
+    }
+  }
+}

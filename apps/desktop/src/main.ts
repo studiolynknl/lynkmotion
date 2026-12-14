@@ -7,7 +7,8 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
-import { applyToolEnv, toolEnv } from './paths.ts';
+import { platformMenu } from './menu.ts';
+import { applyToolEnv, lynkCommand, toolEnv } from './paths.ts';
 import { addRecent, loadSettings, removeRecent } from './settings.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
 import type { StudioServer } from '../../cli/src/server.ts';
@@ -23,6 +24,16 @@ applyToolEnv(process.env, toolEnv(resources, process.platform, userData));
 if (!process.env.LYNK_STUDIO_DIST) {
   const dev = resolve(HERE, '..', '..', 'studio', 'dist');
   if (existsSync(join(dev, 'render.html'))) process.env.LYNK_STUDIO_DIST = dev;
+}
+
+/** Whether this build installs updates itself; the packaging script records it (false for an unsigned macOS build). */
+function autoUpdates(): boolean {
+  try {
+    const pkg = JSON.parse(readFileSync(join(app.getAppPath(), 'package.json'), 'utf8')) as { lynk?: { autoUpdates?: boolean } };
+    return pkg.lynk?.autoUpdates ?? true;
+  } catch {
+    return true;
+  }
 }
 
 function log(message: string) {
@@ -134,7 +145,7 @@ async function fromMenu(fn: () => Promise<unknown>) {
 function lynkLaunch(): { command: string; args: string[]; env?: Record<string, string>; shell: string } {
   if (app.isPackaged) {
     const cli = join(process.resourcesPath, 'app', 'dist', 'cli.mjs');
-    return { command: process.execPath, args: [cli], env: { ELECTRON_RUN_AS_NODE: '1' }, shell: `"${join(process.resourcesPath, 'bin', 'lynk.cmd')}"` };
+    return { command: process.execPath, args: [cli], env: { ELECTRON_RUN_AS_NODE: '1' }, shell: `"${lynkCommand(process.resourcesPath, process.platform)}"` };
   }
   const cli = resolve(HERE, '..', '..', 'cli', 'bin', 'lynk.mjs');
   return { command: 'node', args: [cli], shell: `node "${cli}"` };
@@ -143,7 +154,7 @@ function lynkLaunch(): { command: string; args: string[]; env?: Record<string, s
 async function connectAgent() {
   const l = lynkLaunch();
   const cmd = l.shell;
-  // MCP clients start the server without a shell, so the config names the executable, not lynk.cmd
+  // MCP clients start the server without a shell, so the config names the executable, not the lynk script
   const config = JSON.stringify({ mcpServers: { lynkmotion: { command: l.command, args: [...l.args, 'mcp'], ...(l.env ? { env: l.env } : {}) } } }, null, 2);
   const r = await dialog.showMessageBox(win!, {
     type: 'info',
@@ -177,6 +188,16 @@ async function onUpdate(e: UpdateEvent) {
       const updater = (await loadAutoUpdater()) as Updater & { quitAndInstall(): void };
       updater.quitAndInstall();
     }
+  } else if (e.type === 'download') {
+    const r = await dialog.showMessageBox(win, {
+      type: 'info',
+      message: `Lynk Motion ${e.version} is available`,
+      detail: 'Download it from the releases page and replace the app in your Applications folder.',
+      buttons: ['Download', 'Later'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (r.response === 0) void shell.openExternal(`${GITHUB}/releases/latest`);
   } else if (e.type === 'none' && e.manual) {
     await dialog.showMessageBox(win, { type: 'info', message: `You have the latest version (${app.getVersion()}).` });
   } else if (e.type === 'error' && e.manual) {
@@ -233,7 +254,7 @@ function buildMenu() {
       ],
     },
   ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  Menu.setApplicationMenu(Menu.buildFromTemplate(platformMenu(template, process.platform)));
 }
 
 /** IPC only from our own pages: the welcome screen and the studio of the open project. */
@@ -321,7 +342,7 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
     if (app.isPackaged) {
       try {
-        updates = startUpdates({ updater: await loadAutoUpdater(), isPackaged: true, notify: (e) => void onUpdate(e) });
+        updates = startUpdates({ updater: await loadAutoUpdater(), isPackaged: true, autoInstall: autoUpdates(), notify: (e) => void onUpdate(e) });
       } catch (e) {
         log(`updates unavailable: ${(e as Error).stack ?? e}`);
       }

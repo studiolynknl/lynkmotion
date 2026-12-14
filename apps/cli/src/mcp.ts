@@ -13,6 +13,7 @@ import {
   applyOpsAction, contextAction, cutoutAction, exportAction, formatOpError, frameAction, importAction,
   presetsAction, providersAction, sheetAction, transcribeAction, Workspace,
 } from './actions.ts';
+import { VERSION } from './version.ts';
 
 const INSTRUCTIONS = `Lynk Motion edits short social videos as data.
 Workflow: get_context (ids, times, transcript, silences) → apply_ops (atomic JSON ops; see get_reference section "ops") → render_frame or render_contact_sheet to check → export.
@@ -42,7 +43,7 @@ export function createMcpServer(opts: { project?: string } = {}) {
   const ws = new Workspace(opts.project ? resolve(opts.project) : undefined);
   let defaultDir = ws.defaultDir;
   const open = (dir?: string) => ws.open(dir ?? defaultDir);
-  const server = new McpServer({ name: 'lynk-motion', version: '0.1.0' }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: 'lynk-motion', version: VERSION }, { instructions: INSTRUCTIONS });
 
   server.registerTool('create_project', {
     description: 'Create a project folder (default 1080×1920 9:16 @ 30 fps) and make it the default project.',

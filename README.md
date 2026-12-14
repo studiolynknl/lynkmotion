@@ -21,9 +21,9 @@ What you can make with it in v0.1:
 - Unlimited video and audio tracks, chroma key, and people cut-out through remove.bg (images) or Replicate video matting.
 - H.264 exports tuned per platform: TikTok, Instagram Reels and Feed, YouTube Shorts and YouTube, LinkedIn, X, WhatsApp. Loudness is normalised to −14 LUFS.
 
-## Windows app
+## Desktop app (Windows and macOS)
 
-Download `Lynk-Motion-Setup-<version>.exe` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest) and run it. The app includes FFmpeg, Chromium and whisper.cpp, so you need nothing else, and it updates itself when a new release is published. The installer is not code-signed yet: when SmartScreen warns, choose **More info** and then **Run anyway**.
+Download `Lynk-Motion-Setup-<version>.exe` (Windows) or `Lynk-Motion-<version>-x64.dmg` (Mac; on Apple Silicon it runs through Rosetta 2) from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest). The app includes FFmpeg, Chromium and whisper.cpp, so you need nothing else. On Windows it updates itself when a new release is published. Neither app is code-signed yet: on Windows, when SmartScreen warns, choose **More info** and then **Run anyway**; on a Mac, allow it once under **System Settings → Privacy & Security → Open Anyway**. Until the Mac app is signed it announces new versions instead of installing them.
 
 **Help → Connect an AI agent** in the app gives you the MCP configuration for Claude or another agent. Installing, updates, the bundled `lynk` command and how to make a release are described in [docs/desktop.md](docs/desktop.md).
 
@@ -146,7 +146,7 @@ packages/renderer   frame evaluation and the Canvas2D/Three.js compositor (runs 
 packages/engine     project store, FFmpeg, media analysis, providers, frame server, export (Node)
 apps/cli            the lynk CLI, the studio HTTP/WebSocket server and the MCP server
 apps/studio         the React editor; its render page draws export frames in headless Chromium
-apps/desktop        the Windows app (Electron): window, bundled tools, installer and updates
+apps/desktop        the desktop app (Electron) for Windows and macOS: window, bundled tools, installers and updates
 docs/reference      generated schema and ops reference
 docs/agents         the editing playbook for agents
 docs/desktop.md     the desktop app: installing, updates, agents, releases

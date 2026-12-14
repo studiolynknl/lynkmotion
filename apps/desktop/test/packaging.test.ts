@@ -1,7 +1,10 @@
-/** The packaging config, lynk.cmd and the bundle have to agree; a mismatch only shows in the installed app. */
+/** The packaging config, lynk.cmd / lynk and the bundle have to agree; a mismatch only shows in the installed app. */
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+// @ts-expect-error plain ES module script without types
+import { dropEmptySigningEnv, macAutoUpdates, macSigning } from '../scripts/builder-config.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
@@ -49,5 +52,65 @@ describe('Windows packaging', () => {
     expect(files.some((f) => f.endsWith('.wasm'))).toBe(true);
     expect(files).toContain('face_detection_full_range_sparse.tflite');
     expect(files).toContain('LICENSE.txt');
+  });
+});
+
+describe('macOS packaging', () => {
+  it('builds an Intel dmg (Apple Silicon runs it through Rosetta) and the zip the updater reads, named without spaces', () => {
+    expect(config.mac.target).toEqual([{ target: 'dmg', arch: ['x64'] }, { target: 'zip', arch: ['x64'] }]);
+    expect(config.mac.artifactName).not.toMatch(/\s/);
+    expect(config.mac.category).toBe('public.app-category.video');
+  });
+
+  it('ships lynk, a shell script that runs the CLI with the app executable inside the .app bundle', () => {
+    const sh = read('resources/bin/lynk');
+    expect(sh.startsWith('#!/bin/sh\n')).toBe(true);
+    expect(sh).not.toContain('\r');
+    // <App>.app/Contents/Resources/bin/lynk → <App>.app/Contents/MacOS/<productName>
+    expect(sh).toContain(`/../../MacOS/${config.productName}"`);
+    expect(sh).toContain('/../app/dist/cli.mjs" "$@"');
+    // executable on checkout: git stores the mode, so this holds on Windows CI as well
+    const mode = execFileSync('git', ['ls-files', '--stage', 'resources/bin/lynk'], { cwd: ROOT, encoding: 'utf8' }).split(' ')[0];
+    expect(mode).toBe('100755');
+  });
+});
+
+describe('macOS signing', () => {
+  const signed = { CSC_LINK: 'base64-p12', CSC_KEY_PASSWORD: 'x', APPLE_ID: 'a@b.c', APPLE_APP_SPECIFIC_PASSWORD: 'p', APPLE_TEAM_ID: 'T' };
+
+  it('signs with a Developer ID, hardened runtime and notarization when the certificate is provided', () => {
+    expect(macSigning(signed)).toEqual({ hardenedRuntime: true, notarize: true, entitlements: '../build-resources/entitlements.mac.plist', entitlementsInherit: '../build-resources/entitlements.mac.plist' });
+    expect(macAutoUpdates(signed)).toBe(true);
+  });
+
+  it('signs ad hoc without a certificate, and then cannot install updates itself', () => {
+    expect(macSigning({})).toEqual({ identity: '-', hardenedRuntime: false, notarize: false });
+    expect(macAutoUpdates({})).toBe(false);
+  });
+
+  it('signs but does not notarize when the Apple ID details are missing', () => {
+    expect(macSigning({ CSC_LINK: 'base64-p12', CSC_KEY_PASSWORD: 'x' })).toMatchObject({ hardenedRuntime: true, notarize: false });
+  });
+
+  it('drops signing variables that are set but empty (GitHub passes a missing secret as "")', () => {
+    const env: Record<string, string> = { CSC_LINK: '', CSC_KEY_PASSWORD: '', APPLE_ID: '', APPLE_TEAM_ID: 'T', PATH: '/bin', OTHER: '' };
+    dropEmptySigningEnv(env);
+    expect(env).toEqual({ APPLE_TEAM_ID: 'T', PATH: '/bin', OTHER: '' });
+    expect(macSigning(env)).toEqual({ identity: '-', hardenedRuntime: false, notarize: false });
+  });
+
+  it('keeps the entitlements file in the build resources', () => {
+    const plist = read('build-resources/entitlements.mac.plist');
+    for (const key of ['com.apple.security.cs.allow-jit', 'com.apple.security.cs.allow-unsigned-executable-memory', 'com.apple.security.cs.disable-library-validation']) {
+      expect(plist).toContain(`<key>${key}</key>`);
+    }
+  });
+});
+
+describe('version', () => {
+  it('lynk --version and the MCP server report the version of the app they ship in', async () => {
+    const { VERSION } = await import('../../cli/src/version.ts');
+    expect(VERSION).toBe(pkg.version);
+    expect(read('../cli/src/mcp.ts')).toMatch(/version: VERSION/);
   });
 });

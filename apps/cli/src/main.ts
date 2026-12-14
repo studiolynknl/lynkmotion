@@ -8,8 +8,8 @@ import {
   applyOpsAction, contextAction, cutoutAction, exportAction, formatOpError, frameAction, importAction,
   presetsAction, providersAction, sheetAction, transcribeAction, validateAction, Workspace,
 } from './actions.ts';
+import { VERSION } from './version.ts';
 
-const VERSION = '0.1.0';
 const ws = new Workspace();
 
 function print(json: boolean, value: unknown, human: () => string) {

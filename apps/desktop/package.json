@@ -1,11 +1,11 @@
 {
   "name": "@lynkmotion/desktop",
   "productName": "Lynk Motion",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Lynk Motion for Windows: the studio as a desktop app with bundled tools and automatic updates.",
+  "description": "Lynk Motion for Windows and macOS: the studio as a desktop app with bundled tools and automatic updates.",
   "author": "Studio Lynk",
   "homepage": "https://github.com/studiolynknl/lynkmotion",
   "scripts": {
@@ -13,6 +13,7 @@
     "start": "node scripts/bundle.mjs && electron .",
     "fetch-tools": "node scripts/fetch-tools.mjs",
     "dist:win": "node scripts/package.mjs --win",
+    "dist:mac": "node scripts/package.mjs --mac",
     "dist:dir": "node scripts/package.mjs --dir"
   },
   "dependencies": {

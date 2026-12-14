@@ -9,6 +9,8 @@ export interface Updater {
 
 export type UpdateEvent =
   | { type: 'available'; version: string }
+  /** A new version the user downloads themselves (this build cannot install updates). */
+  | { type: 'download'; version: string }
   | { type: 'none'; manual: boolean }
   | { type: 'ready'; version: string }
   | { type: 'error'; message: string; manual: boolean };
@@ -16,9 +18,12 @@ export type UpdateEvent =
 /**
  * Automatic updates from GitHub Releases: check on start, download in the background, install when
  * the app quits. Development builds never check. Failures are reported, never thrown.
+ * With `autoInstall: false` (a macOS build without a Developer ID, which Squirrel.Mac refuses to
+ * update) a new version is only announced, for the user to download.
  */
-export function startUpdates(opts: { updater: Updater; isPackaged: boolean; notify: (e: UpdateEvent) => void }) {
+export function startUpdates(opts: { updater: Updater; isPackaged: boolean; autoInstall?: boolean; notify: (e: UpdateEvent) => void }) {
   const { updater, isPackaged, notify } = opts;
+  const autoInstall = opts.autoInstall ?? true;
   let manual = false;
   let errorReported = false;
   const check = async (o: { manual?: boolean } = {}) => {
@@ -32,9 +37,9 @@ export function startUpdates(opts: { updater: Updater; isPackaged: boolean; noti
     }
   };
   if (isPackaged) {
-    updater.autoDownload = true;
-    updater.autoInstallOnAppQuit = true;
-    updater.on('update-available', (info) => notify({ type: 'available', version: info.version }));
+    updater.autoDownload = autoInstall;
+    updater.autoInstallOnAppQuit = autoInstall;
+    updater.on('update-available', (info) => notify({ type: autoInstall ? 'available' : 'download', version: info.version }));
     updater.on('update-not-available', () => notify({ type: 'none', manual }));
     updater.on('update-downloaded', (info) => notify({ type: 'ready', version: info.version }));
     updater.on('error', (e) => {

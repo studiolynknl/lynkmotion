@@ -35,3 +35,8 @@ export function userDataDir(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, h
 export function applyToolEnv(env: NodeJS.ProcessEnv, tools: Record<string, string>): void {
   for (const [k, v] of Object.entries(tools)) if (!env[k]) env[k] = v;
 }
+
+/** The `lynk` command shipped with the app: lynk.cmd on Windows, a shell script on macOS. */
+export function lynkCommand(resourcesDir: string, platform: NodeJS.Platform): string {
+  return join(resourcesDir, 'bin', platform === 'win32' ? 'lynk.cmd' : 'lynk');
+}

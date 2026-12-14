@@ -6,6 +6,7 @@ import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { macAutoUpdates } from './builder-config.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const stage = join(root, 'stage');
@@ -29,6 +30,8 @@ writeFileSync(join(stage, 'package.json'), JSON.stringify({
   license: pkg.license,
   type: 'module',
   main: 'dist/main.mjs',
+  // read by the app: an unsigned macOS build announces updates instead of installing them
+  lynk: { autoUpdates: process.platform === 'darwin' ? macAutoUpdates(process.env) : true },
   dependencies: Object.fromEntries(RUNTIME.map((name) => [name, installed(name)])),
 }, null, 2));
 execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--no-package-lock'], { cwd: stage, stdio: 'inherit', shell: process.platform === 'win32' });

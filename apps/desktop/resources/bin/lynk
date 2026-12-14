@@ -1,0 +1,5 @@
+#!/bin/sh
+# lynk: the Lynk Motion command line and MCP server, using the tools bundled with the app.
+# Lives in Lynk Motion.app/Contents/Resources/bin; runs the app executable in Node mode.
+here=$(cd "$(dirname "$0")" && pwd -P)
+ELECTRON_RUN_AS_NODE=1 exec "$here/../../MacOS/Lynk Motion" "$here/../app/dist/cli.mjs" "$@"

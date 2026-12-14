@@ -62,3 +62,33 @@ describe.runIf(process.platform !== 'win32')('bundled lynk', () => {
     expect(used).toMatch(/ffprobe/);
   });
 });
+
+describe.runIf(process.platform !== 'win32')('bundled lynk in a macOS app bundle', () => {
+  it('runs through Contents/Resources/bin/lynk and uses the tools in Contents/Resources/tools', () => {
+    // <App>.app/Contents/{MacOS/<App>, Resources/{bin/lynk, app/dist/cli.mjs, tools/ffmpeg/*}}
+    const contents = join(tempDir(), 'Lynk Motion.app', 'Contents');
+    const res = join(contents, 'Resources');
+    mkdirSync(join(contents, 'MacOS'), { recursive: true });
+    symlinkSync(ELECTRON, join(contents, 'MacOS', 'Lynk Motion'));
+    mkdirSync(join(res, 'bin'), { recursive: true });
+    cpSync(join(ROOT, 'resources', 'bin', 'lynk'), join(res, 'bin', 'lynk'));
+    cpSync(join(resources, 'app', 'dist'), join(res, 'app', 'dist'), { recursive: true });
+    symlinkSync(join(ROOT, 'node_modules'), join(res, 'app', 'node_modules'), 'junction');
+    const macLog = join(res, 'tools.log');
+    mkdirSync(join(res, 'tools', 'ffmpeg'), { recursive: true });
+    for (const tool of ['ffmpeg', 'ffprobe']) {
+      const wrapper = join(res, 'tools', 'ffmpeg', tool);
+      writeFileSync(wrapper, `#!/bin/sh\necho ${tool} >> "${macLog}"\nexec ${tool} "$@"\n`);
+      chmodSync(wrapper, 0o755);
+    }
+    const run = (...args: string[]) => spawnSync(join(res, 'bin', 'lynk'), args, {
+      env: { ...process.env, LYNK_FFMPEG: '', LYNK_FFPROBE: '' }, encoding: 'utf8', timeout: 120_000,
+    });
+    const dir = join(tempDir(), 'mijn reel');
+    const init = run('init', dir, '--name', 'Mijn reel');
+    expect(init.status, init.stderr).toBe(0);
+    const imp = run('import', dir, testMedia().talk, '--json', '--no-analyze');
+    expect(imp.status, imp.stderr).toBe(0);
+    expect(readFileSync(macLog, 'utf8')).toMatch(/ffprobe/);
+  });
+});

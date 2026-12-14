@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { addRecent, loadSettings, removeRecent } from '../src/settings.ts';
-import { toolEnv } from '../src/paths.ts';
+import { lynkCommand, toolEnv } from '../src/paths.ts';
+import { platformMenu } from '../src/menu.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent } from '../src/updates.ts';
 
 function project(name: string) {
@@ -96,6 +97,18 @@ describe('updates', () => {
     expect(events).toEqual([{ type: 'available', version: '0.2.0' }, { type: 'ready', version: '0.2.0' }]);
   });
 
+  it('only announces a new version when the build cannot install updates itself (unsigned macOS)', async () => {
+    const updater = new FakeUpdater();
+    const events: UpdateEvent[] = [];
+    startUpdates({ updater, isPackaged: true, autoInstall: false, notify: (e) => events.push(e) });
+    await new Promise((r) => setImmediate(r));
+    expect(updater.checks).toBe(1);
+    expect(updater.autoDownload).toBe(false);
+    expect(updater.autoInstallOnAppQuit).toBe(false);
+    updater.emit('update-available', { version: '0.3.0' });
+    expect(events).toEqual([{ type: 'download', version: '0.3.0' }]);
+  });
+
   it('reports a failed check instead of throwing', async () => {
     const updater = new FakeUpdater();
     updater.fail = true;
@@ -130,5 +143,29 @@ describe('loading electron-updater from the ES module bundle', () => {
 
   it('says what is wrong when the package has no autoUpdater', async () => {
     await expect(loadAutoUpdater(async () => ({ default: {} }))).rejects.toThrow(/electron-updater/);
+  });
+});
+
+describe('macOS', () => {
+  const template = [
+    { label: 'File', submenu: [{ label: 'New project…' }, { type: 'separator' as const }, { role: 'quit' as const }] },
+    { label: 'Help', submenu: [{ label: 'Documentation' }] },
+  ];
+
+  it('puts the app menu first and takes Quit out of File, where macOS has it in the app menu', () => {
+    const mac = platformMenu(template, 'darwin');
+    expect(mac[0]).toEqual({ role: 'appMenu' });
+    expect(mac[1]).toEqual({ label: 'File', submenu: [{ label: 'New project…' }] });
+    expect(mac[2]).toBe(template[1]);
+  });
+
+  it('leaves the menu as it is on Windows', () => {
+    expect(platformMenu(template, 'win32')).toEqual(template);
+  });
+
+  it('gives agents lynk.cmd on Windows and the lynk script on macOS', () => {
+    expect(lynkCommand(join('C:', 'Lynk Motion', 'resources'), 'win32')).toBe(join('C:', 'Lynk Motion', 'resources', 'bin', 'lynk.cmd'));
+    const mac = join('Applications', 'Lynk Motion.app', 'Contents', 'Resources');
+    expect(lynkCommand(mac, 'darwin')).toBe(join(mac, 'bin', 'lynk'));
   });
 });

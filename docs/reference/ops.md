@@ -320,13 +320,14 @@ Insert a ready-made motion graphic (lower third, title card, CTA, progress bar, 
 | `params` | object | `{}` |  |
 
 ## `marker.add`
-Add a timeline marker.
+Add a timeline marker. Use kind "note" for a note the person leaves for the agent.
 
 | field | type | default | description |
 |---|---|---|---|
 | `t` | number \| string | **required** | Seconds (1.5), "1.5s", timecode "00:00:01:15" or "m:ss.s". |
 | `label` | string | `""` |  |
 | `color` | string |  | CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour. |
+| `kind` | "marker" \| "note" | `"marker"` |  |
 | `id` | string |  |  |
 
 ## `marker.remove`

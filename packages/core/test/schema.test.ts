@@ -31,6 +31,12 @@ describe('project schema', () => {
     expect(video.fit).toBe('cover');
   });
 
+  it('old markers without kind still validate', () => {
+    const p = ProjectSchema.parse({ ...example, markers: [{ id: 'mk_1', t: 2, label: 'beat' }] });
+    expect(p.markers[0].kind).toBe('marker');
+    expect(validateProject({ ...example, markers: [{ id: 'mk_1', t: 2, kind: 'other' }] }).ok).toBe(false);
+  });
+
   it('reports the path of an invalid field', () => {
     const bad = structuredClone(example);
     (bad.tracks[0].clips[0] as any).duration = -1;

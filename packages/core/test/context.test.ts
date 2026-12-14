@@ -83,3 +83,23 @@ describe('context geometry while a clip animates in', () => {
     expect(coverage({ corners: [p, p, p, p], bounds: { x: 540, y: 960, width: 0, height: 0 } }, { x: 0, y: 0, width: 1080, height: 1920 }).covers).toBe(false);
   });
 });
+
+describe('notes in the context', () => {
+  const withMarkers = (markers: unknown[]) => generateContext(ProjectSchema.parse({ ...project(), markers }), {}, { catalogue: false });
+  it('context lists notes under Notes from the person', () => {
+    const ctx = withMarkers([
+      { id: 'mk_1', t: 1, label: 'beat' },
+      { id: 'mk_2', t: 2.5, label: 'Maak deze titel iets groter', kind: 'note' },
+    ]);
+    const notes = ctx.indexOf('## Notes from the person');
+    const markers = ctx.indexOf('## Markers');
+    expect(notes).toBeGreaterThan(-1);
+    expect(notes).toBeLessThan(markers);
+    expect(ctx.slice(notes, markers)).toContain('- mk_2 2.50 Maak deze titel iets groter');
+    expect(ctx.slice(markers)).not.toContain('mk_2');
+    expect(ctx.slice(markers)).toContain('- mk_1');
+  });
+  it('has no notes section without notes', () => {
+    expect(withMarkers([{ id: 'mk_1', t: 1, label: 'beat' }])).not.toContain('Notes from the person');
+  });
+});

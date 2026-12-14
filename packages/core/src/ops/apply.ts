@@ -861,7 +861,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
   'marker.add': (st, op) => {
     const id = op.id ?? uniqueId(st.p, 'mk');
     if (op.id && idTaken(st.p, op.id)) fail('DUPLICATE_ID', `Id ${op.id} already exists.`);
-    st.p.markers.push({ id, t: time(st, op.t, 't'), label: op.label, ...(op.color ? { color: op.color } : {}) });
+    st.p.markers.push({ id, t: time(st, op.t, 't'), label: op.label, kind: op.kind, ...(op.color ? { color: op.color } : {}) });
     st.p.markers.sort((a, b) => a.t - b.t);
     st.created.push(id);
   },

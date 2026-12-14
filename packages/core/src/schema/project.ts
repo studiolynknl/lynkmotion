@@ -40,6 +40,7 @@ export const MarkerSchema = z.object({
   t: z.number().min(0),
   label: z.string().default(''),
   color: ColorSchema.optional(),
+  kind: z.enum(['marker', 'note']).default('marker'),
 });
 
 export const SettingsSchema = z.object({

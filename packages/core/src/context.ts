@@ -194,9 +194,15 @@ export function generateContext(
     L.push(silences.map((s) => `${s2(s.start)}–${s2(s.end)}`).join(', '));
   }
 
-  if (project.markers.length) {
+  const notes = project.markers.filter((m) => m.kind === 'note');
+  const plain = project.markers.filter((m) => m.kind !== 'note');
+  if (notes.length) {
+    L.push('', '## Notes from the person');
+    for (const m of notes) L.push(`- ${m.id} ${s2(m.t)} ${m.label}`);
+  }
+  if (plain.length) {
     L.push('', '## Markers');
-    for (const m of project.markers) L.push(`- ${m.id} ${s2(m.t)} ${m.label}`);
+    for (const m of plain) L.push(`- ${m.id} ${s2(m.t)} ${m.label}`);
   }
 
   if (opts.catalogue !== false) {

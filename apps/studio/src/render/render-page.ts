@@ -7,26 +7,41 @@ import { toTimecode, type Project } from '@lynkmotion/core';
 import { i420ToRgba, rgbaToI420 } from '@lynkmotion/renderer/yuv';
 import { Compositor, ensureFonts, evaluateFrame, ThreeHost, type FrameSources, type RenderNode } from '@lynkmotion/renderer';
 
-interface ProjectPayload { project: Project; fonts: { family: string; url: string }[] }
+interface ProjectPayload { project: Project; fonts: { family: string; url: string }[]; sceneVersions?: Record<string, number> }
 
 let project: Project;
 let fonts: ProjectPayload['fonts'] = [];
 const images = new Map<string, HTMLImageElement>();
-const three = new ThreeHost({ loadModule: async (path) => (await import(/* @vite-ignore */ `/project-files/${path}?v=${Date.now()}`)).default });
+let sceneVersions: Record<string, number> = {};
+const three = new ThreeHost({
+  strict: true,
+  version: (path) => sceneVersions[path],
+  loadModule: async (path, version) => (await import(/* @vite-ignore */ `/project-files/${path}?v=${version}`)).default,
+});
 
-async function load() {
-  const r = await fetch('/api/project');
+/** Exports, stills and sheets fail loudly instead of leaving a layer out. */
+function strictCompositor(ctx: ConstructorParameters<typeof Compositor>[0], scale: number) {
+  const c = new Compositor(ctx, scale);
+  c.strict = true;
+  return c;
+}
+
+/** Load the live project, or with `job` the snapshot an export started from. */
+async function load(job?: string) {
+  const r = await fetch(job ? `/api/project?job=${encodeURIComponent(job)}` : '/api/project');
   if (!r.ok) throw new Error(`load project: HTTP ${r.status}`);
   const data = (await r.json()) as ProjectPayload;
   project = data.project;
   fonts = data.fonts ?? [];
+  sceneVersions = data.sceneVersions ?? {};
   await ensureFonts(project, fonts);
   const imageMedia = project.media.filter((m) => m.kind === 'image');
   await Promise.all(imageMedia.map(async (m) => {
     if (images.has(m.id)) return;
     const img = new Image();
-    img.src = `/project-files/${m.path}`;
-    try { await img.decode(); images.set(m.id, img); } catch { console.warn('image failed', m.path); }
+    img.src = `/api/media/${encodeURIComponent(m.id)}`;
+    // A failed image stays out of the map; the strict compositor then names it if a clip uses it.
+    try { await img.decode(); images.set(m.id, img); } catch { console.warn('image failed', m.id, m.path); }
   }));
 }
 
@@ -174,11 +189,11 @@ const api = {
    * frame overlaps sending the previous one.
    */
   async exportFrames(job: string, width: number, height: number, fps: number, start: number, first: number, count: number) {
-    await load();
+    await load(job);
     await socket.begin(job);
     const canvas = makeCanvas(width, height);
     const ctx = canvas.getContext('2d', { willReadFrequently: true, alpha: false })!;
-    const comp = new Compositor(ctx, width / project.settings.width);
+    const comp = strictCompositor(ctx, width / project.settings.width);
     const inFlight: Promise<void>[] = [];
     // Video frames for frame n+1 are fetched while frame n is drawn and sent.
     let next: Promise<PreparedFrame> | null = count > 0 ? prepareFrame(start + first / fps) : null;
@@ -205,7 +220,7 @@ const api = {
     const scale = width / project.settings.width;
     const canvas = makeCanvas(width, Math.round(project.settings.height * scale));
     const ctx = canvas.getContext('2d', { alpha: false })!;
-    await drawAt(new Compositor(ctx, scale), t);
+    await drawAt(strictCompositor(ctx, scale), t);
     return canvas.toDataURL('image/png');
   },
 
@@ -221,7 +236,7 @@ const api = {
     sctx.fillRect(0, 0, sheet.width, sheet.height);
     const cell = makeCanvas(cellWidth, cellH);
     const cctx = cell.getContext('2d', { alpha: false })!;
-    const comp = new Compositor(cctx, scale);
+    const comp = strictCompositor(cctx, scale);
     for (let i = 0; i < times.length; i++) {
       await drawAt(comp, times[i]);
       const x = 8 + (i % columns) * (cellWidth + 8);

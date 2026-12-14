@@ -145,6 +145,14 @@ Push everything at/after `at` right by `duration` (splitting clips that straddle
 | `duration` | number \| string | **required** | Seconds (1.5), "1.5s", timecode "00:00:01:15" or "m:ss.s". |
 | `trackIds` | string[] |  |  |
 
+## `timeline.ripple`
+Close the gaps on one track from `from` (default 0) onward: each clip moves left to start where the previous one ends. Use after removing clips without ripple.
+
+| field | type | default | description |
+|---|---|---|---|
+| `trackId` | string | **required** |  |
+| `from` | number \| string |  | Seconds (1.5), "1.5s", timecode "00:00:01:15" or "m:ss.s". |
+
 ## `timeline.removeSilences`
 Cut silences (from media analysis) longer than minDuration, keeping `padding` seconds of air on each side. Ripples unlocked tracks: lock music tracks first to keep them intact.
 

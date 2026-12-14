@@ -37,6 +37,24 @@ describe('applyOps basics', () => {
     expect(e.hint).toBeTruthy();
   });
 
+  it('never produces a project that fails the project schema', () => {
+    const e = err(fixtureProject(), [{ op: 'project.update', settings: { width: 20000 } }]);
+    expect(e.code).toBe('INVALID');
+    expect(e.path).toBe('settings.width');
+    expect(e.hint).toBeTruthy();
+    ok(fixtureProject(), [{ op: 'project.update', settings: { width: 1080, height: 1350 } }]);
+  });
+
+  it('only accepts media ids that are safe to use in file names', () => {
+    const asset = { kind: 'image', path: 'media/x.png', name: 'x.png', probe: { duration: 0, width: 10, height: 10, hasVideo: true } };
+    for (const id of ['../../x', 'm_a/b', 'M_A', '']) {
+      const e = err(fixtureProject(), [{ op: 'media.add', asset: { ...asset, id } }]);
+      expect(e.code, id).toBe('INVALID');
+      expect(e.path).toBe('asset.id');
+    }
+    ok(fixtureProject(), [{ op: 'media.add', asset: { ...asset, id: 'm_logo-2' } }]);
+  });
+
   it('rejects unknown ops with a list of valid ones', () => {
     const e = err(fixtureProject(), [{ op: 'clip.explode', id: 'c_a' }]);
     expect(e.code).toBe('INVALID_OP');
@@ -188,6 +206,19 @@ describe('clip editing', () => {
 });
 
 describe('timeline ops', () => {
+  it('ripple closes the gaps on a track, from a given time on', () => {
+    const p = ok(fixtureProject(), [
+      { op: 'clip.move', id: 'c_b', start: 8 },
+      { op: 'clip.add', trackId: 't_main', clip: { id: 'c_c', type: 'video', mediaId: 'm_v', in: 0, start: 15, duration: 2 } },
+    ]).project;
+    const all = ok(p, [{ op: 'timeline.ripple', trackId: 't_main' }]);
+    expect(spans(all.project, 't_main')).toEqual([['c_a', 0, 5], ['c_b', 5, 5], ['c_c', 10, 2]]);
+    const later = ok(p, [{ op: 'timeline.ripple', trackId: 't_main', from: 9 }]);
+    expect(spans(later.project, 't_main')).toEqual([['c_a', 0, 5], ['c_b', 8, 5], ['c_c', 13, 2]]);
+    const locked = err(p, [{ op: 'track.update', id: 't_main', locked: true }, { op: 'timeline.ripple', trackId: 't_main' }]);
+    expect(locked.code).toBe('LOCKED_TRACK');
+  });
+
   it('removeRange ripples all unlocked tracks and splits straddlers', () => {
     const r = ok(fixtureProject(), [{ op: 'timeline.removeRange', start: 2, end: 6 }]);
     expect(spans(r.project, 't_main').map((s) => s.slice(1))).toEqual([[0, 2], [2, 4]]);

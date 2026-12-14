@@ -66,6 +66,28 @@ describe('lynk CLI', () => {
     expect(val.stdout).toMatch(/valid/i);
   });
 
+  it('keeps hand-corrected transcripts unless --force is given', async () => {
+    const dir = join(tempDir(), 'tr');
+    await lynk('init', dir);
+    const id = JSON.parse((await lynk('import', dir, testMedia().talk, '--json', '--no-analyze')).stdout)[0].id;
+    writeFileSync(join(dir, 'a.srt'), '1\n00:00:00,500 --> 00:00:01,500\nHallo daar\n');
+    writeFileSync(join(dir, 'b.srt'), '1\n00:00:00,500 --> 00:00:01,500\nTotaal anders\n');
+    expect((await lynk('transcribe', dir, id, '--from', join(dir, 'a.srt'))).code).toBe(0);
+    const words = () => JSON.parse(readFileSync(join(dir, 'transcripts', `${id}.json`), 'utf8')).words.map((w: { text: string }) => w.text);
+
+    const all = await lynk('transcribe', dir, 'all', '--json');
+    expect(all.code).toBe(0);
+    expect(JSON.parse(all.stdout)).toMatchObject([{ mediaId: id, skipped: true, words: 2 }]);
+
+    const again = await lynk('transcribe', dir, id, '--from', join(dir, 'b.srt'));
+    expect(again.code).not.toBe(0);
+    expect(again.stderr).toMatch(/already has a transcript.*--force/s);
+    expect(words()).toEqual(['Hallo', 'daar']);
+
+    expect((await lynk('transcribe', dir, id, '--from', join(dir, 'b.srt'), '--force')).code).toBe(0);
+    expect(words()).toEqual(['Totaal', 'anders']);
+  });
+
   it('reports schema errors in a hand-edited project.json', async () => {
     const dir = join(tempDir(), 'p');
     await lynk('init', dir);

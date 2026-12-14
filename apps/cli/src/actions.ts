@@ -106,13 +106,21 @@ export async function importAction(store: ProjectStore, files: string[], opts: {
   return out;
 }
 
-export async function transcribeAction(store: ProjectStore, mediaId: string, opts: { provider?: string; language?: string; from?: string; model?: string } = {}) {
+export interface TranscribeResult { mediaId: string; provider: string; language?: string; words: number; preview: string; skipped?: boolean }
+
+/** Transcribe one media id, or "all" (which skips media that already has a transcript unless forced). */
+export async function transcribeAction(store: ProjectStore, mediaId: string, opts: { provider?: string; language?: string; from?: string; model?: string; force?: boolean } = {}): Promise<TranscribeResult[]> {
   const ids = mediaId === 'all'
     ? store.project.media.filter((m) => m.probe.hasAudio && m.kind !== 'image').map((m) => m.id)
     : [mediaId];
   if (!ids.length) throw new Error('No media with audio to transcribe.');
-  const results = [];
+  const results: TranscribeResult[] = [];
   for (const id of ids) {
+    const existing = store.transcripts[id];
+    if (mediaId === 'all' && existing && !opts.force) {
+      results.push({ mediaId: id, provider: existing.provider, language: existing.language, words: existing.words.length, preview: existing.words.slice(0, 20).map((w) => w.text).join(' '), skipped: true });
+      continue;
+    }
     const t = await transcribeMedia(store, id, opts);
     results.push({ mediaId: id, provider: t.provider, language: t.language, words: t.words.length, preview: t.words.slice(0, 20).map((w) => w.text).join(' ') });
   }

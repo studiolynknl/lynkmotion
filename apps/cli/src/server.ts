@@ -5,7 +5,10 @@
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { mkdir, readFile, rm } from 'node:fs/promises';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { basename, join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
@@ -17,6 +20,19 @@ import {
   type RenderHost,
 } from './actions.ts';
 
+
+const MAX_UPLOAD = 16 * 1024 ** 3;
+
+/** Pass bytes through, failing once more than `max` have arrived. */
+function limitBytes(max: number) {
+  let seen = 0;
+  return new Transform({
+    transform(chunk: Buffer, _enc, done) {
+      seen += chunk.length;
+      done(seen > max ? new Error(`Upload is larger than ${Math.round(max / 1024 ** 3)} GB.`) : null, chunk);
+    },
+  });
+}
 export interface StudioServer {
   url: string;
   store: ProjectStore;
@@ -139,12 +155,12 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
     if (post && path === '/api/import') {
       // Raw file upload (drag & drop in the studio): body = file bytes, X-Filename header.
       const name = basename(decodeURIComponent(String(req.headers['x-filename'] ?? 'upload.bin'))).replace(/[^\w.-]+/g, '-') || 'upload.bin';
-      const data = await readBody(req, 4 * 1024 * 1024 * 1024);
-      const dir = join(store.paths.tmp, `upload-${Date.now()}`);
+      const dir = join(store.paths.tmp, `upload-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
       await mkdir(dir, { recursive: true });
       const tmp = join(dir, name);
-      await writeFile(tmp, data);
       try {
+        // Stream to disk: phone videos are often several GB.
+        await pipeline(req, limitBytes(MAX_UPLOAD), createWriteStream(tmp));
         const asset = await store.importMedia(tmp, { analyze: false, name });
         sendJson(res, 200, { ok: true, asset });
         store.analyze(asset.id).catch(() => undefined);
@@ -159,8 +175,8 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
       return true;
     }
     if (post && path === '/api/transcribe') {
-      const body = await jsonBody<{ mediaId: string; provider?: string; language?: string }>(req);
-      sendJson(res, 200, { ok: true, results: await transcribeAction(store, body.mediaId, body) });
+      const body = await jsonBody<{ mediaId: string; provider?: string; language?: string; force?: boolean }>(req);
+      sendJson(res, 200, { ok: true, results: await transcribeAction(store, body.mediaId, { provider: body.provider, language: body.language, force: body.force === true }) });
       return true;
     }
     if (post && path === '/api/cutout') {

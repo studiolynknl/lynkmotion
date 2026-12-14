@@ -95,6 +95,30 @@ describe('ProjectStore', () => {
     expect(s.project.revision).toBe(2);
   });
 
+  it('keeps revisions growing when an older project.json is restored (git checkout, text editor)', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, {});
+    const old = readFileSync(join(dir, 'project.json'), 'utf8');
+    for (const name of ['a', 'b', 'c']) await s.apply([{ op: 'project.update', name }], { source: 'ui' });
+    expect(s.project.revision).toBe(3);
+    const events: number[] = [];
+    s.on('change', (e: { revision: number }) => events.push(e.revision));
+    writeFileSync(join(dir, 'project.json'), old.replace(/"name": "[^"]*"/, '"name": "Restored"'));
+    expect(await s.reloadFromDisk()).toBe(true);
+    expect(s.project.name).toBe('Restored');
+    // listeners keep the newest revision, so a restored file must not go back in revision
+    expect(s.project.revision).toBeGreaterThan(3);
+    expect(events.at(-1)).toBe(s.project.revision);
+    await s.apply([{ op: 'marker.add', t: 1 }], { source: 'ui' });
+    expect(s.project.revision).toBeGreaterThan(4);
+    expect(s.project.name).toBe('Restored');
+    // the restore itself is undoable
+    expect(await s.undo()).toBe(true);
+    expect(await s.undo()).toBe(true);
+    expect(s.project.name).toBe('c');
+    s.close();
+  });
+
   it('imports media: copies, probes, analyses silences and makes a proxy', async () => {
     const m = testMedia();
     const dir = tempDir();

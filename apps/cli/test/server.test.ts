@@ -1,7 +1,10 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
-import { tempDir } from '../../../packages/engine/test/fixtures.ts';
+import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { startStudioServer } from '../src/server.ts';
 
 afterAll(async () => { await closeRenderers(); });
@@ -70,6 +73,37 @@ describe('studio server', () => {
       const ok = await fetch(`${srv.url}/api/state`, { headers: { origin: srv.url } });
       expect(ok.status).toBe(200);
       expect((await ok.json()).project.name).not.toBe('pwned');
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('streams uploads to disk instead of holding them in memory', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, {});
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const file = readFileSync(testMedia().logo);
+      const half = Math.floor(file.length / 2);
+      const { hostname, port } = new URL(srv.url);
+      const req = httpRequest({ hostname, port, path: '/api/import', method: 'POST', headers: { 'x-filename': 'logo.png', 'content-length': file.length } });
+      const reply = new Promise<{ ok: boolean; asset: { id: string; path: string } }>((resolve, reject) => {
+        req.on('response', (res) => { let b = ''; res.on('data', (d) => (b += d)).on('end', () => resolve(JSON.parse(b))); });
+        req.on('error', reject);
+      });
+      req.write(file.subarray(0, half));
+      // the first half is on disk before the rest has been sent
+      const tmp = join(dir, '.cache', 'tmp');
+      let onDisk = 0;
+      for (let i = 0; i < 50 && onDisk < half; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+        onDisk = existsSync(tmp) ? readdirSync(tmp, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).reduce((n, e) => n + statSync(join(e.parentPath, e.name)).size, 0) : 0;
+      }
+      expect(onDisk).toBe(half);
+      req.end(file.subarray(half));
+      const r = await reply;
+      expect(r.ok).toBe(true);
+      expect(readFileSync(join(dir, r.asset.path)).equals(file)).toBe(true);
     } finally {
       await srv.close();
     }

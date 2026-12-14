@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   closeRenderers, exportProject, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderStill, resolveExportSettings,
 } from '../src/index.ts';
-import { tempDir, testMedia } from './fixtures.ts';
+import { rotatedVfrVideo, tempDir, testMedia } from './fixtures.ts';
 
 function ffprobe(file: string) {
   return JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]).toString()) as {
@@ -53,6 +53,28 @@ describe('export settings', () => {
 });
 
 describe('export pipeline', () => {
+  it('renders the project as it was when the export started, even if it is edited meanwhile', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Snapshot', width: 320, height: 568 });
+    const add = await s.apply([{ op: 'clip.add', trackId: s.project.tracks[1].id, clip: { type: 'shape', shape: 'rect', start: 0, duration: 1, width: 40, height: 40, fill: '#ffffff', transform: { x: 20, y: 20 } } }]);
+    expect(add.ok).toBe(true);
+    const pending: { edit?: ReturnType<typeof s.apply> } = {};
+    const r = await exportProject(s, { preset: 'custom', workers: 2 }, (p) => {
+      // while the audio is mixed (before any frame is drawn) someone changes the background
+      if (p.stage === 'audio' && !pending.edit) pending.edit = s.apply([{ op: 'project.update', settings: { background: '#ff0000' } }]);
+    });
+    expect(pending.edit).toBeDefined();
+    expect((await pending.edit!).ok).toBe(true);
+    expect(s.project.settings.background).toBe('#ff0000');
+    for (const t of [0.1, 0.9]) {
+      const [red, green, blue] = pixelAt(r.file, t, 200, 400, 320);
+      expect(red, `t=${t}`).toBeLessThan(30);
+      expect(green).toBeLessThan(30);
+      expect(blue).toBeLessThan(30);
+    }
+    s.close();
+  });
+
   it('exports a layered project to platform-ready H.264', async () => {
     const m = testMedia();
     const dir = tempDir();
@@ -174,3 +196,102 @@ describe('export pipeline', () => {
     writeFileSync(join(s.dir, 'exports', 'sheet.png'), png);
   });
 });
+
+/** Centre pixel of a PNG buffer. */
+function pngCentre(png: Buffer, dir: string, w: number, h: number) {
+  const file = join(dir, `px-${Math.random().toString(36).slice(2)}.png`);
+  writeFileSync(file, png);
+  return [...execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', `crop=1:1:${w / 2}:${h / 2}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])];
+}
+
+describe('phone video', () => {
+  it('previews and exports rotated variable-frame-rate video upright, with the right timing', async () => {
+    const src = rotatedVfrVideo();
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Phone', width: 360, height: 640 });
+    const m = await s.importMedia(src); // with analysis: proxy for the studio preview
+    expect([m.probe.width, m.probe.height]).toEqual([360, 640]);
+    const proxy = ffprobe(join(dir, '.cache/proxies', `${m.id}.mp4`)).streams.find((x) => x.codec_type === 'video')!;
+    expect(proxy.height!).toBeGreaterThan(proxy.width!);
+    expect((await s.apply([{ op: 'clip.add', trackId: s.project.tracks[0].id, clip: { type: 'video', mediaId: m.id, start: 0 } }])).ok).toBe(true);
+    const r = await exportProject(s, { preset: 'custom', workers: 2 });
+    const v = ffprobe(r.file).streams.find((x) => x.codec_type === 'video')!;
+    expect([v.width, v.height]).toEqual([360, 640]);
+    expect(Math.abs(Number(ffprobe(r.file).format.duration) - 2)).toBeLessThanOrEqual(1 / 30 + 0.025); // ±1 frame (+ AAC priming)
+    const frames = Number(execFileSync('ffprobe', ['-v', 'error', '-count_frames', '-select_streams', 'v', '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', r.file]).toString().trim());
+    expect(Math.abs(frames - 60)).toBeLessThanOrEqual(1);
+    // Orientation and timing against FFmpeg's own auto-rotated decode of the source.
+    const reference = join(dir, 'reference.mp4');
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', src, '-vf', 'fps=30', '-c:v', 'libx264', '-qp', '0', '-pix_fmt', 'yuv420p', reference]);
+    for (const t of [0.5, 1.5]) {
+      for (const [x, y] of [[180, 120], [180, 520]]) {
+        const want = pixelAt(reference, t, x, y, 360);
+        const got = pixelAt(r.file, t, x, y, 360);
+        got.forEach((c, i) => expect(Math.abs(c - want[i]), `t=${t} (${x},${y}) got ${got} want ${want}`).toBeLessThan(40));
+      }
+    }
+    s.close();
+  });
+});
+
+describe('render sources', () => {
+  const logoClip = (mediaId: string) => ({ type: 'image', mediaId, start: 0, duration: 1, fit: 'fill' });
+
+  it('renders media that was linked in place instead of copied', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Linked', width: 200, height: 200 });
+    const logo = await s.importMedia(testMedia().logo, { copy: false, analyze: false });
+    expect(logo.path.startsWith('/')).toBe(true);
+    expect((await s.apply([{ op: 'clip.add', trackId: s.project.tracks[0].id, clip: logoClip(logo.id) }])).ok).toBe(true);
+    const [r, g, b] = pngCentre(await renderStill(s, 0.5, { width: 200 }), dir, 200, 200);
+    expect([r, g, b].map((v) => Math.round(v / 10))).toEqual([12, 6, 24]); // #7C3AED
+    s.close();
+  });
+
+  it('converts TIFF images, which browsers cannot show, to PNG on import', async () => {
+    const dir = tempDir();
+    const tif = join(dir, 'photo.tif');
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', testMedia().logo, tif]);
+    const s = await ProjectStore.init(join(dir, 'p'), { name: 'Tiff', width: 200, height: 200 });
+    const img = await s.importMedia(tif, { analyze: false });
+    expect(img.path).toMatch(/\.png$/);
+    expect((await s.apply([{ op: 'clip.add', trackId: s.project.tracks[0].id, clip: logoClip(img.id) }])).ok).toBe(true);
+    const [r, , b] = pngCentre(await renderStill(s, 0.5, { width: 200 }), dir, 200, 200);
+    expect(r).toBeGreaterThan(100);
+    expect(b).toBeGreaterThan(200);
+    s.close();
+  });
+
+  it('fails the render, naming the clip, when an image is missing instead of leaving it out', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Missing', width: 200, height: 200 });
+    const logo = await s.importMedia(testMedia().logo, { analyze: false });
+    expect((await s.apply([{ op: 'clip.add', trackId: s.project.tracks[0].id, clip: logoClip(logo.id) }])).ok).toBe(true);
+    rmSync(join(dir, logo.path));
+    await expect(renderStill(s, 0.5, { width: 200 })).rejects.toThrow(new RegExp(logo.id));
+    s.close();
+  });
+
+  it('fails the render when a custom scene throws, and picks up a fixed scene file', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Scenes', width: 200, height: 200 });
+    mkdirSync(join(dir, 'scenes'), { recursive: true });
+    const scene = join(dir, 'scenes/box.js');
+    const write = (body: string) => writeFileSync(scene, `export default function ({ THREE }) { ${body} }`);
+    write(`throw new Error('scene is broken');`);
+    expect((await s.apply([{ op: 'clip.add', trackId: s.project.tracks[0].id, clip: { type: 'three', scene: 'scenes/box.js', start: 0, duration: 1 } }])).ok).toBe(true);
+    await expect(renderStill(s, 0.5, { width: 200 })).rejects.toThrow(/scenes\/box\.js.*scene is broken/s);
+    const colour = (hex: string) => `const scene = new THREE.Scene(); scene.background = new THREE.Color('${hex}');
+      return { scene, camera: new THREE.PerspectiveCamera(), update() {} };`;
+    write(colour('#ff0000'));
+    expect(pngCentre(await renderStill(s, 0.5, { width: 200 }), dir, 200, 200)[0]).toBeGreaterThan(200);
+    // an agent edits the scene file and looks again: the new version must show
+    await new Promise((r) => setTimeout(r, 20));
+    write(colour('#0000ff'));
+    const [r, , b] = pngCentre(await renderStill(s, 0.5, { width: 200 }), dir, 200, 200);
+    expect(r).toBeLessThan(50);
+    expect(b).toBeGreaterThan(200);
+    s.close();
+  });
+});
+

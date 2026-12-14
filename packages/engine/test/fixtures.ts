@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -56,5 +56,31 @@ export function speechVideo() {
     ff(['-i', a, '-f', 'lavfi', '-t', '1.5', '-i', 'anullsrc=r=48000:cl=mono', '-i', b, '-filter_complex', '[0:a][1:a][2:a]concat=n=3:v=0:a=1[a]', '-map', '[a]', join(CACHE, 'speech.wav')]);
     ff(['-f', 'lavfi', '-i', 'testsrc2=size=1080x1920:rate=30', '-i', join(CACHE, 'speech.wav'), '-shortest', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', out]);
   }
+  return out;
+}
+
+/**
+ * Phone-style video: stored 640×360 with a 90° display rotation, variable frame rate
+ * (1 s at 30 fps red|blue, then 1 s at 12 fps green|yellow), with audio.
+ */
+export function rotatedVfrVideo() {
+  mkdirSync(CACHE, { recursive: true });
+  const out = join(CACHE, 'rotated-vfr.mp4');
+  if (existsSync(out)) return out;
+  const seg = (name: string, left: string, right: string, fps: number) => {
+    const file = join(CACHE, name);
+    ff(['-f', 'lavfi', '-i', `color=${left}:s=320x360:r=${fps}:d=1`, '-f', 'lavfi', '-i', `color=${right}:s=320x360:r=${fps}:d=1`,
+      '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000:duration=1',
+      '-filter_complex', '[0:v][1:v]hstack=inputs=2[v]', '-map', '[v]', '-map', '2:a', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+      '-video_track_timescale', '90000', '-c:a', 'aac', '-shortest', file]);
+    return file;
+  };
+  const a = seg('vfr-a.mp4', 'red', 'blue', 30);
+  const b = seg('vfr-b.mp4', 'green', 'yellow', 12);
+  const list = join(CACHE, 'vfr.txt');
+  writeFileSync(list, `file '${a}'\nfile '${b}'\n`);
+  const vfr = join(CACHE, 'vfr.mp4');
+  ff(['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', vfr]);
+  ff(['-display_rotation:v:0', '90', '-i', vfr, '-c', 'copy', out]);
   return out;
 }

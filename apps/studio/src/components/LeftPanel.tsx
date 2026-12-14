@@ -69,7 +69,7 @@ function MediaItem({ m }: { m: MediaAsset }) {
         <div className="media-actions">
           <button className="btn tiny" onClick={() => void addToTimeline()} data-testid={`add-${m.id}`}><Icon name="plus" size={12} /> {strings.media.addToTimeline}</button>
           {m.kind !== 'image' && m.probe.hasAudio && (
-            <button className="btn tiny ghost" onClick={() => void run(strings.media.transcribing(m.name), () => api.transcribe(m.id))}>{transcript ? strings.media.retranscribe : strings.media.transcribe}</button>
+            <button className="btn tiny ghost" onClick={() => { if (transcript && !window.confirm(strings.media.retranscribeConfirm)) return; void run(strings.media.transcribing(m.name), () => api.transcribe(m.id, { force: !!transcript })); }}>{transcript ? strings.media.retranscribe : strings.media.transcribe}</button>
           )}
           {m.kind !== 'audio' && (
             <button className="btn tiny ghost" title={strings.media.cutoutHint} onClick={() => void run(strings.media.cuttingOut(m.name), () => api.cutout(m.id))}>{strings.media.cutout}</button>

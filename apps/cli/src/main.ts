@@ -76,11 +76,14 @@ program.command('transcribe')
   .option('--language <code>', 'language code, e.g. en, nl')
   .option('--model <name>', 'provider model')
   .option('--from <file>', 'import an existing .srt, .vtt or .json transcript')
+  .option('--force', 'replace an existing transcript (hand corrections in it are lost)')
   .option('--json', 'machine-readable output')
   .action(async (dir: string, mediaId: string, o) => {
     const store = await ws.open(dir);
-    const r = await transcribeAction(store, mediaId, { provider: o.provider, language: o.language, model: o.model, from: o.from });
-    print(o.json, r, () => r.map((t) => `${t.mediaId}: ${t.words} words (${t.provider}, ${t.language ?? '?'})\n  ${t.preview}…`).join('\n'));
+    const r = await transcribeAction(store, mediaId, { provider: o.provider, language: o.language, model: o.model, from: o.from, force: o.force });
+    print(o.json, r, () => r.map((t) => t.skipped
+      ? `${t.mediaId}: kept existing transcript (${t.words} words); use --force to replace it`
+      : `${t.mediaId}: ${t.words} words (${t.provider}, ${t.language ?? '?'})\n  ${t.preview}…`).join('\n'));
   });
 
 program.command('context')

@@ -41,7 +41,7 @@ export const api = {
   ops: (ops: unknown[]) => post<OpsResult>('/api/ops', { ops, source: 'studio' }),
   undo: () => post<{ ok: boolean }>('/api/undo'),
   redo: () => post<{ ok: boolean }>('/api/redo'),
-  transcribe: (mediaId: string, opts: { provider?: string; language?: string } = {}) => post<{ ok: boolean }>('/api/transcribe', { mediaId, ...opts }),
+  transcribe: (mediaId: string, opts: { provider?: string; language?: string; force?: boolean } = {}) => post<{ ok: boolean }>('/api/transcribe', { mediaId, ...opts }),
   cutout: (mediaId: string) => post<{ ok: boolean; hint: string }>('/api/cutout', { mediaId }),
   startExport: (opts: { preset: string; quality: string; targetSizeMB?: number }) => post<ExportJob>('/api/export', opts),
   presets: async () => (await fetch('/api/presets')).json() as Promise<{ platforms: { id: string; label: string; aspects: string[]; maxLongSide: number; maxFps: number; targetSizeMB?: number; notes: string }[]; quality: { id: string; crf: number; maxrateKbps: number; label: string }[] }>,

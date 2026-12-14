@@ -10,7 +10,7 @@ export const strings = {
   tabs: { media: 'Media', text: 'Text', captions: 'Captions', elements: 'Elements', inspector: 'Inspector', transcript: 'Transcript' },
   media: {
     import: 'Import media', drop: 'Drop video, audio or images here', empty: 'No media yet. Import a video to start.',
-    analyzing: 'Analysing…', addToTimeline: 'Add to timeline', transcribe: 'Transcribe', retranscribe: 'Re-transcribe', cutout: 'Cut out subject',
+    analyzing: 'Analysing…', addToTimeline: 'Add to timeline', transcribe: 'Transcribe', retranscribe: 'Re-transcribe', retranscribeConfirm: 'Replace the transcript? Words you corrected by hand will be lost.', cutout: 'Cut out subject',
     cutoutHint: 'Uses remove.bg (images) or Replicate (video); needs an API key',
     transcribing: (name: string) => `Transcribing ${name}…`, cuttingOut: (name: string) => `Cutting out ${name}…`,
     silences: (n: number) => `${n} ${n === 1 ? 'silence' : 'silences'}`, words: (n: number) => `${n} ${n === 1 ? 'word' : 'words'}`,

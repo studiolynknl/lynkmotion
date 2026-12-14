@@ -99,6 +99,7 @@ export async function exportProject(
           const enc = encoders[k];
           let next = c.first;
           session.routes.jobs.set(c.job, {
+            project,
             write: async (n, data) => {
               if (n !== next) throw new Error(`frame ${n} out of order (expected ${next})`);
               if (data.length !== s.width * s.height * 1.5) throw new Error(`frame ${n} has ${data.length} bytes`);

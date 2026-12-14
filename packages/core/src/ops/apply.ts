@@ -3,6 +3,7 @@ import { newId } from '../ids.ts';
 import { ANIMATION_PRESETS, BUILTIN_SCENES, CAPTION_STYLE_PRESETS, TEXT_STYLE_PRESETS } from '../presets.ts';
 import { clipEnd, findClip, formatZodIssues, projectDuration } from '../project.ts';
 import { ClipSchema } from '../schema/clips.ts';
+import { ProjectSchema, SettingsSchema } from '../schema/project.ts';
 import { findUnknownKey, type UnknownKey } from '../schema/unknown-keys.ts';
 import { buildCaptionPages } from '../captions.ts';
 import { parseTime } from '../time.ts';
@@ -59,6 +60,13 @@ export function applyOps(project: Project, ops: readonly (Op | OpInput)[], ctx: 
       }
       throw e;
     }
+  }
+  // Safety net: whatever the ops did, the result must be a project that can be opened again.
+  const whole = ProjectSchema.safeParse(st.p);
+  if (!whole.success) {
+    const issue = formatZodIssues(whole.error)[0];
+    const i = ops.length - 1;
+    return { ok: false, error: { opIndex: i, op: (ops[i] as OpInput)?.op, code: 'INVALID', path: issue.path, message: `The batch would make project.json invalid at ${issue.path}: ${issue.message}`, hint: 'Check the values this batch sets at that path; nothing was applied.' } };
   }
   st.p.revision = (project.revision ?? 0) + 1;
   return { ok: true, project: st.p, transcripts: st.transcripts, created: st.created, changedTranscripts: [...st.changedTranscripts], warnings: st.warnings };
@@ -223,8 +231,12 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
     if (op.name !== undefined) st.p.name = op.name;
     if (op.settings) {
       const next = { ...st.p.settings, ...Object.fromEntries(Object.entries(op.settings).filter(([, v]) => v !== undefined)) };
-      if (next.width < 16 || next.height < 16 || next.fps <= 0 || next.fps > 120) fail('INVALID', 'Settings out of range (width/height ≥ 16, 0 < fps ≤ 120).');
-      st.p.settings = next;
+      const r = SettingsSchema.safeParse(next);
+      if (!r.success) {
+        const issue = formatZodIssues(r.error)[0];
+        fail('INVALID', `Invalid settings: ${issue.path}: ${issue.message}`, 'Width and height are whole pixels from 16 to 7680; fps is above 0 and at most 120.', `settings.${issue.path}`);
+      }
+      st.p.settings = r.data;
     }
   },
 
@@ -388,6 +400,20 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
       shiftFrom(t, at, d);
     }
     if (!op.trackIds) st.p.markers = st.p.markers.map((m) => (m.t >= at ? { ...m, t: m.t + d } : m));
+  },
+
+  'timeline.ripple': (st, op) => {
+    const t = getTrack(st, op.trackId);
+    assertUnlocked(t);
+    const from = op.from !== undefined ? time(st, op.from, 'from') : 0;
+    const clips = [...t.clips].sort((a, b) => a.start - b.start);
+    let end = from;
+    for (const c of clips) {
+      const ce = clipEnd(c);
+      if (ce <= from + EPS) continue;
+      if (c.start >= from - EPS && c.start > end + EPS) c.start = end;
+      end = Math.max(end, clipEnd(c));
+    }
   },
 
   'timeline.removeSilences': (st, op) => {

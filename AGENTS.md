@@ -45,8 +45,9 @@ Tools that work on a project take an optional `project` folder. Without it, the 
 - A video clip plays source time `in` to `in + duration × speed`. Asking for more source than exists fails with `SOURCE_RANGE` and tells you the longest duration that fits.
 - Audio clips go on audio tracks; everything else, including video with sound, goes on visual tracks.
 - Ids have a prefix (`m_` media, `t_` track, `c_` clip, `w_` word, `mk_` marker). Use the ids from the context; you may also give new clips your own id in `clip.add` so later ops in the same batch can refer to it.
-- `timeline.removeRange`, `timeline.removeSilences` and `timeline.removeWords` cut every unlocked track and close the gap. Lock a music track with `track.update` first if it should keep playing under the cuts.
+- `timeline.removeRange`, `timeline.removeSilences` and `timeline.removeWords` cut every unlocked track and close the gap. Lock a music track with `track.update` first if it should keep playing under the cuts. After `clip.remove` without ripple, `timeline.ripple` closes the gaps left on that one track.
 - Captions hold their own words, so you can fix them with `captions.editWord` without touching the transcript. Cuts keep them in sync. If you change the transcript itself, run `captions.generate` again.
+- Transcribing media that already has a transcript is refused, because hand corrections would be lost; `all` skips it. Pass `force` (CLI `--force`) only when the user wants a fresh transcript.
 - Unknown preset, template or scene names are errors, not silent defaults. The hint lists the valid names.
 
 ### Reference

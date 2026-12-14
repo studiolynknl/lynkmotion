@@ -119,8 +119,9 @@ export function createMcpServer(opts: { project?: string } = {}) {
       provider: z.string().optional(),
       language: z.string().optional().describe('e.g. "en", "nl".'),
       from: z.string().optional().describe('Path of an existing subtitle/transcript file to import.'),
+      force: z.boolean().optional().describe('Replace an existing transcript. Without it, media that already has one is refused ("all" skips it), so hand corrections are kept.'),
     },
-  }, tool(async (a: { project?: string; mediaId: string; provider?: string; language?: string; from?: string }) => json(await transcribeAction(await open(a.project), a.mediaId, a))));
+  }, tool(async (a: { project?: string; mediaId: string; provider?: string; language?: string; from?: string; force?: boolean }) => json(await transcribeAction(await open(a.project), a.mediaId, a))));
 
   server.registerTool('render_frame', {
     description: 'Render the frame at a time exactly as the export will look, returned as a PNG image.',

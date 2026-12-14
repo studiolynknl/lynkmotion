@@ -54,12 +54,20 @@ export async function extractSpeechAudio(input: string, outDir: string, format: 
   return out;
 }
 
-export interface TranscribeMediaOptions { provider?: string; language?: string; model?: string; from?: string }
+export interface TranscribeMediaOptions {
+  provider?: string; language?: string; model?: string; from?: string;
+  /** Replace an existing transcript. Without it, transcribing media that already has one fails, so hand corrections are never lost by accident. */
+  force?: boolean;
+}
 
 /** Transcribe a media asset (or import subtitles) and save transcripts/<id>.json. */
 export async function transcribeMedia(store: ProjectStore, mediaId: string, opts: TranscribeMediaOptions = {}): Promise<Transcript> {
   const asset = store.project.media.find((m) => m.id === mediaId);
   if (!asset) throw new Error(`Media ${mediaId} not found.`);
+  const existing = store.transcripts[mediaId];
+  if (existing && !opts.force) {
+    throw new Error(`Media ${mediaId} already has a transcript (${existing.words.length} words, ${existing.provider}). Replacing it loses any hand corrections; pass force (CLI: --force) to replace it anyway.`);
+  }
   let raw: RawTranscript;
   let providerName: string;
   if (opts.from) {

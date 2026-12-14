@@ -18,7 +18,7 @@ export const MediaProbeSchema = z.object({
 });
 
 export const MediaAssetSchema = z.object({
-  id: z.string().min(1),
+  id: z.string().regex(/^[a-z]+_[a-z0-9_-]+$/, 'Media ids are a lowercase prefix, "_", then lowercase letters, digits, "-" or "_" (they become file names).'),
   kind: z.enum(['video', 'audio', 'image']),
   path: z.string().min(1).describe('Relative to the project folder (or absolute).'),
   name: z.string(),

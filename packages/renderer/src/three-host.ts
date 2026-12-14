@@ -14,7 +14,11 @@ export type SceneFactory = (ctx: { THREE: typeof THREE; width: number; height: n
 
 export interface ThreeHostOptions {
   /** Load a project scene module (e.g. "scenes/logo.js") and return its default export. */
-  loadModule?: (path: string) => Promise<SceneFactory>;
+  loadModule?: (path: string, version: string) => Promise<SceneFactory>;
+  /** Version of a project scene file (e.g. its mtime). A new version reloads the module. */
+  version?: (path: string) => string | number | undefined;
+  /** Throw when a scene fails to load or build (export, stills) instead of leaving it out (preview). */
+  strict?: boolean;
 }
 
 /** Renders Three.js clips into an offscreen WebGL canvas that the compositor draws. */
@@ -26,8 +30,12 @@ export class ThreeHost {
 
   constructor(private opts: ThreeHostOptions = {}) {}
 
+  private sceneRef(scene: string) {
+    return scene.startsWith('builtin:') ? scene : `${scene}@${this.opts.version?.(scene) ?? ''}`;
+  }
+
   private key(clip: ThreeClip) {
-    return `${clip.id}|${clip.scene}|${JSON.stringify(clip.params)}`;
+    return `${clip.id}|${this.sceneRef(clip.scene)}|${JSON.stringify(clip.params)}`;
   }
 
   /** Load modules and build scenes for every three node (call before render). */
@@ -38,16 +46,22 @@ export class ThreeHost {
       const key = this.key(clip);
       if (this.instances.has(key) || this.failed.has(key)) continue;
       try {
-        let factory = this.factories.get(clip.scene);
+        const ref = this.sceneRef(clip.scene);
+        let factory = this.factories.get(ref);
         if (!factory) {
           if (clip.scene.startsWith('builtin:')) factory = BUILTIN_SCENE_FACTORIES[clip.scene];
-          else if (this.opts.loadModule) factory = await this.opts.loadModule(clip.scene);
-          if (!factory) throw new Error(`Unknown scene ${clip.scene}`);
-          this.factories.set(clip.scene, factory);
+          else if (this.opts.loadModule) factory = await this.opts.loadModule(clip.scene, String(this.opts.version?.(clip.scene) ?? Date.now()));
+          if (typeof factory !== 'function') throw new Error(`Unknown scene ${clip.scene}, or its file has no default export function`);
+          this.factories.set(ref, factory);
+        }
+        // A new version of this clip's scene replaces the old instance.
+        for (const [k, old] of this.instances) {
+          if (k.startsWith(`${clip.id}|`) && k !== key) { old.dispose?.(); this.instances.delete(k); }
         }
         const inst = await factory({ THREE, width: project.settings.width, height: project.settings.height, params: clip.params ?? {} });
         this.instances.set(key, inst);
       } catch (e) {
+        if (this.opts.strict) throw new Error(`Scene ${clip.scene} (clip ${clip.id}) failed: ${(e as Error)?.message ?? e}`);
         console.warn(`[lynk] three scene ${clip.scene} failed:`, e);
         this.failed.add(key);
       }

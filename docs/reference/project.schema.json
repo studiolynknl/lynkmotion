@@ -63,7 +63,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "minLength": 1
+            "pattern": "^[a-z]+_[a-z0-9_-]+$"
           },
           "kind": {
             "type": "string",

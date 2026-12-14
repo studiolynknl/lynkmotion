@@ -8,7 +8,7 @@ import { Compositor, ensureFonts, evaluateFrame, ThreeHost, type FrameSources, t
 
 function mediaUrl(asset: MediaAsset, analysis: Record<string, Analysis>, preferProxy: boolean): string {
   if (preferProxy && asset.kind === 'video' && analysis[asset.id]) return `/cache/proxies/${asset.id}.mp4`;
-  return `/project-files/${asset.path.split('/').map(encodeURIComponent).join('/')}`;
+  return `/api/media/${encodeURIComponent(asset.id)}`;
 }
 
 function fadeGain(clip: VideoClip | AudioClip, local: number): number {

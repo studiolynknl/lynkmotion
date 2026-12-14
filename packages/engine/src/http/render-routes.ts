@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import type { Project } from '@lynkmotion/core';
+import { existsSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -20,7 +21,11 @@ export function assertStudioBuilt(dist = studioDist()) {
   }
 }
 
-export interface FrameSink { write(n: number, data: Buffer): Promise<void> }
+export interface FrameSink {
+  write(n: number, data: Buffer): Promise<void>;
+  /** The project as it was when the export started; the render page draws this, not the live project. */
+  project?: Project;
+}
 
 /** Binary header of a video frame reply: u32 request id, u32 width, u32 height. */
 const FRAME_HEADER = 12;
@@ -39,9 +44,23 @@ export class RenderRoutes {
 
   constructor(private store: ProjectStore, private dist = studioDist()) {}
 
-  async projectPayload() {
+  async projectPayload(job?: string | null) {
     const fonts = (await this.store.customFonts()).map((f) => ({ family: f.family, url: `/project-files/fonts/${encodeURIComponent(f.file)}` }));
-    return { project: this.store.project, fonts };
+    const project = (job && this.jobs.get(job)?.project) || this.store.project;
+    return { project, fonts, sceneVersions: this.sceneVersions(project) };
+  }
+
+  /** mtime of every project scene file in use, so renderers reload a scene after it is edited. */
+  sceneVersions(project: Project): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const t of project.tracks) {
+      for (const c of t.clips) {
+        if (c.type !== 'three' || c.scene.startsWith('builtin:') || c.scene in out) continue;
+        const file = safeJoin(this.store.dir, c.scene);
+        try { out[c.scene] = file ? statSync(file).mtimeMs : 0; } catch { out[c.scene] = 0; }
+      }
+    }
+    return out;
   }
 
   /** Returns true when the request was handled. */
@@ -49,7 +68,21 @@ export class RenderRoutes {
     const url = new URL(req.url ?? '/', 'http://local');
     const path = url.pathname;
     if (req.method === 'GET' && path === '/api/project') {
-      sendJson(res, 200, await this.projectPayload());
+      const job = url.searchParams.get('job');
+      if (job && !this.jobs.has(job)) {
+        sendJson(res, 404, { error: 'no such export job' });
+        return true;
+      }
+      sendJson(res, 200, await this.projectPayload(job));
+      return true;
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') && path.startsWith('/api/media/')) {
+      // By id, so media linked in place (absolute paths) is served too.
+      const id = decodeURIComponent(path.slice('/api/media/'.length));
+      const projects = [this.store.project, ...[...this.jobs.values()].map((j) => j.project).filter((p): p is Project => !!p)];
+      const asset = projects.map((p) => p.media.find((m) => m.id === id)).find(Boolean);
+      if (asset && sendFile(req, res, this.store.mediaPath(asset))) return true;
+      sendJson(res, 404, { error: asset ? `media file missing: ${asset.path}` : `no media ${id}` });
       return true;
     }
     if ((req.method === 'GET' || req.method === 'HEAD') && path.startsWith('/project-files/')) {
@@ -128,7 +161,7 @@ export class RenderRoutes {
         if (msg.type === 'frame') {
           const id = msg.id ?? 0;
           try {
-            const asset = this.store.project.media.find((m) => m.id === msg.mediaId);
+            const asset = (job?.project ?? this.store.project).media.find((m) => m.id === msg.mediaId);
             if (!asset) throw new Error(`media ${msg.mediaId} not found`);
             const f = await this.frames.frame(asset, this.store.mediaPath(asset), msg.t ?? 0, msg.fps ?? this.store.project.settings.fps, `${conn}:${msg.key ?? 'default'}`, msg.max ?? 1920);
             const head = Buffer.alloc(FRAME_HEADER);

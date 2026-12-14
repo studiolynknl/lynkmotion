@@ -50,6 +50,8 @@ export function pointInQuad(p: Point, q: readonly Point[]): boolean {
 export class Compositor {
   /** Boxes of the last rendered frame, bottom → top. */
   boxes: DrawnBox[] = [];
+  /** Throw when a clip cannot be drawn (export, stills) instead of leaving it out (preview). */
+  strict = false;
   private measureCache = new Map<string, number>();
   private scratch: OffscreenCanvas | HTMLCanvasElement | null = null;
   readonly measurer: Measurer;
@@ -94,6 +96,7 @@ export class Compositor {
       try {
         this.drawNode(project, node, sources);
       } catch (e) {
+        if (this.strict) throw new Error(`Could not draw clip ${node.clip.id} (${node.clip.type}): ${(e as Error)?.message ?? e}`);
         console.warn(`[lynk] failed to draw ${node.clip.id}:`, e);
       }
     }
@@ -137,6 +140,7 @@ export class Compositor {
       case 'image': {
         const src = clip.type === 'video' ? sources.video(node) : sources.image(clip.mediaId);
         if (src) this.drawMedia(project, node, clip, src);
+        else if (this.strict) throw new Error(clip.type === 'image' ? `image media ${clip.mediaId} could not be loaded` : `no video frame for media ${clip.mediaId}`);
         break;
       }
       case 'text':
@@ -150,6 +154,7 @@ export class Compositor {
         break;
       case 'three': {
         const canvas = sources.three?.render(node, project, S);
+        if (!canvas && this.strict) throw new Error(`scene ${clip.scene} is not ready`);
         if (canvas) this.withBox(node, W, H, () => ctx.drawImage(canvas, 0, 0, W, H));
         break;
       }

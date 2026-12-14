@@ -8,7 +8,11 @@ import {
 } from '@lynkmotion/core';
 import { analyzeMedia } from './analysis.ts';
 import { probe } from './probe.ts';
+import { ffmpeg } from './ffmpeg.ts';
 import { mediaAbsPath, projectPaths, type ProjectPaths } from './paths.ts';
+
+/** Image formats Chromium cannot draw; they are converted to PNG on import. */
+const BROWSER_UNSAFE_IMAGE_EXT = new Set(['.tif', '.tiff']);
 
 interface Snapshot { project: Project; transcripts: Record<string, Transcript> }
 
@@ -150,6 +154,9 @@ export class ProjectStore extends EventEmitter {
     if (disk.revision === this.project.revision && JSON.stringify(disk) === JSON.stringify(this.project)) return false;
     const before = this.snapshot();
     await this.loadAll();
+    // An older file put back (git checkout, an editor) must not go back in revision: clients
+    // keep the newest revision they have seen, and shared undo is keyed by revision.
+    if (this.project.revision <= before.project.revision) this.project.revision = before.project.revision + 1;
     if (!(await this.loadUndoState())) {
       // Edited outside lynk (text editor, git checkout): make the change itself undoable here.
       this.undoStack.push(before);
@@ -270,16 +277,23 @@ export class ProjectStore extends EventEmitter {
   async importMedia(file: string, opts: { copy?: boolean; analyze?: boolean; id?: string; name?: string } = {}): Promise<MediaAsset> {
     const src = resolve(file);
     if (!existsSync(src)) throw new Error(`File not found: ${src}`);
-    const info = await probe(src);
+    let info = await probe(src);
+    // Browsers (and so the preview and the export renderer) cannot decode these; keep a PNG copy instead.
+    const convert = info.kind === 'image' && BROWSER_UNSAFE_IMAGE_EXT.has(extname(src).toLowerCase());
     let rel = src;
-    if (opts.copy !== false) {
+    if (opts.copy !== false || convert) {
       await mkdir(this.paths.media, { recursive: true });
-      const ext = extname(src);
-      const stem = basename(src, ext).replace(/[^\w.-]+/g, '-').slice(0, 60) || 'media';
-      let name = `${stem}${ext.toLowerCase()}`;
-      for (let i = 2; existsSync(join(this.paths.media, name)); i++) name = `${stem}-${i}${ext.toLowerCase()}`;
+      const ext = convert ? '.png' : extname(src).toLowerCase();
+      const stem = basename(src, extname(src)).replace(/[^\w.-]+/g, '-').slice(0, 60) || 'media';
+      let name = `${stem}${ext}`;
+      for (let i = 2; existsSync(join(this.paths.media, name)); i++) name = `${stem}-${i}${ext}`;
       const dest = join(this.paths.media, name);
-      if (resolve(dest) !== src) await copyFile(src, dest);
+      if (convert) {
+        await ffmpeg(['-v', 'error', '-y', '-i', src, '-frames:v', '1', dest]);
+        info = await probe(dest);
+      } else if (resolve(dest) !== src) {
+        await copyFile(src, dest);
+      }
       rel = relative(this.dir, dest).split('\\').join('/');
     }
     const { kind, ...p } = info;

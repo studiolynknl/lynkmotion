@@ -83,7 +83,7 @@ When the studio is open, edits from an agent appear in it live, and you can undo
 | `lynk init <dir>` | Create a project folder (`--name`, `--width`, `--height`, `--fps`). |
 | `lynk import <dir> <files...>` | Copy media in, probe it and analyse it: proxy, filmstrip, waveform, silences, scene changes, loudness. |
 | `lynk analyze <dir> [mediaId]` | Run the media analysis again. |
-| `lynk transcribe <dir> <mediaId\|all>` | Word-level transcript (`--provider`, `--language`), or import one with `--from file.srt`. |
+| `lynk transcribe <dir> <mediaId\|all>` | Word-level transcript (`--provider`, `--language`), or import one with `--from file.srt`. Keeps an existing transcript unless `--force`. |
 | `lynk context <dir>` | Compact Markdown overview of the project for an LLM. `--words` lists every word id. |
 | `lynk project <dir>` | Print `project.json`. |
 | `lynk ops <dir> '<json>'` | Apply an atomic batch of ops. Also `--file ops.json` or `-` for stdin. |

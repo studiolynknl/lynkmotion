@@ -98,6 +98,21 @@ describe('transcribeMedia', () => {
     expect(s.transcripts[a.id].provider).toBe('import:srt');
   });
 
+  it('keeps an existing transcript (and its hand corrections) unless forced', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, {});
+    const a = await s.importMedia(testMedia().talk, { analyze: false });
+    const first = join(dir, 'a.srt');
+    const second = join(dir, 'b.srt');
+    writeFileSync(first, '1\n00:00:00,500 --> 00:00:01,500\nHallo daar\n');
+    writeFileSync(second, '1\n00:00:00,500 --> 00:00:01,500\nTotaal anders\n');
+    await transcribeMedia(s, a.id, { from: first });
+    await expect(transcribeMedia(s, a.id, { from: second })).rejects.toThrow(/already has a transcript.*force/s);
+    expect(s.transcripts[a.id].words.map((w) => w.text)).toEqual(['Hallo', 'daar']);
+    const t = await transcribeMedia(s, a.id, { from: second, force: true });
+    expect(t.words.map((w) => w.text)).toEqual(['Totaal', 'anders']);
+  });
+
   it.runIf(localWhisper)('transcribes real speech locally with word timestamps', async () => {
     const s = await ProjectStore.init(tempDir(), {});
     const a = await s.importMedia(speechVideo(), { analyze: false });

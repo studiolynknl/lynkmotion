@@ -55,7 +55,8 @@ export function installShortcuts(): () => void {
           void s.apply(s.selection.map((id) => ({ op: 'clip.remove', id, ripple: e.shiftKey || s.ripple })));
         }
         break;
-      case 'Escape': s.select([]); break;
+      // One Escape closes an open tool panel; the next clears the selection.
+      case 'Escape': if (s.railTool) s.set({ railTool: null }); else s.select([]); break;
       case '+': case '=': s.setZoom(s.zoom * 1.4); break;
       case '-': case '_': s.setZoom(s.zoom / 1.4); break;
       case 'm': case 'M': void s.apply([{ op: 'marker.add', t: s.time }]); break;

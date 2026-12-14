@@ -296,15 +296,16 @@ export function Timeline() {
           <button type="button" className="icon-btn" aria-pressed={snapping} onClick={() => useStudio.setState({ snapping: !snapping })} title={s.timeline.snap} aria-label={s.timeline.snap}><Icon name="magnet" size={20} /></button>
           <button type="button" className="icon-btn" aria-pressed={ripple} onClick={() => useStudio.setState({ ripple: !ripple })} title={s.timeline.rippleHint} aria-label={s.timeline.ripple}><Icon name="ripple" size={20} /></button>
           <span className="tl-sep" aria-hidden />
-          <button type="button" className="btn ghost small" onClick={() => void apply([{ op: 'timeline.removeSilences', minDuration: 0.5, padding: 0.12 }])} disabled={!Object.values(analysis).some((a) => a.silences.length)} data-testid="remove-silences">
-            <Icon name="wand" size={16} /> {s.timeline.removeSilences}
+          <button type="button" className="btn ghost small" onClick={() => void apply([{ op: 'timeline.removeSilences', minDuration: 0.5, padding: 0.12 }])} disabled={!Object.values(analysis).some((a) => a.silences.length)} data-testid="remove-silences"
+            aria-label={s.timeline.removeSilences} title={s.timeline.removeSilences}>
+            <Icon name="wand" size={16} /><span className="btn-label">{s.timeline.removeSilences}</span>
           </button>
         </div>
         <div className="tl-group tl-transport">
           <button type="button" className="icon-btn" title={s.viewer.toStart} aria-label={s.viewer.toStart} onClick={() => useStudio.getState().setTime(0)}><Icon name="start" size={20} /></button>
-          <button type="button" className="icon-btn" title={s.viewer.prevFrame} aria-label={s.viewer.prevFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time - 1 / fps))}><Icon name="stepBack" size={18} /></button>
+          <button type="button" className="icon-btn frame-step" title={s.viewer.prevFrame} aria-label={s.viewer.prevFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time - 1 / fps))}><Icon name="stepBack" size={18} /></button>
           <button type="button" className="play-btn" title={s.viewer.play} aria-label={s.viewer.play} data-testid="play" onClick={() => useStudio.getState().togglePlay()}><Icon name={playing ? 'pause' : 'play'} size={20} /></button>
-          <button type="button" className="icon-btn" title={s.viewer.nextFrame} aria-label={s.viewer.nextFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time + 1 / fps))}><Icon name="stepFwd" size={18} /></button>
+          <button type="button" className="icon-btn frame-step" title={s.viewer.nextFrame} aria-label={s.viewer.nextFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time + 1 / fps))}><Icon name="stepFwd" size={18} /></button>
           <button type="button" className="icon-btn" title={s.viewer.toEnd} aria-label={s.viewer.toEnd} onClick={() => useStudio.getState().setTime(duration)}><Icon name="end" size={20} /></button>
           <span className="timecode t-timecode" data-testid="timecode">
             <span className="now">{toTimecode(time, fps)}</span>
@@ -312,8 +313,8 @@ export function Timeline() {
           </span>
         </div>
         <div className="tl-group tl-right">
-          <button type="button" className="btn ghost small" title={`${s.timeline.addTrack}: ${s.timeline.addVideoTrack}`} onClick={() => void apply([{ op: 'track.add', kind: 'visual' }])}><Icon name="plus" size={16} /> {s.timeline.addVideoTrack}</button>
-          <button type="button" className="btn ghost small" title={`${s.timeline.addTrack}: ${s.timeline.addAudioTrack}`} onClick={() => void apply([{ op: 'track.add', kind: 'audio', index: 0 }])}><Icon name="plus" size={16} /> {s.timeline.addAudioTrack}</button>
+          <button type="button" className="btn ghost small" title={`${s.timeline.addTrack}: ${s.timeline.addVideoTrack}`} aria-label={`${s.timeline.addTrack}: ${s.timeline.addVideoTrack}`} onClick={() => void apply([{ op: 'track.add', kind: 'visual' }])}><span className="ico-wide"><Icon name="plus" size={16} /></span><span className="ico-compact"><Icon name="media" size={20} /></span><span className="btn-label">{s.timeline.addVideoTrack}</span></button>
+          <button type="button" className="btn ghost small" title={`${s.timeline.addTrack}: ${s.timeline.addAudioTrack}`} aria-label={`${s.timeline.addTrack}: ${s.timeline.addAudioTrack}`} onClick={() => void apply([{ op: 'track.add', kind: 'audio', index: 0 }])}><span className="ico-wide"><Icon name="plus" size={16} /></span><span className="ico-compact"><Icon name="music" size={20} /></span><span className="btn-label">{s.timeline.addAudioTrack}</span></button>
           <button type="button" className="icon-btn" title={s.timeline.zoomOut} aria-label={s.timeline.zoomOut} onClick={() => useStudio.getState().setZoom(zoom / 1.4)}><Icon name="zoomOut" size={20} /></button>
           <input className="zoom" type="range" min={4} max={600} value={zoom} style={{ '--fill': `${zoomPct}%` } as React.CSSProperties}
             onChange={(e) => useStudio.getState().setZoom(Number(e.target.value))} aria-label={s.timeline.zoom} />

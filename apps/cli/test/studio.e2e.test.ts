@@ -111,6 +111,22 @@ async function expectEditorFits(p: Page, width: number, height: number, aspect: 
   });
   expect(clipped, 'rail clipped').toBe(false);
   expect(b.timeline!.h).toBeGreaterThanOrEqual(56 + 22 + 36);
+  // The timeline tools row: every control and the timecode inside the row, none on top of another.
+  const tools = await p.evaluate(() => {
+    const row = document.querySelector('[data-testid=timeline] .tl-toolbar')!.getBoundingClientRect();
+    const items = [...document.querySelectorAll('[data-testid=timeline] .tl-toolbar :is(button, input, .timecode)')]
+      .filter((el) => el.getClientRects().length > 0)
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return { name: el.getAttribute('aria-label') ?? el.textContent ?? '', x: r.x, y: r.y, w: r.width, h: r.height };
+      });
+    return { row: { x: row.x, y: row.y, w: row.width, h: row.height }, items };
+  });
+  expect(tools.items.length).toBeGreaterThan(8);
+  for (const [i, a] of tools.items.entries()) {
+    expect(inside(a, tools.row), `${a.name} inside the tools row`).toBe(true);
+    for (const c of tools.items.slice(i + 1)) expect(overlaps(a, c), `${a.name} overlaps ${c.name}`).toBe(false);
+  }
 }
 
 /** Buttons whose label is wider than the button (visible ones only). */
@@ -213,6 +229,17 @@ describe('studio (e2e)', () => {
     await p.close();
   });
 
+  it('editor fits a 9:16 project at the smallest desktop window, 1100x700', async () => {
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1100, height: 700 } });
+    await p.goto(srv.url);
+    await p.waitForSelector('[data-testid=viewer-canvas]');
+    await p.waitForTimeout(300);
+    await expectEditorFits(p, 1100, 700, 9 / 16);
+    // her frame is behind the editor
+    await expect.poll(() => p.isVisible('.backdrop-frame'), { timeout: 5000 }).toBe(true);
+    await p.close();
+  });
+
   it('play button and active rail item are not lime', async () => {
     const lime = 'rgb(201, 244, 92)';
     await page.click('[data-testid=rail-media]');
@@ -247,6 +274,19 @@ describe('studio (e2e)', () => {
     expect(fly.x).toBeGreaterThanOrEqual(rail.x + rail.width);
     await page.click('[data-testid=rail-notes]');
     expect(await page.locator('[data-testid=flyout]').count()).toBe(0);
+  });
+
+  it('Escape closes the open tool panel first, then clears the selection', async () => {
+    await page.click(`[data-testid=clip-${ids.text}]`, { position: { x: 10, y: 10 } });
+    await page.locator('[data-testid=inspector]').waitFor();
+    await page.click('[data-testid=rail-media]');
+    await page.locator('[data-testid=flyout]').waitFor();
+    // focus is on the rail button, not inside the panel
+    await page.keyboard.press('Escape');
+    await page.locator('[data-testid=flyout]').waitFor({ state: 'detached' });
+    expect(await page.locator('[data-testid=inspector]').count()).toBe(1);
+    await page.keyboard.press('Escape');
+    await page.locator('[data-testid=inspector]').waitFor({ state: 'detached' });
   });
 
   it('moves a clip by dragging it on the timeline', async () => {
@@ -609,6 +649,16 @@ describe('editor layout, 4:5 at 1280x800 (e2e)', () => {
     await p45.click('[data-testid=rail-text]');
     await expectEditorFits(p45, 1280, 800, 4 / 5);
     await p45.click('[data-testid=rail-text]');
+  });
+
+  it('editor fits a 4:5 project at the smallest desktop window, 1100x700', async () => {
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1100, height: 700 } });
+    await p.goto(srv45.url);
+    await p.waitForSelector('[data-testid=viewer-canvas]');
+    await p.waitForTimeout(300);
+    await expectEditorFits(p, 1100, 700, 4 / 5);
+    expect(await overflowingButtons(p)).toEqual([]);
+    await p.close();
   });
 
   it('no button label overflows in Dutch', async () => {

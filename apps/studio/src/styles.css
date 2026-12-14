@@ -300,6 +300,19 @@ select option { background: var(--bg-200); color: var(--text); }
 /* The transport sits in the middle column; with narrow windows it gives way to the side groups. */
 .tl-transport { gap: var(--space-1); justify-content: center; }
 .tl-right { justify-content: flex-end; gap: var(--space-1); }
+/*
+ * Below 1280 px (the desktop window can be 1100 wide) the side groups go icon-only (their names stay in
+ * aria-label and tooltip) and the frame-step buttons hide (the arrow keys still step frames), so the
+ * three groups never overlap.
+ */
+.tl-toolbar .ico-wide, .tl-toolbar .ico-compact { display: inline-grid; }
+.tl-toolbar .ico-compact { display: none; }
+@media (max-width: 1279px) {
+  .tl-toolbar .btn-label, .tl-toolbar .ico-wide { display: none; }
+  .tl-toolbar .ico-compact { display: inline-grid; }
+  .tl-toolbar .btn.small { width: var(--target-md); height: var(--target-md); padding: 0; }
+  .tl-toolbar .frame-step { display: none; }
+}
 .tl-sep { flex: none; width: 1px; height: 18px; background: var(--fill-selected); margin: 0 6px; }
 .timecode { padding-left: var(--space-2); white-space: nowrap; }
 .timecode .total { color: var(--text-dim-glass); font-weight: 400; }

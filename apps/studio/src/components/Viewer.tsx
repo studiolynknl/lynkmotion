@@ -7,6 +7,7 @@ import { PreviewEngine } from '../preview/engine.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
 import { cropDrag, dragTransform, gestureOps, handlePoints, panClamp, snap, type CropStart, type DragStart, type Handle, type TransformValues } from '../lib/handles.ts';
 import { useStrings } from '../strings/index.ts';
+import { FRAME_EVENT } from './shell/Backdrop.tsx';
 
 /** Platform UI covers these parts of a 9:16 frame (caption bar, buttons, profile row). */
 const SAFE_ZONE = { left: 0.06, right: 0.14, top: 0.08, bottom: 0.22 };
@@ -198,6 +199,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
       if (cancelled) return;
       engine.resize(box.w, box.h, window.devicePixelRatio || 1);
       await engine.render(time, false);
+      canvasRef.current?.dispatchEvent(new Event(FRAME_EVENT));
       if (!cancelled) force((n) => n + 1);
     })();
     return () => { cancelled = true; };
@@ -222,7 +224,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
         return;
       }
       useStudio.setState({ time: t });
-      void engine.render(t, true);
+      void engine.render(t, true).then(() => canvasRef.current?.dispatchEvent(new Event(FRAME_EVENT)));
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);

@@ -1,0 +1,31 @@
+import { isAbsolute, join } from 'node:path';
+import type { MediaAsset } from '@lynkmotion/core';
+
+export function projectPaths(dir: string) {
+  return {
+    dir,
+    project: join(dir, 'project.json'),
+    history: join(dir, 'history.jsonl'),
+    lock: join(dir, '.lynk.lock'),
+    media: join(dir, 'media'),
+    transcripts: join(dir, 'transcripts'),
+    transcript: (id: string) => join(dir, 'transcripts', `${id}.json`),
+    analysisDir: join(dir, 'analysis'),
+    analysis: (id: string) => join(dir, 'analysis', `${id}.json`),
+    scenes: join(dir, 'scenes'),
+    fonts: join(dir, 'fonts'),
+    exports: join(dir, 'exports'),
+    cache: join(dir, '.cache'),
+    proxy: (id: string) => join(dir, '.cache', 'proxies', `${id}.mp4`),
+    waveform: (id: string) => join(dir, '.cache', 'waveforms', `${id}.json`),
+    filmstrip: (id: string) => join(dir, '.cache', 'filmstrips', `${id}.jpg`),
+    filmstripMeta: (id: string) => join(dir, '.cache', 'filmstrips', `${id}.json`),
+    tmp: join(dir, '.cache', 'tmp'),
+  };
+}
+
+export type ProjectPaths = ReturnType<typeof projectPaths>;
+
+export function mediaAbsPath(dir: string, asset: Pick<MediaAsset, 'path'>): string {
+  return isAbsolute(asset.path) ? asset.path : join(dir, asset.path);
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@lynkmotion/renderer",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "exports": { ".": "./src/index.ts", "./evaluate": "./src/evaluate.ts", "./yuv": "./src/yuv.ts" },
+  "dependencies": {
+    "@lynkmotion/core": "workspace:*",
+    "three": "^0.180.0"
+  },
+  "devDependencies": { "@types/three": "^0.180.0" }
+}

@@ -1,0 +1,35 @@
+import type { z } from 'zod';
+import type * as S from './schema/index.ts';
+
+export type Project = z.infer<typeof S.ProjectSchema>;
+export type ProjectInput = z.input<typeof S.ProjectSchema>;
+export type Settings = z.infer<typeof S.SettingsSchema>;
+export type Track = z.infer<typeof S.TrackSchema>;
+export type Marker = z.infer<typeof S.MarkerSchema>;
+export type MediaAsset = z.infer<typeof S.MediaAssetSchema>;
+export type MediaProbe = z.infer<typeof S.MediaProbeSchema>;
+export type Clip = z.infer<typeof S.ClipSchema>;
+export type ClipInput = z.input<typeof S.ClipSchema>;
+export type ClipType = Clip['type'];
+export type VideoClip = z.infer<typeof S.VideoClipSchema>;
+export type AudioClip = z.infer<typeof S.AudioClipSchema>;
+export type ImageClip = z.infer<typeof S.ImageClipSchema>;
+export type TextClip = z.infer<typeof S.TextClipSchema>;
+export type CaptionsClip = z.infer<typeof S.CaptionsClipSchema>;
+export type CaptionWord = z.infer<typeof S.CaptionWordSchema>;
+export type CaptionStyle = z.infer<typeof S.CaptionStyleSchema>;
+export type ShapeClip = z.infer<typeof S.ShapeClipSchema>;
+export type ThreeClip = z.infer<typeof S.ThreeClipSchema>;
+export type TextStyle = z.infer<typeof S.TextStyleSchema>;
+export type Transform = z.infer<typeof S.TransformSchema>;
+export type Keyframe = z.infer<typeof S.KeyframeSchema>;
+export type Animation = z.infer<typeof S.AnimationSchema>;
+export type Transition = z.infer<typeof S.TransitionSchema>;
+export type Filters = z.infer<typeof S.FiltersSchema>;
+export type AnimatableProperty = (typeof S.ANIMATABLE_PROPERTIES)[number];
+export type Transcript = z.infer<typeof S.TranscriptSchema>;
+export type TranscriptWord = z.infer<typeof S.TranscriptWordSchema>;
+export type Analysis = z.infer<typeof S.AnalysisSchema>;
+
+export type VisualClip = Exclude<Clip, AudioClip>;
+export type MediaClip = VideoClip | AudioClip;

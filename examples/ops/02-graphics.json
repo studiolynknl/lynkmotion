@@ -1,0 +1,5 @@
+[
+  { "op": "template.apply", "template": "progressBar", "params": { "color": "#c9f45c", "height": 8 } },
+  { "op": "template.apply", "template": "callToAction", "start": "00:00:03:00", "duration": 2, "params": { "text": "Follow for more" } },
+  { "op": "marker.add", "t": 3, "label": "CTA" }
+]

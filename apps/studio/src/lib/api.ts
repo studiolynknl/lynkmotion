@@ -1,0 +1,80 @@
+import type { Analysis, Project, Transcript } from '@lynkmotion/core';
+
+export interface ExportJob {
+  id: string;
+  status: 'running' | 'done' | 'error';
+  stage: string;
+  progress: number;
+  result?: { file: string; size: number; duration: number; bitrateKbps: number; width: number; height: number; fps: number; preset: string; warnings: string[] };
+  error?: string;
+}
+
+export interface StudioState {
+  project: Project;
+  transcripts: Record<string, Transcript>;
+  analysis: Record<string, Analysis>;
+  analyzing: string[];
+  canUndo: boolean;
+  canRedo: boolean;
+  fonts: { family: string; url: string }[];
+  jobs: ExportJob[];
+}
+
+export interface OpError { opIndex: number; op?: string; code: string; path?: string; message: string; hint?: string }
+export type OpsResult = { ok: true; revision: number; created: string[]; warnings: string[]; project: Project } | { ok: false; error: OpError };
+
+export type ServerEvent =
+  | ({ type: 'hello' } & StudioState)
+  | { type: 'change'; kind: string; source: string; revision: number; project: Project; transcripts: Record<string, Transcript | null>; canUndo: boolean; canRedo: boolean }
+  | { type: 'analysis'; mediaId: string; status: 'running' | 'done' | 'error'; analysis?: Analysis; error?: string }
+  | ({ type: 'export' } & ExportJob);
+
+async function post<T>(path: string, body?: unknown): Promise<T> {
+  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok && r.status !== 422) throw new Error(data?.error?.message ?? data?.error ?? `HTTP ${r.status}`);
+  return data as T;
+}
+
+export const api = {
+  state: async (): Promise<StudioState> => (await fetch('/api/state')).json(),
+  ops: (ops: unknown[]) => post<OpsResult>('/api/ops', { ops, source: 'studio' }),
+  undo: () => post<{ ok: boolean }>('/api/undo'),
+  redo: () => post<{ ok: boolean }>('/api/redo'),
+  transcribe: (mediaId: string, opts: { provider?: string; language?: string; force?: boolean } = {}) => post<{ ok: boolean }>('/api/transcribe', { mediaId, ...opts }),
+  cutout: (mediaId: string) => post<{ ok: boolean; hint: string }>('/api/cutout', { mediaId }),
+  startExport: (opts: { preset: string; quality: string; targetSizeMB?: number }) => post<ExportJob>('/api/export', opts),
+  presets: async () => (await fetch('/api/presets')).json() as Promise<{ platforms: { id: string; label: string; aspects: string[]; maxLongSide: number; maxFps: number; targetSizeMB?: number; notes: string }[]; quality: { id: string; crf: number; maxrateKbps: number; label: string }[] }>,
+  async upload(file: File) {
+    const r = await fetch('/api/import', { method: 'POST', headers: { 'x-filename': encodeURIComponent(file.name) }, body: file });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data?.error?.message ?? `Upload failed (HTTP ${r.status})`);
+    return data as { ok: true; asset: { id: string } };
+  },
+  waveform: async (mediaId: string): Promise<{ perSecond: number; peaks: number[] } | null> => {
+    const r = await fetch(`/api/waveform/${mediaId}`);
+    return r.ok ? r.json() : null;
+  },
+  filmstrip: async (mediaId: string): Promise<{ interval: number; count: number; tileWidth: number; tileHeight: number } | null> => {
+    const r = await fetch(`/cache/filmstrips/${mediaId}.json`);
+    return r.ok ? r.json() : null;
+  },
+};
+
+/** Live connection: the server pushes every change (also from agents) over /ws. */
+export function connectEvents(onEvent: (e: ServerEvent) => void, onStatus: (connected: boolean) => void) {
+  let ws: WebSocket | null = null;
+  let closed = false;
+  let retry = 0;
+  const open = () => {
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+    ws.onopen = () => { retry = 0; onStatus(true); };
+    ws.onmessage = (m) => onEvent(JSON.parse(m.data as string) as ServerEvent);
+    ws.onclose = () => {
+      onStatus(false);
+      if (!closed) setTimeout(open, Math.min(5000, 300 * 2 ** retry++));
+    };
+  };
+  open();
+  return () => { closed = true; ws?.close(); };
+}

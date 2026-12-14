@@ -1,0 +1,4 @@
+[
+  { "op": "timeline.removeSilences", "minDuration": 0.4, "padding": 0.1 },
+  { "op": "captions.generate", "preset": "bold-pop", "maxWordsPerPage": 3 }
+]

@@ -1,0 +1,135 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Icon } from './Icon.tsx';
+import { strings } from '../strings.ts';
+
+export function Section({ title, children, right }: { title: string; children: ReactNode; right?: ReactNode }) {
+  return (
+    <section className="insp-section">
+      <header><h3>{title}</h3>{right}</header>
+      <div className="insp-grid">{children}</div>
+    </section>
+  );
+}
+
+export function Row({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
+  return (
+    <label className={`row ${wide ? 'wide' : ''}`}>
+      <span className="row-label">{label}</span>
+      <span className="row-control">{children}</span>
+    </label>
+  );
+}
+
+/**
+ * Number input that commits on Enter/blur and can be scrubbed by dragging its
+ * label-side handle (the usual editor gesture).
+ */
+export function NumberField({ value, onCommit, step = 1, min, max, precision = 2, suffix, testId }: {
+  value: number; onCommit: (v: number) => void; step?: number; min?: number; max?: number; precision?: number; suffix?: string; testId?: string;
+}) {
+  const [text, setText] = useState(fmt(value, precision));
+  const focused = useRef(false);
+  useEffect(() => { if (!focused.current) setText(fmt(value, precision)); }, [value, precision]);
+  const clamp = (v: number) => Math.min(max ?? Infinity, Math.max(min ?? -Infinity, v));
+  const commit = () => {
+    const v = Number(text);
+    if (Number.isFinite(v) && Math.abs(v - value) > 1e-9) onCommit(clamp(v));
+    else setText(fmt(value, precision));
+  };
+  const scrub = (e: React.PointerEvent) => {
+    const x0 = e.clientX;
+    const v0 = value;
+    let last = v0;
+    const move = (ev: PointerEvent) => {
+      last = clamp(Math.round((v0 + ((ev.clientX - x0) / 4) * step) / step) * step);
+      setText(fmt(last, precision));
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      if (Math.abs(last - v0) > 1e-9) onCommit(last);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  return (
+    <span className="num">
+      <span className="scrub" onPointerDown={scrub} title={strings.fields.scrub} />
+      <input value={text} inputMode="decimal" data-testid={testId}
+        onFocus={() => { focused.current = true; }}
+        onBlur={() => { focused.current = false; commit(); }}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            onCommit(clamp(value + (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : 1)));
+          }
+          e.stopPropagation();
+        }} />
+      {suffix && <span className="suffix">{suffix}</span>}
+    </span>
+  );
+}
+
+function fmt(v: number, p: number) {
+  return Number.isFinite(v) ? String(Number(v.toFixed(p))) : '';
+}
+
+export function TextField({ value, onCommit, multiline, testId, placeholder }: { value: string; onCommit: (v: string) => void; multiline?: boolean; testId?: string; placeholder?: string }) {
+  const [text, setText] = useState(value);
+  const focused = useRef(false);
+  useEffect(() => { if (!focused.current) setText(value); }, [value]);
+  const props = {
+    value: text, placeholder, 'data-testid': testId,
+    onFocus: () => { focused.current = true; },
+    onBlur: () => { focused.current = false; if (text !== value) onCommit(text); },
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setText(e.target.value),
+    onKeyDown: (e: React.KeyboardEvent) => {
+      e.stopPropagation();
+      if (e.key === 'Enter' && (!multiline || e.metaKey || e.ctrlKey)) (e.target as HTMLElement).blur();
+      if (e.key === 'Escape') { setText(value); (e.target as HTMLElement).blur(); }
+    },
+  };
+  return multiline ? <textarea rows={3} {...props} /> : <input {...props} />;
+}
+
+export function Select<T extends string>({ value, options, onChange, testId }: { value: T | ''; options: readonly (T | { value: T; label: string })[]; onChange: (v: T) => void; testId?: string }) {
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value as T)} data-testid={testId} onKeyDown={(e) => e.stopPropagation()}>
+      {value === '' && <option value="">—</option>}
+      {options.map((o) => {
+        const v = typeof o === 'string' ? o : o.value;
+        const l = typeof o === 'string' ? o : o.label;
+        return <option key={v} value={v}>{l}</option>;
+      })}
+    </select>
+  );
+}
+
+export function ColorField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const hex = /^#[0-9a-f]{6}/i.test(value) ? value.slice(0, 7) : '#ffffff';
+  return (
+    <span className="color">
+      <input type="color" value={hex} onChange={(e) => onChange(e.target.value)} />
+      <TextField value={value} onCommit={onChange} />
+    </span>
+  );
+}
+
+export function Toggle({ value, onChange, label }: { value: boolean; onChange: (v: boolean) => void; label?: string }) {
+  return (
+    <button type="button" className={`toggle ${value ? 'on' : ''}`} onClick={() => onChange(!value)} aria-pressed={value}>
+      <span className="knob" />{label && <span>{label}</span>}
+    </button>
+  );
+}
+
+export function KeyframeButton({ active, has, onClick }: { active: boolean; has: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className={`kf-btn ${active ? 'active' : has ? 'has' : ''}`} onClick={onClick}
+      title={active ? 'Remove keyframe at playhead' : 'Add keyframe at playhead'}>
+      <Icon name="diamond" size={11} />
+    </button>
+  );
+}

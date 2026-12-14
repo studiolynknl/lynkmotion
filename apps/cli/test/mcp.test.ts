@@ -1,0 +1,66 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { resolve } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
+import { tempDir } from '../../../packages/engine/test/fixtures.ts';
+import { createMcpServer } from '../src/mcp.ts';
+
+afterAll(async () => { await closeRenderers(); });
+
+type TextContent = { type: 'text'; text: string };
+
+describe('MCP server', () => {
+  it('lists the editing tools and applies ops atomically', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'MCP reel', width: 540, height: 960 });
+    const server = createMcpServer({ project: dir });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test', version: '0' });
+    await Promise.all([server.connect(a), client.connect(b)]);
+
+    const tools = (await client.listTools()).tools.map((t) => t.name);
+    for (const name of ['get_context', 'get_project', 'get_reference', 'apply_ops', 'undo', 'redo', 'import_media', 'transcribe', 'render_frame', 'render_contact_sheet', 'export', 'list_presets', 'cutout', 'create_project']) {
+      expect(tools).toContain(name);
+    }
+
+    const ctx = await client.callTool({ name: 'get_context', arguments: {} });
+    expect((ctx.content as TextContent[])[0].text).toContain('MCP reel');
+
+    const project = JSON.parse((await client.callTool({ name: 'get_project', arguments: {} }) as { content: TextContent[] }).content[0].text);
+    const ok = await client.callTool({ name: 'apply_ops', arguments: { ops: [{ op: 'clip.add', trackId: project.tracks[1].id, clip: { type: 'text', text: 'Agent text', start: 0, duration: 2 } }] } });
+    expect(ok.isError).toBeFalsy();
+    expect((ok.content as TextContent[])[0].text).toMatch(/c_[a-z0-9]{8}/);
+
+    const bad = await client.callTool({ name: 'apply_ops', arguments: { ops: [{ op: 'project.update', name: 'X' }, { op: 'clip.remove', id: 'c_missing' }] } });
+    expect(bad.isError).toBe(true);
+    const text = (bad.content as TextContent[])[0].text;
+    expect(text).toContain('NOT_FOUND');
+    expect(text).toContain('"opIndex": 1');
+
+    const frame = await client.callTool({ name: 'render_frame', arguments: { time: 1 } });
+    const img = (frame.content as { type: string; mimeType?: string; data?: string }[]).find((c) => c.type === 'image');
+    expect(img?.mimeType).toBe('image/png');
+    expect(Buffer.from(img!.data!, 'base64').subarray(1, 4).toString()).toBe('PNG');
+
+    const undo = await client.callTool({ name: 'undo', arguments: {} });
+    expect(undo.isError).toBeFalsy();
+    const after = JSON.parse((await client.callTool({ name: 'get_project', arguments: {} }) as { content: TextContent[] }).content[0].text);
+    expect(after.tracks[1].clips).toHaveLength(0);
+    await client.close();
+  });
+
+  it('runs over stdio as `lynk mcp <dir>`', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Stdio reel' });
+    const transport = new StdioClientTransport({ command: process.execPath, args: [resolve(import.meta.dirname, '..', 'bin', 'lynk.mjs'), 'mcp', dir], stderr: 'pipe' });
+    const client = new Client({ name: 'test', version: '0' });
+    await client.connect(transport);
+    const tools = (await client.listTools()).tools;
+    expect(tools.length).toBeGreaterThanOrEqual(14);
+    const ctx = await client.callTool({ name: 'get_context', arguments: {} });
+    expect((ctx.content as TextContent[])[0].text).toContain('Stdio reel');
+    await client.close();
+  });
+});

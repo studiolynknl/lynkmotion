@@ -1,0 +1,67 @@
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { extname, normalize, resolve, sep } from 'node:path';
+
+export const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.avif': 'image/avif',
+  '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.m4a': 'audio/mp4',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.aac': 'audio/aac', '.flac': 'audio/flac',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf', '.ico': 'image/x-icon', '.md': 'text/markdown',
+};
+
+/** Resolve `rel` inside `root`, refusing path traversal. */
+export function safeJoin(root: string, rel: string): string | null {
+  const p = resolve(root, normalize(decodeURIComponent(rel)).replace(/^([/\\])+/, ''));
+  const r = resolve(root);
+  return p === r || p.startsWith(r + sep) ? p : null;
+}
+
+/** Serve a file with HTTP Range support (needed for video seeking). */
+export function sendFile(req: IncomingMessage, res: ServerResponse, file: string, cache = 'no-cache'): boolean {
+  if (!existsSync(file)) return false;
+  const st = statSync(file);
+  if (!st.isFile()) return false;
+  const type = MIME[extname(file).toLowerCase()] ?? 'application/octet-stream';
+  const range = req.headers.range;
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Type', type);
+  res.setHeader('Cache-Control', cache);
+  if (range) {
+    const m = /bytes=(\d*)-(\d*)/.exec(range);
+    let start = m && m[1] ? Number(m[1]) : 0;
+    let end = m && m[2] ? Number(m[2]) : st.size - 1;
+    if (m && !m[1] && m[2]) { start = st.size - Number(m[2]); end = st.size - 1; }
+    if (start >= st.size || end >= st.size || start > end) {
+      res.writeHead(416, { 'Content-Range': `bytes */${st.size}` });
+      res.end();
+      return true;
+    }
+    res.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
+    if (req.method === 'HEAD') { res.end(); return true; }
+    createReadStream(file, { start, end }).pipe(res);
+    return true;
+  }
+  res.writeHead(200, { 'Content-Length': st.size });
+  if (req.method === 'HEAD') { res.end(); return true; }
+  createReadStream(file).pipe(res);
+  return true;
+}
+
+export async function readBody(req: IncomingMessage, limit = 512 * 1024 * 1024): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > limit) throw new Error('Request body too large');
+    chunks.push(c as Buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
+export function sendJson(res: ServerResponse, status: number, body: unknown) {
+  const s = JSON.stringify(body);
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(s), 'Cache-Control': 'no-store' });
+  res.end(s);
+}

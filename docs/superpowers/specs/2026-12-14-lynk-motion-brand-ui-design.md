@@ -33,7 +33,7 @@ Anti-goals (a failure even if it looks good)
 
 ## 3. Constraints
 
-- Product facts from the repo: Lynk Motion v0.1 works and ships as a Windows installer (Electron). The studio is React; dark UI with one lime accent (`#c9f45c`), Inter for UI text and Roboto Mono for data. AI edits arrive live in the editor and can be undone there.
+- Product facts from the repo: Lynk Motion v0.1 works and ships as a Windows installer (Electron). The studio is React; dark UI with one lime accent (`#c9f45c`), Inter for UI text and Roboto Mono for data (Roboto Mono leaves the interface, see section 5). AI edits arrive live in the editor and can be undone there.
 - Fonts that ship with the app must be licensed for bundling in an MIT repo (SIL Open Font License or similar), since the export renderer uses them too.
 - The AI's progress cannot be measured by the app on its own. A progress indicator needs the AI to announce its plan (a list of steps) and tick steps off. This needs a small addition to the agent interface during implementation. Time shown is an estimate based on steps.
 - The same interface must later run in a browser, so nothing in the design may depend on native-only features.
@@ -62,6 +62,10 @@ Anti-goals (a failure even if it looks good)
 **Colour base.** Dark with a lime accent, as in the full-screen reference and the current app. (Proposed by Claude, not contested; Lars can still change it in round 1.)
 
 **The logo is flat.** A flat vector mark, with no 3D or glossy rendering. Its richness comes from the form and the way it moves, not from lighting.
+
+**Chosen logo direction (round 1, 2026-12-14): B, Lus, made more fluid.** One line that ties itself into a handwritten l. The resolved mark has script contrast: heavy on downstrokes, light on upstrokes, tapered ends. A small version with less contrast is used at 32 px and below, so no part of the line disappears.
+
+**No monospaced type in the design.** Timecodes, sizes and other numbers use Inter with tabular (equal-width) figures. Roboto Mono leaves the interface; it can stay available as a caption font for her videos, which is content, not interface.
 
 **Language.** The interface is Dutch first, with English as the second language. All mockups are written in Dutch, so Lars judges real labels and lengths. The language can be switched in settings; the app's text is already kept in one place (`strings.ts`), so this is a translation table, not a redesign.
 
@@ -98,7 +102,7 @@ Lars asked that the UI follows the rules professionals work by. These apply to e
 
 **Video editing conventions** that editors know from Premiere, DaVinci Resolve, Final Cut and CapCut:
 - Space plays and pauses; J/K/L shuttle; I/O set in and out; arrow keys step one frame; S splits at the playhead (the shortcut the app already uses); ⌘/Ctrl+Z undoes.
-- Timecode as HH:MM:SS:FF in a monospaced font.
+- Timecode as HH:MM:SS:FF with tabular (equal-width) figures, so digits don't jump during playback. No monospaced font (Lars, 2026-12-14).
 - Higher tracks draw on top; one playhead across all tracks; snapping to clip edges and the playhead.
 - The viewer shows the export frame exactly (the app already guarantees this).
 

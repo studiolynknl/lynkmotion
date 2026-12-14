@@ -103,4 +103,27 @@ describe('deriveStage', () => {
   it('a clip she adds herself, with no agent activity, opens the editor', () => {
     expect(d({ hasClips: true, previous: 'waiting', now: 1_020_000 }).stage).toBe('editing');
   });
+
+  // stoppedAt must survive the evaluations after it is first set.
+  it('reopen stale plan: stoppedAt stays on the next tick', () => {
+    const first = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 1_000_000 });
+    const second = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 1_001_000, previous: first.stage, previousStoppedAt: first.stoppedAt });
+    expect(second).toEqual({ stage: 'editing', stoppedAt: { step: 3, total: 6 } });
+  });
+  it('stalled plan: handover, then finishHandover, then next tick keeps stoppedAt', () => {
+    const p = plan(2);
+    const h = d({ progress: p, lastProgressAt: 1_010_000, now: 1_130_000, previous: 'working' });
+    const h2 = d({ progress: p, lastProgressAt: 1_010_000, now: 1_131_000, previous: h.stage, previousStoppedAt: h.stoppedAt });
+    expect(h2).toEqual({ stage: 'handover', stoppedAt: { step: 3, total: 6 } });
+    const e = d({ progress: p, lastProgressAt: 1_010_000, now: 1_132_000, previous: 'editing', previousStoppedAt: h2.stoppedAt });
+    expect(e).toEqual({ stage: 'editing', stoppedAt: { step: 3, total: 6 } });
+  });
+  it('stoppedAt clears when the agent resumes with a fresh plan, stage stays editing', () => {
+    const r = d({ progress: plan(3), lastProgressAt: 1_200_000, now: 1_201_000, previous: 'editing', previousStoppedAt: { step: 3, total: 6 } });
+    expect(r).toEqual({ stage: 'editing' });
+  });
+  it('stoppedAt clears when the plan finishes', () => {
+    const r = d({ progress: plan(0, true), lastProgressAt: 1_200_000, now: 1_201_000, previous: 'editing', previousStoppedAt: { step: 3, total: 6 } });
+    expect(r).toEqual({ stage: 'editing' });
+  });
 });

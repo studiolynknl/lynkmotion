@@ -29,6 +29,8 @@ export interface StageInput {
   skipped: boolean;
   /** The stage from the previous evaluation, null on the first evaluation after load. */
   previous: Stage | null;
+  /** The stoppedAt from the previous evaluation; it stays while in handover/editing. */
+  previousStoppedAt?: { step: number; total: number } | null;
 }
 
 export interface StageResult {
@@ -42,23 +44,32 @@ function stopped(p: Progress): { step: number; total: number } {
   return { step: Math.min(p.current + 1, total), total };
 }
 
+/**
+ * stoppedAt is sticky once set: it clears only when the agent is clearly active
+ * again (a fresh plan that is not done) or the plan finished. The stage itself
+ * never moves back.
+ */
+function keep(i: StageInput, plan: Progress | null, stalled: boolean): { stoppedAt?: { step: number; total: number } } {
+  if (plan) return stalled ? { stoppedAt: stopped(plan) } : {};
+  if (i.progress?.done) return {};
+  return i.previousStoppedAt ? { stoppedAt: i.previousStoppedAt } : {};
+}
+
 export function deriveStage(i: StageInput): StageResult {
   const { progress, now } = i;
   const plan = progress && !progress.done ? progress : null;
 
   // Skipping goes straight to the editor, no handover.
-  if (i.skipped) return { stage: 'editing' };
-  // Never moves backwards.
-  if (i.previous === 'editing') return { stage: 'editing' };
-
   const progressAt = i.lastProgressAt && i.lastProgressAt > 0 ? i.lastProgressAt : null;
   const agentEditAt = i.lastAgentEditAt !== null && i.lastAgentEditAt >= i.openedAt ? i.lastAgentEditAt : null;
   const lastSignal = Math.max(progressAt ?? -Infinity, agentEditAt ?? -Infinity);
   const stalled = !Number.isFinite(lastSignal) || now - lastSignal >= STALL_WINDOW_MS;
   const stoppedAt = plan ? stopped(plan) : undefined;
 
+  if (i.skipped || i.previous === 'editing') return { stage: 'editing', ...keep(i, plan, stalled) };
+
   // The handover lasts until the UI calls finishHandover().
-  if (i.previous === 'handover') return stoppedAt && stalled ? { stage: 'handover', stoppedAt } : { stage: 'handover' };
+  if (i.previous === 'handover') return { stage: 'handover', ...keep(i, plan, stalled) };
 
   // First evaluation after load: never replay the handover for work that already happened.
   if (i.previous === null) {

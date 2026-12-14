@@ -169,11 +169,18 @@ export function evaluateStage(now = Date.now()) {
     now,
     skipped: s.skipped,
     previous: evaluated ? s.stage : null,
+    previousStoppedAt: s.stoppedAt,
   });
   evaluated = true;
   const stoppedAt = r.stoppedAt ?? null;
   const same = s.stoppedAt?.step === stoppedAt?.step && s.stoppedAt?.total === stoppedAt?.total;
   if (r.stage !== s.stage || !same) useStudio.setState({ stage: r.stage, stoppedAt });
+}
+
+/** Forget the journey so a remount (StrictMode, HMR) starts clean. */
+export function resetJourney() {
+  evaluated = false;
+  useStudio.setState({ openedAt: null, skipped: false, stage: 'waiting', stoppedAt: null, progress: null, progressAt: null });
 }
 
 /** Keep the newest project only (HTTP replies and WS events can cross). */
@@ -186,7 +193,7 @@ function acceptProject(project: Project) {
   if (useStudio.getState().time > dur) useStudio.setState({ time: dur });
 }
 
-function onEvent(e: ServerEvent) {
+export function onEvent(e: ServerEvent) {
   switch (e.type) {
     case 'hello': {
       const first = useStudio.getState().openedAt === null;
@@ -242,6 +249,7 @@ export function startSync() {
   const ticker = setInterval(() => evaluateStage(), 1000);
   return () => {
     clearInterval(ticker);
+    resetJourney();
     stop();
   };
 }

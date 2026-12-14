@@ -6,3 +6,6 @@ dist/
 coverage/
 test-output/
 .cache/
+apps/desktop/vendor/
+apps/desktop/release/
+apps/desktop/stage/

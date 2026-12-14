@@ -17,7 +17,8 @@ const GITHUB = 'https://github.com/studiolynknl/lynkmotion';
 
 if (process.env.LYNK_DESKTOP_USER_DATA) app.setPath('userData', process.env.LYNK_DESKTOP_USER_DATA);
 const userData = app.getPath('userData');
-const resources = app.isPackaged ? process.resourcesPath : resolve(HERE, '..', 'build', 'resources');
+// installed: the app's resources folder; development: tools fetched into apps/desktop/vendor, if any
+const resources = app.isPackaged ? process.resourcesPath : resolve(HERE, '..', 'vendor');
 applyToolEnv(process.env, toolEnv(resources, process.platform, userData));
 if (!process.env.LYNK_STUDIO_DIST) {
   const dev = resolve(HERE, '..', '..', 'studio', 'dist');
@@ -129,13 +130,21 @@ async function fromMenu(fn: () => Promise<unknown>) {
   }
 }
 
-function lynkCommand(): string {
-  return app.isPackaged ? join(process.resourcesPath, 'bin', 'lynk.cmd') : `node ${resolve(HERE, '..', '..', 'cli', 'bin', 'lynk.mjs')}`;
+/** How an agent starts `lynk`: the app's own executable in Node mode, running the bundled CLI. */
+function lynkLaunch(): { command: string; args: string[]; env?: Record<string, string>; shell: string } {
+  if (app.isPackaged) {
+    const cli = join(process.resourcesPath, 'app', 'dist', 'cli.mjs');
+    return { command: process.execPath, args: [cli], env: { ELECTRON_RUN_AS_NODE: '1' }, shell: `"${join(process.resourcesPath, 'bin', 'lynk.cmd')}"` };
+  }
+  const cli = resolve(HERE, '..', '..', 'cli', 'bin', 'lynk.mjs');
+  return { command: 'node', args: [cli], shell: `node "${cli}"` };
 }
 
 async function connectAgent() {
-  const cmd = lynkCommand();
-  const config = JSON.stringify({ mcpServers: { lynkmotion: { command: cmd, args: ['mcp'] } } }, null, 2);
+  const l = lynkLaunch();
+  const cmd = l.shell;
+  // MCP clients start the server without a shell, so the config names the executable, not lynk.cmd
+  const config = JSON.stringify({ mcpServers: { lynkmotion: { command: l.command, args: [...l.args, 'mcp'], ...(l.env ? { env: l.env } : {}) } } }, null, 2);
   const r = await dialog.showMessageBox(win!, {
     type: 'info',
     title: 'Connect an AI agent',

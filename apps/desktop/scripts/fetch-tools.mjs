@@ -22,7 +22,7 @@ export const PINNED = {
   ffmpeg: {
     version: '9.1',
     url: 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip',
-    sha256: '',
+    sha256: 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd',
   },
   whisper: {
     version: '1.9.0',
@@ -63,8 +63,13 @@ async function fetchZip(name, pin) {
   console.log(`${name} ${pin.version}: sha256 ${sum}${pin.sha256 ? ' (verified)' : ' (not pinned yet)'}`);
   const out = join(work, 'x');
   mkdirSync(out);
-  // Windows 10+ ships bsdtar, which reads zip files
-  if (process.platform === 'win32') execFileSync('tar', ['-xf', zip, '-C', out]);
+  // Windows 10+ ships bsdtar, which reads zip files. Call it by its full path:
+  // Git for Windows puts GNU tar first on PATH, and GNU tar reads "D:" as a host
+  // and cannot unpack zip files.
+  if (process.platform === 'win32') {
+    const bsdtar = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
+    execFileSync(bsdtar, ['-xf', zip, '-C', out]);
+  }
   else execFileSync('unzip', ['-q', zip, '-d', out]);
   return out;
 }

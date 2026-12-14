@@ -10,7 +10,7 @@
   "homepage": "https://github.com/studiolynknl/lynkmotion",
   "scripts": {
     "bundle": "node scripts/bundle.mjs",
-    "start": "node scripts/bundle.mjs && electron dist/main.cjs"
+    "start": "node scripts/bundle.mjs && electron ."
   },
   "dependencies": {
     "@lynkmotion/cli": "workspace:*",
@@ -23,5 +23,6 @@
     "electron": "^39.2.0",
     "electron-builder": "^26.0.12",
     "esbuild": "^0.25.0"
-  }
+  },
+  "main": "dist/main.mjs"
 }

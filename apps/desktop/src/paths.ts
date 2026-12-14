@@ -20,3 +20,18 @@ export function toolEnv(resourcesDir: string, platform: NodeJS.Platform, userDat
   if (existsSync(join(resourcesDir, 'studio', 'render.html'))) env.LYNK_STUDIO_DIST = join(resourcesDir, 'studio');
   return env;
 }
+
+/**
+ * The app's data folder (Electron's `userData`) without Electron, for the bundled `lynk` command:
+ * %APPDATA%\Lynk Motion on Windows.
+ */
+export function userDataDir(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, home: string): string {
+  if (platform === 'win32') return join(env.APPDATA ?? join(home, 'AppData', 'Roaming'), 'Lynk Motion');
+  if (platform === 'darwin') return join(home, 'Library', 'Application Support', 'Lynk Motion');
+  return join(env.XDG_CONFIG_HOME ?? join(home, '.config'), 'Lynk Motion');
+}
+
+/** Bundled tools first, but a variable the user set themselves still wins. */
+export function applyToolEnv(env: NodeJS.ProcessEnv, tools: Record<string, string>): void {
+  for (const [k, v] of Object.entries(tools)) if (!env[k]) env[k] = v;
+}

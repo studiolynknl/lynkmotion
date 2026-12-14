@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Lynk Motion</title>
+<style>
+  :root {
+    --bg0: #0d0e10; --bg1: #141619; --bg2: #1b1e22; --bg3: #24282d; --line: #262a30; --line2: #343941;
+    --text: #e9ebee; --dim: #8d939b; --faint: #5d636b; --accent: #c9f45c; --accent-ink: #11150a; --danger: #ff6b6b;
+    --mono: 'Roboto Mono', ui-monospace, Consolas, monospace; --sans: Inter, 'Segoe UI', system-ui, sans-serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg0); color: var(--text); font: 14px/1.45 var(--sans); -webkit-font-smoothing: antialiased; display: grid; place-items: center; }
+  main { width: min(880px, 92vw); display: grid; grid-template-columns: 300px 1fr; gap: 48px; align-items: start; }
+  h1 { font-size: 28px; font-weight: 650; letter-spacing: -0.02em; margin: 0 0 4px; }
+  h1 span { color: var(--accent); }
+  .version { font: 12px var(--mono); color: var(--faint); margin-bottom: 32px; }
+  .actions { display: grid; gap: 10px; }
+  button { font: inherit; color: inherit; cursor: pointer; border: 0; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .btn { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 14px 16px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--line2); text-align: left; }
+  .btn:hover:not(:disabled) { background: var(--bg3); }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.05); background: var(--accent); }
+  .btn b { font-weight: 600; }
+  .btn small { font-size: 12px; opacity: 0.75; }
+  .error { margin-top: 16px; padding: 10px 12px; border-radius: 8px; background: rgba(255, 107, 107, 0.1); color: var(--danger); font-size: 13px; word-break: break-word; }
+  h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); margin: 6px 0 12px; }
+  ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  li { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+  li:last-child { border-bottom: 0; }
+  .open { flex: 1; min-width: 0; padding: 12px 14px; background: transparent; text-align: left; display: grid; gap: 2px; }
+  .open:hover { background: var(--bg1); }
+  .name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .path { font: 11px var(--mono); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+  .forget { background: transparent; color: var(--faint); padding: 12px 14px; font-size: 16px; line-height: 1; }
+  .forget:hover { color: var(--text); }
+  .empty { color: var(--dim); padding: 28px 16px; border: 1px dashed var(--line2); border-radius: 10px; text-align: center; font-size: 13px; }
+  .hint { color: var(--faint); font-size: 12px; margin-top: 14px; }
+</style>
+</head>
+<body>
+<main data-testid="welcome">
+  <section>
+    <h1>Lynk Motion<span>.</span></h1>
+    <div class="version" id="version"></div>
+    <div class="actions">
+      <button class="btn primary" data-testid="new-project" id="new"><b>New project</b><small>Choose a folder and a name</small></button>
+      <button class="btn" data-testid="open-project" id="open"><b>Open project</b><small>A folder with a project.json</small></button>
+    </div>
+    <div class="error" id="error" data-testid="welcome-error" hidden></div>
+  </section>
+  <section>
+    <h2>Recent projects</h2>
+    <div id="recent"></div>
+    <p class="hint">A project is a folder: video, transcripts and edits live together, so you and an AI agent can work on the same files.</p>
+  </section>
+</main>
+<script>
+  const api = window.lynkDesktop;
+  const errorBox = document.getElementById('error');
+  const buttons = () => document.querySelectorAll('button');
+
+  function showError(message) {
+    errorBox.textContent = message;
+    errorBox.hidden = !message;
+  }
+
+  async function act(fn) {
+    showError('');
+    buttons().forEach((b) => (b.disabled = true));
+    try {
+      const r = await fn();
+      if (r && !r.ok && r.error) showError(r.error);
+    } finally {
+      buttons().forEach((b) => (b.disabled = false));
+    }
+  }
+
+  async function render() {
+    const info = await api.info();
+    document.getElementById('version').textContent = 'v' + info.version;
+    const box = document.getElementById('recent');
+    box.replaceChildren();
+    if (!info.recent.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'Projects you open show up here.';
+      box.append(empty);
+      return;
+    }
+    const list = document.createElement('ul');
+    for (const p of info.recent) {
+      const li = document.createElement('li');
+      const open = document.createElement('button');
+      open.className = 'open';
+      open.dataset.testid = 'recent-item';
+      open.title = p.dir;
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = p.name;
+      const path = document.createElement('span');
+      path.className = 'path';
+      path.textContent = '\u200E' + p.dir + '\u200E'; // keep the path left-to-right inside the right-aligned ellipsis
+      open.append(name, path);
+      open.addEventListener('click', () => act(() => api.openProject(p.dir)));
+      const forget = document.createElement('button');
+      forget.className = 'forget';
+      forget.title = 'Remove from this list (the folder stays)';
+      forget.setAttribute('aria-label', 'Remove ' + p.name + ' from recent projects');
+      forget.textContent = '×';
+      forget.addEventListener('click', async () => { await api.forget(p.dir); await render(); });
+      li.append(open, forget);
+      list.append(li);
+    }
+    box.append(list);
+  }
+
+  document.getElementById('new').addEventListener('click', () => act(() => api.newProject()));
+  document.getElementById('open').addEventListener('click', () => act(() => api.openProject()));
+  render();
+</script>
+</body>
+</html>

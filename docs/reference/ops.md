@@ -91,6 +91,25 @@ Move a clip in time and/or to another track.
 | `trackId` | string |  |  |
 | `mode` | "error" \| "overwrite" \| "ripple" | `"error"` | What to do when the target range is occupied: error (default), overwrite (carve existing clips) or ripple (push later clips right). |
 
+## `clip.place`
+Size and position a video or image clip: fill the frame, fit it, fit it in a box, or put it in a named corner. Sets fit, scale and x/y for you.
+
+| field | type | default | description |
+|---|---|---|---|
+| `id` | string | **required** |  |
+| `to` | "fill" \| "fit" \| object \| object | **required** |  |
+| `at` | number \| string |  | Clip-local time. Writes keyframes there instead of base values. |
+
+## `clip.align`
+Move a clip so one edge (or centre line) of its box lines up with the frame's or another clip's.
+
+| field | type | default | description |
+|---|---|---|---|
+| `id` | string | **required** |  |
+| `to` | "frame" \| string | **required** | "frame" or the id of another clip. |
+| `edge` | "left" \| "hcenter" \| "right" \| "top" \| "vcenter" \| "bottom" | **required** |  |
+| `at` | number \| string |  | Clip-local time. Writes keyframes there instead of base values. |
+
 ## `clip.trim`
 Move the left edge (start) and/or right edge (end) on the timeline. Media in-points follow. ripple shifts later clips on the track.
 

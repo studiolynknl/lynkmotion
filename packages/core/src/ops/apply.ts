@@ -8,7 +8,7 @@ import { findUnknownKey, type UnknownKey } from '../schema/unknown-keys.ts';
 import { buildCaptionPages } from '../captions.ts';
 import { parseTime } from '../time.ts';
 import { timelineWords } from '../transcript.ts';
-import type { Analysis, Clip, Keyframe, Project, Track, Transcript } from '../types.ts';
+import type { Analysis, Clip, Keyframe, Project, Track, Transcript, VisualClip } from '../types.ts';
 import {
   carveRange, EPS, overlaps, shiftFrom, snap, snapClip, sortTrack, splitClip, splitTrackAt, trimLeft, trimRight,
   type EditCtx,
@@ -16,6 +16,8 @@ import {
 import { fail, OpFailure, type OpError } from './errors.ts';
 import { OP_DEFS, OP_NAMES, type Op, type OpInput, type OpName, type OpOf } from './schema.ts';
 import { expandTemplate, TEMPLATES } from './templates.ts';
+import { alignTransform, placeTransform, transformValueAt, type TransformProp, type TransformValues } from './placement.ts';
+import { clipBox } from '../geometry.ts';
 
 export interface ApplyContext {
   transcripts?: Record<string, Transcript>;
@@ -224,6 +226,42 @@ function removeRange(st: State, s: number, e: number, ripple: boolean, trackIds?
   }
 }
 
+/** Add or replace the keyframe of `property` at clip-local time `t` (within half a frame). */
+function setKeyframe(st: State, clip: VisualClip, property: string, t: number, value: number, easing: Keyframe['easing'] = 'easeInOut') {
+  const kfs = clip.keyframes as Record<string, Keyframe[]>;
+  const list = (kfs[property] ?? []).filter((k) => Math.abs(k.t - t) > 1 / (2 * st.fps));
+  list.push({ t, value, easing });
+  list.sort((a, b) => a.t - b.t);
+  kfs[property] = list;
+}
+
+/** Clip-local time from an op's `at`, checked to lie inside the clip. */
+function localTime(st: State, clip: Clip, at: string | number): number {
+  const t = time(st, at, 'at');
+  if (t < -EPS || t > clip.duration + EPS) fail('BAD_TIME', `at ${t}s is outside clip ${clip.id} (0–${clip.duration.toFixed(3)}s, clip-local).`, '`at` is measured from the clip start.', 'at');
+  return t;
+}
+
+/**
+ * Write transform values the way the viewer does: as keyframes at `at` (clip-local), or into
+ * keyframes at 0 for properties that already have keyframes, otherwise as base values.
+ */
+function writeTransform(st: State, clip: VisualClip, values: TransformValues, at?: number) {
+  const kfs = clip.keyframes as Record<string, Keyframe[]>;
+  const keyedAtZero: string[] = [];
+  for (const [k, v] of Object.entries(values) as [TransformProp, number | undefined][]) {
+    if (v === undefined) continue;
+    if (at !== undefined) setKeyframe(st, clip, k, at, v);
+    else if (kfs[k]?.length) {
+      setKeyframe(st, clip, k, 0, v);
+      keyedAtZero.push(k);
+    } else clip.transform[k] = v;
+  }
+  if (keyedAtZero.length) {
+    st.warnings.push(`Clip ${clip.id} has keyframes on ${keyedAtZero.join(', ')}; the new value went into a keyframe at 0s. Pass \`at\` to set another moment.`);
+  }
+}
+
 type Handler<K extends OpName> = (st: State, op: OpOf<K>) => void;
 
 const HANDLERS: { [K in OpName]: Handler<K> } = {
@@ -318,6 +356,55 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
     snapClip(clip, st.fps);
     f.track.clips[f.index] = clip;
     sortTrack(f.track);
+  },
+
+  'clip.place': (st, op) => {
+    const f = getClip(st, op.id);
+    assertUnlocked(f.track);
+    const clip = f.clip;
+    if (clip.type !== 'video' && clip.type !== 'image') {
+      fail('UNSUPPORTED_CLIP', `clip.place works on video and image clips; ${clip.id} is ${clip.type}.`, 'Move other clips with clip.align or clip.update { transform: { x, y, scale } }.');
+    }
+    const media = st.p.media.find((m) => m.id === clip.mediaId);
+    if (!media) fail('NOT_FOUND', `Media ${clip.mediaId} not found.`);
+    if (!media.probe.width || !media.probe.height) fail('UNSUPPORTED_CLIP', `Media ${media.id} has no known size.`, 'Re-import it so it gets probed.');
+    const at = op.at === undefined ? undefined : localTime(st, clip, op.at);
+    const fit = op.to === 'fill' ? 'cover' : 'contain';
+    if (at !== undefined && (typeof op.to === 'string' || clip.fit !== fit)) {
+      fail('AT_NOT_ALLOWED', `clip.place ${JSON.stringify(op.to)} changes fit, which cannot be keyframed.`, 'fit changes apply to the whole clip; use clip.reframe or keyframe.set for animated framing', 'at');
+    }
+    const r = placeTransform(st.p, clip, media, op.to, transformValueAt(st.p, clip, 'rotation', at ?? 0));
+    clip.fit = r.set.fit;
+    if (r.clearPosition) {
+      const kfs = clip.keyframes as Record<string, Keyframe[]>;
+      const dropped = (['x', 'y', 'scale', 'scaleX', 'scaleY'] as const).filter((k) => kfs[k]?.length);
+      for (const k of dropped) delete kfs[k];
+      if (dropped.length) st.warnings.push(`clip.place "${op.to}" removed the ${dropped.join(', ')} keyframes of ${clip.id}.`);
+      delete clip.transform.x;
+      delete clip.transform.y;
+      Object.assign(clip.transform, r.transform);
+    } else writeTransform(st, clip, r.transform, at);
+  },
+
+  'clip.align': (st, op) => {
+    const f = getClip(st, op.id);
+    assertUnlocked(f.track);
+    const clip = f.clip;
+    if (clip.type === 'audio') fail('UNSUPPORTED_CLIP', `Clip ${clip.id} is audio.`);
+    const at = op.at === undefined ? undefined : localTime(st, clip, op.at);
+    const t = clip.start + (at ?? 0);
+    let target;
+    if (op.to === 'frame') target = { x: 0, y: 0, width: st.p.settings.width, height: st.p.settings.height };
+    else {
+      const other = getClip(st, op.to).clip;
+      if (other.type === 'audio') fail('UNSUPPORTED_CLIP', `Clip ${other.id} is audio.`, undefined, 'to');
+      const box = clipBox(st.p, other, t);
+      if (!box) fail('UNSUPPORTED_CLIP', `The size of ${other.type} clip ${other.id} is not known here.`, 'Align to "frame" or to a video, image or shape clip.', 'to');
+      target = box.bounds;
+    }
+    const v = alignTransform(st.p, clip, op.edge, target, t);
+    if (!v) fail('UNSUPPORTED_CLIP', `The size of ${clip.type} clip ${clip.id} is not known here, so it cannot be aligned by its edges.`, 'Position text and captions with clip.update { transform: { x, y, anchorX, anchorY } }.');
+    writeTransform(st, clip, v, at);
   },
 
   'clip.move': (st, op) => {
@@ -554,12 +641,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
     const f = getClip(st, op.clipId);
     if (!('keyframes' in f.clip)) fail('INVALID', `Clip ${op.clipId} (${f.clip.type}) has no keyframes.`);
     assertUnlocked(f.track);
-    const t = time(st, op.t, 't');
-    const kfs = f.clip.keyframes as Record<string, Keyframe[]>;
-    const list = (kfs[op.property] ?? []).filter((k) => Math.abs(k.t - t) > 1 / (2 * st.fps));
-    list.push({ t, value: op.value, easing: op.easing ?? 'easeInOut' });
-    list.sort((a, b) => a.t - b.t);
-    kfs[op.property] = list;
+    setKeyframe(st, f.clip, op.property, time(st, op.t, 't'), op.value, op.easing ?? 'easeInOut');
   },
 
   'keyframe.remove': (st, op) => {

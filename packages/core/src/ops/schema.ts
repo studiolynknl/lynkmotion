@@ -6,6 +6,10 @@ import { MediaAssetSchema } from '../schema/project.ts';
 
 const Time = z.union([z.number(), z.string()]).describe('Seconds (1.5), "1.5s", timecode "00:00:01:15" or "m:ss.s".');
 const Mode = z.enum(['error', 'overwrite', 'ripple']).describe('What to do when the target range is occupied: error (default), overwrite (carve existing clips) or ripple (push later clips right).');
+const REGIONS = ['top-left', 'top', 'top-right', 'left', 'center', 'right', 'bottom-left', 'bottom', 'bottom-right'] as const;
+const Region = z.enum(REGIONS);
+const Rect = z.object({ x: z.number(), y: z.number(), width: z.number().gt(0), height: z.number().gt(0) }).describe('Rectangle in project pixels (x, y = top-left corner).');
+const At = Time.describe('Clip-local time. Writes keyframes there instead of base values.');
 const ClipInput = z.record(z.string(), z.unknown()).describe('A clip object (see Clip types). `id` and `start` are optional; media clips default to the remaining source duration, others to 3 s.');
 
 export const OP_DEFS = {
@@ -22,6 +26,25 @@ export const OP_DEFS = {
   'clip.add': z.object({ trackId: z.string(), clip: ClipInput, mode: Mode.default('error') }).describe('Add a clip to a track.'),
   'clip.update': z.object({ id: z.string(), set: z.record(z.string(), z.unknown()) }).describe('Deep-merge fields into a clip. Arrays are replaced; null deletes a field. Cannot change id or type.'),
   'clip.move': z.object({ id: z.string(), start: Time.optional(), trackId: z.string().optional(), mode: Mode.default('error') }).describe('Move a clip in time and/or to another track.'),
+  'clip.place': z.object({
+    id: z.string(),
+    to: z.union([
+      z.enum(['fill', 'fit']).describe('fill = cover the viewport (fit "cover"), fit = show all of it (fit "contain"). Both reset scale and position.'),
+      z.object({ box: Rect, align: Region.default('center').describe('Where the picture sits inside the box when their shapes differ.') }).describe('Fit inside this rectangle.'),
+      z.object({
+        region: Region,
+        size: z.number().gt(0).max(1).describe('Width as a fraction of the viewport (default: frame) width.'),
+        margin: z.number().min(0).max(0.5).default(0.04).describe('Distance from the named edges, as a fraction of the viewport width.'),
+      }).describe('Picture-in-picture by name, e.g. { region: "top-right", size: 0.33 }.'),
+    ]),
+    at: At.optional(),
+  }).describe('Size and position a video or image clip: fill the frame, fit it, fit it in a box, or put it in a named corner. Sets fit, scale and x/y for you.'),
+  'clip.align': z.object({
+    id: z.string(),
+    to: z.union([z.literal('frame'), z.string()]).describe('"frame" or the id of another clip.'),
+    edge: z.enum(['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom']),
+    at: At.optional(),
+  }).describe("Move a clip so one edge (or centre line) of its box lines up with the frame's or another clip's."),
   'clip.trim': z.object({ id: z.string(), start: Time.optional(), end: Time.optional(), ripple: z.boolean().default(false) }).describe('Move the left edge (start) and/or right edge (end) on the timeline. Media in-points follow. ripple shifts later clips on the track.'),
   'clip.split': z.object({ id: z.string(), at: Time }).describe('Split a clip at a timeline time. Creates the right part as a new clip.'),
   'clip.remove': z.object({ id: z.string(), ripple: z.boolean().default(false) }).describe('Delete a clip. ripple closes the gap on its track.'),

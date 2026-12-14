@@ -8,3 +8,5 @@ export * from './animation-math.ts';
 export * from './transcript.ts';
 export * from './captions.ts';
 export * from './ops/index.ts';
+export * from './context.ts';
+export * from './reference.ts';

@@ -1,10 +1,10 @@
 # The desktop app
 
-Lynk Motion ships as a Windows app built with Electron. It is the same editor as `lynk studio`, with FFmpeg, Chromium (the headless shell that renders export frames) and whisper.cpp bundled, so nothing else has to be installed. The installed app updates itself from the releases of this repository.
+Lynk Motion ships as a desktop app for Windows and for macOS on Apple Silicon, built with Electron. It is the same editor as `lynk studio`, with FFmpeg, Chromium (the headless shell that renders export frames) and whisper.cpp bundled, so nothing else has to be installed. The installed app updates itself from the releases of this repository.
 
 The code is in `apps/desktop`. The design is in [docs/superpowers/specs/2026-12-14-windows-desktop-app-design.md](superpowers/specs/2026-12-14-windows-desktop-app-design.md).
 
-## Installing
+## Installing on Windows
 
 Download `Lynk-Motion-Setup-<version>.exe` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest) and run it. It installs for the current user, by default in `%LOCALAPPDATA%\Programs\Lynk Motion`, and needs no administrator rights. You can choose another folder during setup.
 
@@ -12,13 +12,29 @@ The installer is not code-signed yet, so Windows SmartScreen shows "Windows prot
 
 Settings, recent projects, logs and downloaded whisper models live in `%APPDATA%\Lynk Motion`. Uninstalling leaves that folder and your projects alone.
 
+## Installing on macOS
+
+The Mac app runs on Apple Silicon (M1 and later) with macOS 12 or newer; there is no build for Intel Macs. Download `Lynk-Motion-<version>-arm64.dmg` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest), open it and drag **Lynk Motion** to **Applications**.
+
+Until the app is signed with an Apple Developer ID, macOS refuses to open it the first time ("Apple could not verify…"). Click **Done**, open **System Settings → Privacy & Security**, scroll to the message about Lynk Motion and click **Open Anyway**. macOS asks once more; after that the app opens normally. If the app opens but importing or exporting fails because macOS blocks one of the bundled tools, remove the download mark from the whole app in Terminal:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Lynk Motion.app"
+```
+
+Settings, recent projects, logs and downloaded whisper models live in `~/Library/Application Support/Lynk Motion`. Deleting the app leaves that folder and your projects alone.
+
 ## Updates
 
 On every start the app checks the GitHub releases of this repository. When a newer version exists it downloads it in the background and installs it when you close the app; a dialog offers to restart straight away. **Help → Check for updates** does the same check on demand and tells you the result.
 
 Only published releases count. Drafts and pre-releases are invisible to the updater.
 
+On macOS this needs a signed app: macOS only installs an update signed by the same developer. A Mac build without a Developer ID (see [Signing the Mac app](#signing-the-mac-app)) still checks on start, but offers to open the releases page instead of downloading. Install the new version by replacing the app in **Applications**; your settings and projects stay.
+
 ## What is in the app
+
+On Windows:
 
 ```
 Lynk Motion\
@@ -33,9 +49,18 @@ Lynk Motion\
     bin\lynk.cmd      the lynk command for terminals and agents
 ```
 
+On macOS the same folders sit inside the app bundle, and the tools have no `.exe`:
+
+```
+Lynk Motion.app/Contents/
+  MacOS/Lynk Motion
+  Resources/app/  Resources/studio/  Resources/tools/{ffmpeg,chromium,whisper}/
+  Resources/bin/lynk   the lynk command (a shell script)
+```
+
 At start the app points the engine at the bundled tools through `LYNK_FFMPEG`, `LYNK_FFPROBE`, `LYNK_CHROMIUM_PATH`, `LYNK_WHISPER_BIN` and `LYNK_STUDIO_DIST`. A variable you set yourself wins, so you can use your own FFmpeg build.
 
-Local transcription uses whisper.cpp. The model is downloaded once, the first time you transcribe, into `%APPDATA%\Lynk Motion\whisper-models` (`LYNK_WHISPER_MODELS`): `base.en` for English and `base` for other languages, about 150 MB each. Pass `--model small` or another whisper.cpp model name to `lynk transcribe` for a different one. The API providers (OpenAI, Deepgram, ElevenLabs) work as described in the README, with their keys set as Windows environment variables.
+Local transcription uses whisper.cpp. The model is downloaded once, the first time you transcribe, into `%APPDATA%\Lynk Motion\whisper-models` (`LYNK_WHISPER_MODELS`): `base.en` for English and `base` for other languages, about 150 MB each. Pass `--model small` or another whisper.cpp model name to `lynk transcribe` for a different one. The API providers (OpenAI, Deepgram, ElevenLabs) work as described in the README, with their keys set as environment variables.
 
 Face detection runs offline too. The model and its WebAssembly files ship inside `studio\mediapipe`, and the bundled Chromium runs them on import; no files are downloaded and no frames leave the machine. Set `LYNK_FACES=0` to skip it.
 
@@ -55,6 +80,8 @@ Face detection runs offline too. The model and its WebAssembly files ship inside
 }
 ```
 
+On a Mac the command is `/Applications/Lynk Motion.app/Contents/MacOS/Lynk Motion` and the first argument `/Applications/Lynk Motion.app/Contents/Resources/app/dist/cli.mjs`; the dialog shows the right paths for your installation.
+
 `ELECTRON_RUN_AS_NODE=1` makes the app's executable behave as Node.js, so agents need no separate Node installation. Paste the block into Claude Desktop's configuration, or the equivalent of another MCP client. Add a project folder after `"mcp"` to open that project for the agent, or let the agent pass one per call.
 
 For terminals, `resources\bin\lynk.cmd` is the full `lynk` CLI. Add the `bin` folder to your `PATH` to type `lynk` anywhere:
@@ -62,6 +89,13 @@ For terminals, `resources\bin\lynk.cmd` is the full `lynk` CLI. Add the `bin` fo
 ```bat
 lynk init "%USERPROFILE%\Videos\my reel" --name "My reel"
 lynk context "%USERPROFILE%\Videos\my reel"
+```
+
+On a Mac, `Contents/Resources/bin/lynk` does the same. An alias in `~/.zshrc` makes it available as `lynk`:
+
+```bash
+alias lynk="'/Applications/Lynk Motion.app/Contents/Resources/bin/lynk'"
+lynk context ~/Movies/"my reel"
 ```
 
 An agent and the app can work on the same project at the same time. Edits from the agent appear in the open window, and undo is shared.
@@ -80,14 +114,15 @@ To build an installer:
 
 ```bash
 pnpm --filter @lynkmotion/desktop fetch-tools
-pnpm --filter @lynkmotion/desktop dist:win
+pnpm --filter @lynkmotion/desktop dist:win   # on Windows
+pnpm --filter @lynkmotion/desktop dist:mac   # on an Apple Silicon Mac
 ```
 
-`fetch-tools` runs on Windows only. It downloads the pinned FFmpeg and whisper.cpp builds, checks their SHA-256 against the values in `apps/desktop/scripts/fetch-tools.mjs`, and installs the Chromium headless shell that matches playwright-core. The installer lands in `apps/desktop/release`. On Linux, `fetch-tools --from-system` links your own tools instead and `dist:dir` builds an unpacked app, which is enough to test the packaging.
+`fetch-tools` runs on Windows and macOS. On Windows it downloads the pinned FFmpeg and whisper.cpp builds and checks their SHA-256 against `PINNED` in `apps/desktop/scripts/fetch-tools.mjs`. On macOS, where neither project publishes a build, it compiles FFmpeg (with x264) and whisper.cpp from the source pinned in `PINNED_SOURCE`, linked so they need nothing but macOS itself; that takes about ten minutes and needs the Xcode command line tools, CMake and pkg-config. Both install the Chromium headless shell that matches playwright-core. The installers land in `apps/desktop/release`. On Linux, `fetch-tools --from-system` links your own tools instead and `dist:dir` builds an unpacked app, which is enough to test the packaging.
 
 The desktop tests are part of `pnpm test`: `apps/desktop/test/app.e2e.test.ts` drives the real app with Playwright (under Xvfb on Linux), `cli.test.ts` runs the bundled CLI the way an installed copy does, and `packaging.test.ts` checks the installer and updater settings.
 
-To update a bundled tool, change its `url` and `version` in `PINNED`, set `sha256` to an empty string, run the Release workflow by hand, and copy the hash it prints into `sha256`.
+To update a bundled tool on Windows, change its `url` and `version` in `PINNED`, set `sha256` to an empty string, run the Release workflow by hand, and copy the hash it prints into `sha256`. For macOS, change the FFmpeg tarball and its SHA-256, or the x264 and whisper.cpp commits, in `PINNED_SOURCE`.
 
 ## Releasing
 
@@ -100,12 +135,26 @@ git tag v0.2.0 origin/main
 git push origin v0.2.0
 ```
 
-The Release workflow creates a **draft** release with the installer, its `.blockmap` and `latest.yml`. Check the draft on GitHub, edit the notes, and publish it.
+The Release workflow creates a **draft** release with the Windows installer, the Mac `.dmg` and `.zip`, their `.blockmap` files, `latest.yml` and `latest-mac.yml`. Check the draft on GitHub, edit the notes, and publish it.
 
-**On GitHub's website.** Under **Releases**, choose **Draft a new release**. Type `v0.2.0` as the tag, pick **Create new tag: v0.2.0 on publish** with target `main`, write the title and notes, and click **Publish release**. Publishing starts the Release workflow, which adds the three files to your release and leaves its title, notes and status alone. Saving the release as a draft starts nothing, so nothing is built until you publish.
+**On GitHub's website.** Under **Releases**, choose **Draft a new release**. Type `v0.2.0` as the tag, pick **Create new tag: v0.2.0 on publish** with target `main`, write the title and notes, and click **Publish release**. Publishing starts the Release workflow, which adds the files to your release and leaves its title, notes and status alone. Saving the release as a draft starts nothing, so nothing is built until you publish.
 
-Either way, the workflow (`.github/workflows/release.yml`) builds the installer on Windows and smoke-tests the packaged app (the unpacked copy the installer is made from) with the system FFmpeg and Chromium out of reach: it creates a project, imports media, transcribes it with the bundled whisper.cpp and exports an MP4. Only when that passes are the files attached. Installed apps pick up a release once it is published and has its files, on their next start. With the website route that is about 10 minutes after you click Publish.
+Either way, the workflow (`.github/workflows/release.yml`) builds the Windows installer on Windows and the Mac app on an Apple Silicon Mac, and smoke-tests each packaged app with the system FFmpeg and Chromium out of reach: it creates a project, imports media (with face detection), transcribes it with the bundled whisper.cpp and exports an MP4. Only when both pass are the files attached, by one job, so the two builds never race to create the release. Installed apps pick up a release once it is published and has its files, on their next start. With the website route that is about 10 minutes after you click Publish.
 
-The workflow stops when the tag does not match the version in `package.json`. A release published on the website then stays without files: delete the release and its tag, fix the version, and publish again. Started by hand (**Actions → Release → Run workflow**), the workflow builds and tests without touching any release and keeps the installer as a run artifact.
+The workflow stops when the tag does not match the version in `package.json`. A release published on the website then stays without files: delete the release and its tag, fix the version, and publish again. Started by hand (**Actions → Release → Run workflow**), the workflow builds and tests without touching any release and keeps the installers as run artifacts.
 
-The workflow never replaces files a release already has: once a release has its `latest.yml`, later runs for that tag stop straight away. Never change or delete those files by hand either: installed apps compare against `latest.yml` and the blockmap to download only what changed.
+The workflow never replaces files a release already has: once a release has both `latest.yml` and `latest-mac.yml`, later runs for that tag stop straight away. Never change or delete those files by hand either: installed apps compare against `latest.yml` and the blockmap to download only what changed.
+
+## Signing the Mac app
+
+Without signing secrets the workflow signs the Mac app ad hoc: it runs after the **Open Anyway** step above, and it announces updates instead of installing them. With an Apple Developer account (Developer Program membership) add these repository secrets under **Settings → Secrets and variables → Actions**:
+
+| Secret | What it is |
+| --- | --- |
+| `MAC_CSC_LINK` | A **Developer ID Application** certificate with its private key, exported from Keychain Access as `.p12` and encoded with `base64 -i cert.p12` |
+| `MAC_CSC_KEY_PASSWORD` | The password you gave the `.p12` |
+| `APPLE_ID` | The Apple ID of the developer account |
+| `APPLE_APP_SPECIFIC_PASSWORD` | An app-specific password for that Apple ID, made at account.apple.com |
+| `APPLE_TEAM_ID` | The team ID shown under Membership details at developer.apple.com |
+
+With the first two the app is signed with hardened runtime; with all five it is notarized as well, so it opens without any warning and installs its own updates. A Mac that has an ad hoc build installed does not update itself to a signed build: install the first signed version by hand.

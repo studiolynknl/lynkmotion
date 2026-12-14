@@ -1,0 +1,112 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  ProjectStore, parseDeepgram, parseElevenLabs, parseOpenAI, parseSubtitles, parseTranscriptJson, parseWhisperCppJson,
+  resolveProvider, toTranscript, transcribeMedia, whisperLocalProvider, removeBgProvider,
+} from '../src/index.ts';
+import { speechVideo, tempDir, testMedia } from './fixtures.ts';
+
+describe('provider response parsing', () => {
+  it('openai: restores punctuation from the segment text', () => {
+    const r = parseOpenAI({ language: 'english', text: 'Hello, world. Bye!', words: [{ word: 'Hello', start: 0, end: 0.4 }, { word: 'world', start: 0.5, end: 0.9 }, { word: 'Bye', start: 1.2, end: 1.5 }] });
+    expect(r.words.map((w) => w.text)).toEqual(['Hello,', 'world.', 'Bye!']);
+  });
+
+  it('deepgram: punctuated words and speakers', () => {
+    const r = parseDeepgram({ results: { channels: [{ detected_language: 'nl', alternatives: [{ words: [{ word: 'hallo', punctuated_word: 'Hallo,', start: 0.1, end: 0.4, confidence: 0.9, speaker: 1 }] }] }] } });
+    expect(r).toEqual({ language: 'nl', words: [{ text: 'Hallo,', start: 0.1, end: 0.4, confidence: 0.9, speaker: 'S1' }] });
+  });
+
+  it('elevenlabs: keeps only word tokens', () => {
+    const r = parseElevenLabs({ language_code: 'en', words: [{ text: 'Hi', start: 0, end: 0.2, type: 'word' }, { text: ' ', start: 0.2, end: 0.3, type: 'spacing' }, { text: '(laughs)', start: 0.3, end: 0.8, type: 'audio_event' }] });
+    expect(r.words.map((w) => w.text)).toEqual(['Hi']);
+  });
+
+  it('whisper.cpp JSON: one segment per word, milliseconds', () => {
+    const r = parseWhisperCppJson({ result: { language: 'en' }, transcription: [{ offsets: { from: 0, to: 320 }, text: ' Hello' }, { offsets: { from: 320, to: 600 }, text: ' [BLANK_AUDIO]' }] });
+    expect(r.words).toEqual([{ text: 'Hello', start: 0, end: 0.32 }]);
+  });
+
+  it('SRT/VTT: cues are split into evenly timed words', () => {
+    const srt = '1\n00:00:01,000 --> 00:00:02,000\nHello big world\n\n2\n00:00:03,000 --> 00:00:03,500\n<i>Bye</i>\n';
+    const r = parseSubtitles(srt);
+    expect(r.words.map((w) => w.text)).toEqual(['Hello', 'big', 'world', 'Bye']);
+    expect(r.words[0].start).toBe(1);
+    expect(r.words[2].end).toBeLessThanOrEqual(2);
+    expect(r.words[3].start).toBe(3);
+    expect(parseSubtitles('WEBVTT\n\n00:01.000 --> 00:02.000\nHi there').words).toHaveLength(2);
+  });
+
+  it('transcript JSON import accepts several shapes', () => {
+    expect(parseTranscriptJson({ words: [{ word: 'a', start: 0, end: 1 }] }).words[0].text).toBe('a');
+    expect(() => parseTranscriptJson({ foo: 1 })).toThrow(/Unrecognised/);
+  });
+
+  it('assigns stable word ids', () => {
+    const t = toTranscript('m_abcdefgh', { words: [{ text: 'x', start: 0.1234, end: 0.2 }] }, 'test');
+    expect(t.words[0].id).toBe('w_abcd0000');
+    expect(t.words[0].start).toBe(0.123);
+  });
+});
+
+describe('provider selection and errors', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('names the missing env var', async () => {
+    const old = process.env.REMOVEBG_API_KEY;
+    delete process.env.REMOVEBG_API_KEY;
+    await expect(removeBgProvider.cutout('x.png', tempDir())).rejects.toThrow(/REMOVEBG_API_KEY/);
+    if (old) process.env.REMOVEBG_API_KEY = old;
+  });
+
+  it('rejects unknown provider names with the options', async () => {
+    await expect(resolveProvider('nope')).rejects.toThrow(/whisper, openai, deepgram, elevenlabs/);
+  });
+
+  it('openai provider sends a multipart request and maps the answer', async () => {
+    process.env.OPENAI_API_KEY = 'test-key';
+    const calls: { url: string; init: RequestInit }[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ language: 'en', text: 'Hi.', words: [{ word: 'Hi', start: 0, end: 0.3 }] }), { status: 200 });
+    });
+    const dir = tempDir();
+    const audio = join(dir, 'a.mp3');
+    writeFileSync(audio, 'fake');
+    const { openaiProvider } = await import('../src/index.ts');
+    const r = await openaiProvider.transcribe(audio, {});
+    expect(calls[0].url).toMatch(/audio\/transcriptions$/);
+    expect((calls[0].init.headers as Record<string, string>).Authorization).toBe('Bearer test-key');
+    expect((calls[0].init.body as FormData).getAll('timestamp_granularities[]')).toContain('word');
+    expect(r.words[0].text).toBe('Hi.');
+    delete process.env.OPENAI_API_KEY;
+  });
+});
+
+const localWhisper = await whisperLocalProvider.available();
+
+describe('transcribeMedia', () => {
+  it('imports an SRT as the transcript of a media asset', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, {});
+    const a = await s.importMedia(testMedia().talk, { analyze: false });
+    const srt = join(dir, 'c.srt');
+    writeFileSync(srt, '1\n00:00:00,500 --> 00:00:01,500\nHallo daar\n');
+    const t = await transcribeMedia(s, a.id, { from: srt });
+    expect(t.words.map((w) => w.text)).toEqual(['Hallo', 'daar']);
+    expect(s.transcripts[a.id].provider).toBe('import:srt');
+  });
+
+  it.runIf(localWhisper)('transcribes real speech locally with word timestamps', async () => {
+    const s = await ProjectStore.init(tempDir(), {});
+    const a = await s.importMedia(speechVideo(), { analyze: false });
+    const t = await transcribeMedia(s, a.id, { provider: 'whisper', language: 'en' });
+    const text = t.words.map((w) => w.text.toLowerCase()).join(' ');
+    expect(text).toMatch(/hello/);
+    expect(text).toMatch(/better reels/);
+    const tips = t.words.find((w) => /better/i.test(w.text))!;
+    expect(tips.start).toBeGreaterThan(3); // after the first sentence + 1.5 s pause
+    for (let i = 1; i < t.words.length; i++) expect(t.words[i].start).toBeGreaterThanOrEqual(t.words[i - 1].start);
+  });
+});

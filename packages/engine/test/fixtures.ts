@@ -43,3 +43,18 @@ export function testMedia() {
 export function tempDir(prefix = 'lynk-') {
   return mkdtempSync(join(tmpdir(), prefix));
 }
+
+/** Synthetic speech (ffmpeg flite) with a pause, 16 kHz, plus a matching 1080x1920 video. */
+export function speechVideo() {
+  mkdirSync(CACHE, { recursive: true });
+  const out = join(CACHE, 'speech.mp4');
+  if (!existsSync(out)) {
+    const a = join(CACHE, 'speech-a.wav');
+    const b = join(CACHE, 'speech-b.wav');
+    ff(['-f', 'lavfi', '-i', "flite=text='Hello everyone. Welcome to Lynk Motion.':voice=slt", '-ar', '48000', a]);
+    ff(['-f', 'lavfi', '-i', "flite=text='Today I will show you three tips for better reels.':voice=slt", '-ar', '48000', b]);
+    ff(['-i', a, '-f', 'lavfi', '-t', '1.5', '-i', 'anullsrc=r=48000:cl=mono', '-i', b, '-filter_complex', '[0:a][1:a][2:a]concat=n=3:v=0:a=1[a]', '-map', '[a]', join(CACHE, 'speech.wav')]);
+    ff(['-f', 'lavfi', '-i', 'testsrc2=size=1080x1920:rate=30', '-i', join(CACHE, 'speech.wav'), '-shortest', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', out]);
+  }
+  return out;
+}

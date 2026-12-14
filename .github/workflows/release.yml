@@ -1,0 +1,111 @@
+name: Release
+
+# Builds the Windows installer, tests the packaged app, and puts the files the app's updater reads
+# (installer, blockmap, latest.yml) in a DRAFT GitHub release. Publishing the draft makes the
+# update available to everyone who has the app installed.
+#
+# Release: bump "version" in apps/desktop/package.json, commit, then push a tag v<version>.
+# Started by hand (Actions → Release → Run workflow) it only builds and tests: the installer is
+# attached to the run as an artifact.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Check the version
+        id: version
+        run: |
+          v=$(node -p "require('./apps/desktop/package.json').version")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$v" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match apps/desktop/package.json version $v"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the studio
+        run: pnpm build
+
+      - name: Fetch the bundled tools (FFmpeg, Chromium, whisper.cpp)
+        run: pnpm --filter @lynkmotion/desktop fetch-tools
+
+      - name: Build the installer
+        run: pnpm --filter @lynkmotion/desktop dist:win
+
+      - name: Smoke test the packaged app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = Resolve-Path 'apps/desktop/release/win-unpacked'
+          $lynk = Join-Path $app 'resources/bin/lynk.cmd'
+          $tools = Join-Path $app 'resources/tools'
+          $ffmpeg = Join-Path $tools 'ffmpeg/ffmpeg.exe'
+          $ffprobe = Join-Path $tools 'ffmpeg/ffprobe.exe'
+          # a folder with a space, like most Windows user folders
+          $work = Join-Path $env:RUNNER_TEMP 'smoke test'
+          New-Item -ItemType Directory -Force $work | Out-Null
+          # no system FFmpeg or Chromium: the app must use its own
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'ffmpeg|chocolatey' }) -join ';'
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP 'no-browsers'
+          function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed (exit $LASTEXITCODE)" } }
+
+          & $ffmpeg -v error -f lavfi -i 'testsrc2=size=1080x1920:rate=30:duration=2' -f lavfi -i 'sine=frequency=440:duration=2' -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest (Join-Path $work 'talk.mp4'); Check 'make test video'
+          $reel = Join-Path $work 'Mijn reel'
+          & $lynk init $reel --name 'Mijn reel'; Check 'lynk init'
+          $media = (& $lynk import $reel (Join-Path $work 'talk.mp4') --json | ConvertFrom-Json)[0].id; Check 'lynk import'
+          $track = (Get-Content (Join-Path $reel 'project.json') -Raw | ConvertFrom-Json).tracks[0].id
+          $ops = Join-Path $work 'ops.json'
+          ConvertTo-Json -Depth 5 -InputObject @(@{ op = 'clip.add'; trackId = $track; clip = @{ type = 'video'; mediaId = $media; start = 0 } }) | Set-Content $ops
+          & $lynk ops $reel --file $ops; Check 'lynk ops'
+          & $lynk providers --json; Check 'lynk providers'
+          & $lynk transcribe $reel all --provider whisper --language en; Check 'lynk transcribe (bundled whisper.cpp)'
+          $out = (& $lynk export $reel --json | ConvertFrom-Json).file; Check 'lynk export'
+          $probe = & $ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,color_primaries -of json $out | ConvertFrom-Json
+          $v = $probe.streams[0]
+          Write-Host "export: $out — $($v.codec_name) $($v.width)x$($v.height) $($v.color_primaries)"
+          if ($v.codec_name -ne 'h264' -or $v.width -ne 1080 -or $v.height -ne 1920 -or $v.color_primaries -ne 'bt709') { throw 'unexpected export' }
+
+      - name: Keep the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: lynk-motion-${{ steps.version.outputs.version }}-windows
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.exe.blockmap
+            apps/desktop/release/latest.yml
+          if-no-files-found: error
+
+      - name: Draft the GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd apps/desktop/release
+          gh release create "$GITHUB_REF_NAME" --draft --title "Lynk Motion ${{ steps.version.outputs.version }}" --generate-notes \
+            *.exe *.exe.blockmap latest.yml

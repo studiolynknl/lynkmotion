@@ -1,0 +1,28 @@
+{
+  "appId": "nl.studiolynk.lynkmotion",
+  "productName": "Lynk Motion",
+  "copyright": "Copyright © Studio Lynk",
+  "asar": false,
+  "directories": { "output": "../release", "buildResources": "../build-resources" },
+  "files": ["dist/**/*", "node_modules/**/*", "package.json"],
+  "extraResources": [
+    { "from": "../vendor/tools", "to": "tools" },
+    { "from": "../../studio/dist", "to": "studio" },
+    { "from": "../resources/bin", "to": "bin" }
+  ],
+  "win": {
+    "target": [{ "target": "nsis", "arch": ["x64"] }],
+    "artifactName": "Lynk-Motion-Setup-${version}.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Lynk Motion",
+    "deleteAppDataOnUninstall": false
+  },
+  "linux": { "target": ["dir"], "category": "Video" },
+  "publish": [{ "provider": "github", "owner": "studiolynknl", "repo": "lynkmotion", "releaseType": "draft" }]
+}

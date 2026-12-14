@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b1e22"/>
+      <stop offset="1" stop-color="#0d0e10"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)"/>
+  <rect x="16.5" y="16.5" width="479" height="479" rx="107.5" fill="none" stroke="#343941" stroke-width="1"/>
+  <!-- L as a timeline: a vertical playhead and a horizontal track -->
+  <path d="M156 118 h64 v214 h142 v62 H156 Z" fill="#e9ebee"/>
+  <circle cx="380" cy="146" r="38" fill="#c9f45c"/>
+</svg>

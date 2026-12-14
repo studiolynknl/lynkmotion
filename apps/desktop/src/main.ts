@@ -9,7 +9,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { applyToolEnv, toolEnv } from './paths.ts';
 import { addRecent, loadSettings, removeRecent } from './settings.ts';
-import { startUpdates, type UpdateEvent, type Updater } from './updates.ts';
+import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
 import type { StudioServer } from '../../cli/src/server.ts';
 
 const HERE = import.meta.dirname;
@@ -174,8 +174,8 @@ async function onUpdate(e: UpdateEvent) {
     });
     if (r.response === 0) {
       await stopServer();
-      const { autoUpdater } = await import('electron-updater');
-      autoUpdater.quitAndInstall();
+      const updater = (await loadAutoUpdater()) as Updater & { quitAndInstall(): void };
+      updater.quitAndInstall();
     }
   } else if (e.type === 'none' && e.manual) {
     await dialog.showMessageBox(win, { type: 'info', message: `You have the latest version (${app.getVersion()}).` });
@@ -320,8 +320,11 @@ if (!app.requestSingleInstanceLock()) {
     buildMenu();
     createWindow();
     if (app.isPackaged) {
-      const { autoUpdater } = await import('electron-updater');
-      updates = startUpdates({ updater: autoUpdater as unknown as Updater, isPackaged: true, notify: (e) => void onUpdate(e) });
+      try {
+        updates = startUpdates({ updater: await loadAutoUpdater(), isPackaged: true, notify: (e) => void onUpdate(e) });
+      } catch (e) {
+        log(`updates unavailable: ${(e as Error).stack ?? e}`);
+      }
     }
   });
 

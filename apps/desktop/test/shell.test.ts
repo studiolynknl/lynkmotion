@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { addRecent, loadSettings, removeRecent } from '../src/settings.ts';
 import { toolEnv } from '../src/paths.ts';
-import { startUpdates, type UpdateEvent } from '../src/updates.ts';
+import { loadAutoUpdater, startUpdates, type UpdateEvent } from '../src/updates.ts';
 
 function project(name: string) {
   const dir = join(tempDir(), name);
@@ -117,5 +117,18 @@ describe('updates', () => {
     events.length = 0;
     await u.check({ manual: true });
     expect(events).toEqual([{ type: 'error', message: 'rate limited', manual: true }]);
+  });
+});
+
+describe('loading electron-updater from the ES module bundle', () => {
+  it('finds autoUpdater on the CommonJS default export, where Node puts it', async () => {
+    const updater = new FakeUpdater();
+    // electron-updater defines autoUpdater as a getter, which Node cannot see as a named export
+    expect(await loadAutoUpdater(async () => ({ default: { autoUpdater: updater } }))).toBe(updater);
+    expect(await loadAutoUpdater(async () => ({ autoUpdater: updater }))).toBe(updater);
+  });
+
+  it('says what is wrong when the package has no autoUpdater', async () => {
+    await expect(loadAutoUpdater(async () => ({ default: {} }))).rejects.toThrow(/electron-updater/);
   });
 });

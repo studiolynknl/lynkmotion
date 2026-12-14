@@ -10,7 +10,10 @@
   "homepage": "https://github.com/studiolynknl/lynkmotion",
   "scripts": {
     "bundle": "node scripts/bundle.mjs",
-    "start": "node scripts/bundle.mjs && electron ."
+    "start": "node scripts/bundle.mjs && electron .",
+    "fetch-tools": "node scripts/fetch-tools.mjs",
+    "dist:win": "node scripts/package.mjs --win",
+    "dist:dir": "node scripts/package.mjs --dir"
   },
   "dependencies": {
     "@lynkmotion/cli": "workspace:*",

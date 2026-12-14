@@ -45,3 +45,14 @@ export function startUpdates(opts: { updater: Updater; isPackaged: boolean; noti
   }
   return { check };
 }
+
+/**
+ * electron-updater's autoUpdater. The package is CommonJS and defines autoUpdater as a getter, so
+ * from an ES module it is found on the default export.
+ */
+export async function loadAutoUpdater(importer: () => Promise<unknown> = () => import('electron-updater')): Promise<Updater> {
+  const mod = (await importer()) as { autoUpdater?: Updater; default?: { autoUpdater?: Updater } };
+  const updater = mod.autoUpdater ?? mod.default?.autoUpdater;
+  if (!updater) throw new Error('electron-updater did not provide autoUpdater');
+  return updater;
+}

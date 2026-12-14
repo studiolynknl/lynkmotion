@@ -123,6 +123,17 @@ Choose what part of a filled (fit "cover") clip is visible: centre a source poin
 | `pick` | object |  | With follow: start from the face nearest this source point, e.g. the person on the right. |
 | `smooth` | number (0…) | `0.5` | With follow: smoothing window in seconds. |
 
+## `layout.apply`
+Lay out landscape footage in the frame (e.g. a vertical one). Give exactly one of ids or track. Returns the changed and created clip ids (and the new track) in `created`.
+
+| field | type | default | description |
+|---|---|---|---|
+| `ids` | string[] |  | Clips to lay out. |
+| `track` | string |  | Or: every video clip on this track (works on footage that is already cut). |
+| `layout` | "fill" \| "fit-blur" \| "fit-color" \| "stacked" | **required** | fill = cover the frame; fit-blur = fit with a blurred copy behind; fit-color = fit on a colour; stacked = top and bottom halves showing two parts of the same shot. |
+| `color` | string |  | fit-color: the colour (default black). |
+| `focus` | object[] \| "faces" |  |  |
+
 ## `clip.trim`
 Move the left edge (start) and/or right edge (end) on the timeline. Media in-points follow. ripple shifts later clips on the track.
 

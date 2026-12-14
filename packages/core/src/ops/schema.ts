@@ -57,6 +57,16 @@ export const OP_DEFS = {
     pick: z.object({ x: z.number(), y: z.number() }).optional().describe('With follow: start from the face nearest this source point, e.g. the person on the right.'),
     smooth: z.number().min(0).default(0.5).describe('With follow: smoothing window in seconds.'),
   }).describe('Choose what part of a filled (fit "cover") clip is visible: centre a source point or a face, or follow a face. Never leaves the viewport uncovered. Give exactly one of focus or follow.'),
+  'layout.apply': z.object({
+    ids: z.array(z.string()).min(1).optional().describe('Clips to lay out.'),
+    track: z.string().optional().describe('Or: every video clip on this track (works on footage that is already cut).'),
+    layout: z.enum(['fill', 'fit-blur', 'fit-color', 'stacked']).describe('fill = cover the frame; fit-blur = fit with a blurred copy behind; fit-color = fit on a colour; stacked = top and bottom halves showing two parts of the same shot.'),
+    color: ColorSchema.optional().describe('fit-color: the colour (default black).'),
+    focus: z.union([
+      z.array(z.object({ x: z.number(), y: z.number() })).length(2).describe('stacked: source points (display pixels) for the top and the bottom half.'),
+      z.literal('faces').describe('stacked: the two largest faces in each clip, left one on top (needs face analysis).'),
+    ]).optional(),
+  }).describe('Lay out landscape footage in the frame (e.g. a vertical one). Give exactly one of ids or track. Returns the changed and created clip ids (and the new track) in `created`.'),
   'clip.trim': z.object({ id: z.string(), start: Time.optional(), end: Time.optional(), ripple: z.boolean().default(false) }).describe('Move the left edge (start) and/or right edge (end) on the timeline. Media in-points follow. ripple shifts later clips on the track.'),
   'clip.split': z.object({ id: z.string(), at: Time }).describe('Split a clip at a timeline time. Creates the right part as a new clip.'),
   'clip.remove': z.object({ id: z.string(), ripple: z.boolean().default(false) }).describe('Delete a clip. ripple closes the gap on its track.'),

@@ -3,12 +3,13 @@ import { newId } from '../ids.ts';
 import { ANIMATION_PRESETS, BUILTIN_SCENES, CAPTION_STYLE_PRESETS, TEXT_STYLE_PRESETS } from '../presets.ts';
 import { clipEnd, findClip, formatZodIssues, projectDuration } from '../project.ts';
 import { ClipSchema } from '../schema/clips.ts';
+import { BG_BLUR, BG_DIM } from '../schema/common.ts';
 import { ProjectSchema, SettingsSchema } from '../schema/project.ts';
 import { findUnknownKey, type UnknownKey } from '../schema/unknown-keys.ts';
 import { buildCaptionPages } from '../captions.ts';
 import { parseTime } from '../time.ts';
 import { timelineWords } from '../transcript.ts';
-import type { Analysis, Clip, Keyframe, Project, Track, Transcript, VisualClip } from '../types.ts';
+import type { Analysis, Clip, ImageClip, Keyframe, Project, Track, Transcript, VideoClip, VisualClip } from '../types.ts';
 import {
   carveRange, EPS, overlaps, shiftFrom, snap, snapClip, sortTrack, splitClip, splitTrackAt, trimLeft, trimRight,
   type EditCtx,
@@ -17,8 +18,8 @@ import { fail, OpFailure, type OpError } from './errors.ts';
 import { OP_DEFS, OP_NAMES, type Op, type OpInput, type OpName, type OpOf } from './schema.ts';
 import { expandTemplate, TEMPLATES } from './templates.ts';
 import { alignTransform, focusTransform, framingCentre, placeTransform, transformValueAt, type TransformProp, type TransformValues } from './placement.ts';
-import { clipBox } from '../geometry.ts';
-import { followPath, nearestFace, reduceKeyframes } from '../faces.ts';
+import { clipBox, type Point } from '../geometry.ts';
+import { faceSegments, followPath, nearestFace, reduceKeyframes } from '../faces.ts';
 
 export interface ApplyContext {
   transcripts?: Record<string, Transcript>;
@@ -263,6 +264,32 @@ function writeTransform(st: State, clip: VisualClip, values: TransformValues, at
   }
 }
 
+/** Set `fit` and put the clip back at the viewport centre, scale 1 (keyframes on those are dropped). */
+function resetFraming(st: State, clip: VideoClip | ImageClip, fit: 'cover' | 'contain', by: string) {
+  clip.fit = fit;
+  const kfs = clip.keyframes as Record<string, Keyframe[]>;
+  const dropped = (['x', 'y', 'scale', 'scaleX', 'scaleY'] as const).filter((k) => kfs[k]?.length);
+  for (const k of dropped) delete kfs[k];
+  if (dropped.length) st.warnings.push(`${by} removed the ${dropped.join(', ')} keyframes of ${clip.id}.`);
+  delete clip.transform.x;
+  delete clip.transform.y;
+  Object.assign(clip.transform, { scale: 1, scaleX: 1, scaleY: 1 });
+}
+
+/** The two largest faces seen in a clip's source range, left one first; undefined if fewer than two. */
+function twoFaces(st: State, clip: VideoClip | ImageClip): [Point, Point] | undefined {
+  const a = st.analysis[clip.mediaId];
+  if (!a?.faces?.frames.length) return undefined;
+  const srcIn = clip.type === 'video' ? clip.in : 0;
+  const srcOut = clip.type === 'video' ? clip.in + clip.duration * clip.speed : Infinity;
+  const frames = a.faces.frames.filter((f) => f.t >= srcIn - EPS && f.t <= srcOut + EPS);
+  const seg = faceSegments({ ...a, scenes: [], faces: { ...a.faces, frames } })[0];
+  const faces = (seg?.faces ?? []).sort((p, q) => q.w * q.h - p.w * p.h).slice(0, 2);
+  if (faces.length < 2) return undefined;
+  const pts = faces.map((f) => ({ x: f.x + f.w / 2, y: f.y + f.h / 2 })).sort((p, q) => p.x - q.x);
+  return [pts[0], pts[1]];
+}
+
 type Handler<K extends OpName> = (st: State, op: OpOf<K>) => void;
 
 const HANDLERS: { [K in OpName]: Handler<K> } = {
@@ -375,16 +402,11 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
       fail('AT_NOT_ALLOWED', `clip.place ${JSON.stringify(op.to)} changes fit, which cannot be keyframed.`, 'fit changes apply to the whole clip; use clip.reframe or keyframe.set for animated framing', 'at');
     }
     const r = placeTransform(st.p, clip, media, op.to, transformValueAt(st.p, clip, 'rotation', at ?? 0));
-    clip.fit = r.set.fit;
-    if (r.clearPosition) {
-      const kfs = clip.keyframes as Record<string, Keyframe[]>;
-      const dropped = (['x', 'y', 'scale', 'scaleX', 'scaleY'] as const).filter((k) => kfs[k]?.length);
-      for (const k of dropped) delete kfs[k];
-      if (dropped.length) st.warnings.push(`clip.place "${op.to}" removed the ${dropped.join(', ')} keyframes of ${clip.id}.`);
-      delete clip.transform.x;
-      delete clip.transform.y;
-      Object.assign(clip.transform, r.transform);
-    } else writeTransform(st, clip, r.transform, at);
+    if (r.clearPosition) resetFraming(st, clip, r.set.fit, `clip.place "${op.to}"`);
+    else {
+      clip.fit = r.set.fit;
+      writeTransform(st, clip, r.transform, at);
+    }
   },
 
   'clip.align': (st, op) => {
@@ -462,6 +484,66 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
         setKeyframe(st, clip, axis, p.t, p.value, 'linear');
       });
     }
+  },
+
+  'layout.apply': (st, op) => {
+    if ((op.ids === undefined) === (op.track === undefined)) fail('INVALID', 'layout.apply needs exactly one of ids or track.', 'ids: ["c_…"] for chosen clips, track: "t_…" for every video clip on a track.');
+    const found = op.ids
+      ? op.ids.map((id) => getClip(st, id))
+      : (() => {
+        const t = getTrack(st, op.track!);
+        return t.clips.filter((c) => c.type === 'video').map((c) => getClip(st, c.id));
+      })();
+    if (!found.length) fail('NOT_FOUND', `Track ${op.track} has no video clips.`, undefined, 'track');
+    for (const f of found) {
+      assertUnlocked(f.track);
+      if (f.clip.type !== 'video' && f.clip.type !== 'image') fail('UNSUPPORTED_CLIP', `layout.apply works on video and image clips; ${f.clip.id} is ${f.clip.type}.`, undefined, op.ids ? 'ids' : 'track');
+    }
+    const clips = found.map((f) => f.clip as VideoClip | ImageClip);
+    if (op.layout !== 'stacked') {
+      for (const clip of clips) {
+        resetFraming(st, clip, op.layout === 'fill' ? 'cover' : 'contain', `layout.apply ${op.layout}`);
+        delete clip.viewport;
+        if (op.layout === 'fill') delete clip.background;
+        else if (op.layout === 'fit-blur') clip.background = { type: 'blur', amount: BG_BLUR, dim: BG_DIM };
+        else clip.background = { type: 'color', color: op.color ?? '#000000' };
+        st.created.push(clip.id);
+      }
+      return;
+    }
+    const source = found[0].track;
+    if (found.some((f) => f.track !== source)) fail('INVALID', 'stacked works on clips of one track.', 'Run it once per track.', 'ids');
+    const { width: W, height: H } = st.p.settings;
+    const focusFor = (clip: VideoClip | ImageClip): [Point, Point] | undefined => {
+      if (op.focus === undefined) return undefined;
+      if (op.focus !== 'faces') return [op.focus[0], op.focus[1]];
+      const two = twoFaces(st, clip);
+      if (!two) fail('NO_FACES', `Fewer than two faces found in clip ${clip.id}.`, st.analysis[clip.mediaId]?.faces ? 'Give focus: [{x,y},{x,y}] in source pixels instead.' : `Run \`lynk analyze ${clip.mediaId} --faces\` first, or give focus: [{x,y},{x,y}].`, 'focus');
+      return two;
+    };
+    const track: Track = { id: uniqueId(st.p, 't'), kind: 'visual', name: 'Stacked', muted: false, hidden: false, locked: false, clips: [] };
+    st.p.tracks.splice(st.p.tracks.indexOf(source) + 1, 0, track);
+    const copies: string[] = [];
+    for (const clip of clips) {
+      const focus = focusFor(clip);
+      resetFraming(st, clip, 'cover', 'layout.apply stacked');
+      delete clip.background;
+      clip.viewport = { x: 0, y: 0, width: W, height: H / 2 };
+      const copy = structuredClone(clip) as VideoClip | ImageClip;
+      copy.id = st.newClipId();
+      copy.viewport = { x: 0, y: H / 2, width: W, height: H / 2 };
+      if (copy.type === 'video') copy.muted = true;
+      const media = st.p.media.find((m) => m.id === clip.mediaId);
+      if (focus && media?.probe.width && media.probe.height) {
+        writeTransform(st, clip, focusTransform(st.p, clip, media, focus[0], 1));
+        writeTransform(st, copy, focusTransform(st.p, copy, media, focus[1], 1));
+      }
+      track.clips.push(copy);
+      copies.push(copy.id);
+      st.created.push(clip.id);
+    }
+    sortTrack(track);
+    st.created.push(track.id, ...copies);
   },
 
   'clip.move': (st, op) => {

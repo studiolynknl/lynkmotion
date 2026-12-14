@@ -4,6 +4,8 @@ import { TEMPLATES } from './ops/templates.ts';
 import { toTimecode } from './time.ts';
 import { groupSentences, timelineSilences, timelineWords } from './transcript.ts';
 import type { Analysis, Clip, Project, Transcript } from './types.ts';
+import { clipBox, clipViewport, coverage } from './geometry.ts';
+import { faceSegments } from './faces.ts';
 
 export interface ContextOptions {
   /** List every timeline word with id and time (for text-based edits). */
@@ -61,6 +63,54 @@ function clipDetails(c: Clip): string {
   return bits.join(' · ');
 }
 
+const r0 = (n: number) => String(Math.round(n) || 0);
+
+/** Where a visual clip lands at its start: box, viewport, background and how it fills the frame. */
+function geometryDetails(project: Project, c: Clip): string {
+  if (c.type === 'audio') return '';
+  const box = clipBox(project, c, c.start);
+  const bits: string[] = [];
+  const animated = Object.values(c.keyframes ?? {}).some((k) => k?.length) || c.animations.length > 0 || !!c.transitionIn;
+  if (box) {
+    const b = box.bounds;
+    bits.push(`box ${r0(b.x)},${r0(b.y)} ${r0(b.width)}×${r0(b.height)}`);
+    const rot = Math.atan2(box.corners[1].y - box.corners[0].y, box.corners[1].x - box.corners[0].x) * (180 / Math.PI);
+    if (Math.abs(rot) > 0.05) bits.push(`rot ${+rot.toFixed(1)}°`);
+  }
+  if (c.viewport) bits.push(`viewport ${r0(c.viewport.x)},${r0(c.viewport.y)} ${r0(c.viewport.width)}×${r0(c.viewport.height)}`);
+  if ((c.type === 'video' || c.type === 'image') && c.background) bits.push(`bg ${c.background.type === 'blur' ? 'blur' : c.background.color}`);
+  if (box) {
+    const frame = { x: 0, y: 0, width: project.settings.width, height: project.settings.height };
+    const vp = clipViewport(project, c);
+    const cov = coverage(box, vp, frame);
+    if (cov.covers) bits.push(c.viewport ? 'covers viewport' : 'covers frame');
+    else if (cov.outside > 0.999) bits.push('outside frame');
+    else if (cov.outside > 0.005) bits.push(`partly outside frame (${Math.round(cov.outside * 100)}%)`);
+    else {
+      const u = new Set(cov.uncovered);
+      if (u.has('top') && u.has('bottom') && !u.has('left') && !u.has('right')) bits.push('bars top+bottom');
+      else if (u.has('left') && u.has('right') && !u.has('top') && !u.has('bottom')) bits.push('bars left+right');
+    }
+  }
+  if (animated) bits.push('animated');
+  return bits.join(' · ');
+}
+
+const mss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+/** One line per scene segment: how many faces and where (source pixels). */
+function faceLines(a: Analysis): string[] {
+  if (!a.faces) return [];
+  const segs = faceSegments(a);
+  const of = a.faces.frames.length ? ` (of ${a.probe.width ?? '?'})` : '';
+  const lines = segs.slice(0, 12).map((s) => {
+    const where = s.faces.map((f) => `${r0(f.x)}–${r0(f.x + f.w)}`).join(', ');
+    return `  - faces ${mss(s.start)}–${mss(s.end)} ${s.faces.length ? `${s.faces.length}× at x ${where}${of}` : 'none'}`;
+  });
+  if (segs.length > 12) lines.push(`  - … ${segs.length - 12} more scene segments`);
+  return lines;
+}
+
 /**
  * A compact Markdown description of a project for LLMs: ids, times in
  * seconds (usable directly in ops), the spoken text on the timeline,
@@ -94,6 +144,7 @@ export function generateContext(
     const a = analysis[m.id];
     if (a) parts.push(`${a.silences.length} silences${a.loudness ? `, ${a.loudness.integrated.toFixed(1)} LUFS` : ''}${a.scenes.length ? `, ${a.scenes.length} scene cuts` : ''}`);
     L.push(`- ${parts.join(' · ')}`);
+    if (a) L.push(...faceLines(a));
   }
 
   L.push('', '## Tracks (bottom → top)');
@@ -102,7 +153,7 @@ export function generateContext(
     L.push(`### ${i}. ${t.id} ${t.kind} "${t.name}"${flags ? ` (${flags})` : ''}${t.clips.length ? '' : ' — empty'}`);
     for (const c of t.clips) {
       const src = c.type === 'video' || c.type === 'audio' ? ` ← ${c.mediaId} ${s2(c.in)}–${s2(c.in + c.duration * c.speed)}` : 'mediaId' in c ? ` ← ${c.mediaId}` : '';
-      const d = clipDetails(c);
+      const d = [clipDetails(c), geometryDetails(project, c)].filter(Boolean).join(' · ');
       L.push(`- ${c.id} ${c.type} ${s2(c.start)}–${s2(clipEnd(c))}${src}${d ? ` · ${d}` : ''}`);
     }
   });

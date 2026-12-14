@@ -176,7 +176,9 @@ async function fetchMac() {
     `--extra-cflags=-I${join(prefix, 'include')} -mmacosx-version-min=${MACOS_TARGET}`,
     `--extra-ldflags=-L${join(prefix, 'lib')} -mmacosx-version-min=${MACOS_TARGET}`,
     '--enable-gpl', '--enable-libx264', '--disable-autodetect',
-    '--enable-zlib', '--enable-bzlib', '--enable-iconv', '--enable-videotoolbox', '--enable-audiotoolbox',
+    '--enable-zlib', '--enable-bzlib', '--enable-videotoolbox', '--enable-audiotoolbox',
+    // no iconv: only subtitle charset conversion uses it, and on macOS it needs libiconv linked in
+    '--disable-iconv',
     '--disable-doc', '--disable-ffplay', '--disable-debug',
   ], ff, env);
   run('make', [`-j${jobs}`], ff, env);

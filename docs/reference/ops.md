@@ -110,6 +110,19 @@ Move a clip so one edge (or centre line) of its box lines up with the frame's or
 | `edge` | "left" \| "hcenter" \| "right" \| "top" \| "vcenter" \| "bottom" | **required** |  |
 | `at` | number \| string |  | Clip-local time. Writes keyframes there instead of base values. |
 
+## `clip.reframe`
+Choose what part of a filled (fit "cover") clip is visible: centre a source point or a face, or follow a face. Never leaves the viewport uncovered. Give exactly one of focus or follow.
+
+| field | type | default | description |
+|---|---|---|---|
+| `id` | string | **required** |  |
+| `focus` | object \| "face" |  | Keep this point at the viewport centre, as far as the viewport stays covered. |
+| `zoom` | number (1…) | `1` | Extra scale on top of cover (1 = just fill). |
+| `at` | number \| string |  | Clip-local time. Writes keyframes there instead of base values. |
+| `follow` | "face" |  | Write x/y keyframes so the clip follows one detected face (needs face analysis). |
+| `pick` | object |  | With follow: start from the face nearest this source point, e.g. the person on the right. |
+| `smooth` | number (0…) | `0.5` | With follow: smoothing window in seconds. |
+
 ## `clip.trim`
 Move the left edge (start) and/or right edge (end) on the timeline. Media in-points follow. ripple shifts later clips on the track.
 

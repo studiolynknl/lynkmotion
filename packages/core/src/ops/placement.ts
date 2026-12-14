@@ -4,7 +4,7 @@
  */
 import { interpolateKeyframes } from '../animation-math.ts';
 import { defaultX, defaultY, evaluateClip } from '../evaluate/evaluate.ts';
-import { clipViewport, intrinsicSize, nodeBox, sizeFor, sourceDisplaySize, type Rect } from '../geometry.ts';
+import { clipViewport, intrinsicSize, mediaSize, nodeBox, sizeFor, sourceDisplaySize, type Point, type Rect } from '../geometry.ts';
 import type { ImageClip, MediaAsset, Project, VideoClip, VisualClip } from '../types.ts';
 
 export type Region = 'top-left' | 'top' | 'top-right' | 'left' | 'center' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right';
@@ -98,4 +98,24 @@ export function alignTransform(project: Project, clip: VisualClip, edge: AlignEd
   const f = edge === 'top' ? 0 : edge === 'bottom' ? 1 : 0.5;
   const dy = target.y + target.height * f - (b.y + b.height * f);
   return { y: round(transformValueAt(project, clip, 'y', lt) + dy, 0.01) };
+}
+
+/**
+ * Transform that puts source point `focus` (display pixels of the media) at the centre of a
+ * cover-fitted clip's viewport at scale `zoom`, clamped so the viewport stays covered.
+ * Assumes rotation 0; scaleX/scaleY are taken from the clip.
+ */
+export function focusTransform(project: Project, clip: VideoClip | ImageClip, media: MediaAsset, focus: Point, zoom: number): { x: number; y: number; scale: number } {
+  const vp = clipViewport(project, clip);
+  const { w, h, crop } = mediaSize(project, clip, media);
+  const tr = clip.transform;
+  const sx = zoom * tr.scaleX;
+  const sy = zoom * tr.scaleY;
+  const u = ((focus.x - crop.sx) * w) / crop.sw;
+  const v = ((focus.y - crop.sy) * h) / crop.sh;
+  const clamp = (val: number, lo: number, hi: number) => (lo > hi ? (lo + hi) / 2 : Math.min(hi, Math.max(lo, val)));
+  // Left edge = x − anchorX·w·sx must stay ≤ vp.x; right edge = x + (1 − anchorX)·w·sx ≥ vp.x + vp.width.
+  const x = clamp(vp.x + vp.width / 2 - (u - tr.anchorX * w) * sx, vp.x + vp.width - (1 - tr.anchorX) * w * sx, vp.x + tr.anchorX * w * sx);
+  const y = clamp(vp.y + vp.height / 2 - (v - tr.anchorY * h) * sy, vp.y + vp.height - (1 - tr.anchorY) * h * sy, vp.y + tr.anchorY * h * sy);
+  return { x: round(x, 0.01), y: round(y, 0.01), scale: zoom };
 }

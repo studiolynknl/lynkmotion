@@ -45,6 +45,18 @@ export const OP_DEFS = {
     edge: z.enum(['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom']),
     at: At.optional(),
   }).describe("Move a clip so one edge (or centre line) of its box lines up with the frame's or another clip's."),
+  'clip.reframe': z.object({
+    id: z.string(),
+    focus: z.union([
+      z.object({ x: z.number(), y: z.number() }).describe('Source point in display pixels of the media.'),
+      z.literal('face').describe('The detected face nearest the current framing at `at` (needs face analysis).'),
+    ]).optional().describe('Keep this point at the viewport centre, as far as the viewport stays covered.'),
+    zoom: z.number().min(1).default(1).describe('Extra scale on top of cover (1 = just fill).'),
+    at: At.optional(),
+    follow: z.literal('face').optional().describe('Write x/y keyframes so the clip follows one detected face (needs face analysis).'),
+    pick: z.object({ x: z.number(), y: z.number() }).optional().describe('With follow: start from the face nearest this source point, e.g. the person on the right.'),
+    smooth: z.number().min(0).default(0.5).describe('With follow: smoothing window in seconds.'),
+  }).describe('Choose what part of a filled (fit "cover") clip is visible: centre a source point or a face, or follow a face. Never leaves the viewport uncovered. Give exactly one of focus or follow.'),
   'clip.trim': z.object({ id: z.string(), start: Time.optional(), end: Time.optional(), ripple: z.boolean().default(false) }).describe('Move the left edge (start) and/or right edge (end) on the timeline. Media in-points follow. ripple shifts later clips on the track.'),
   'clip.split': z.object({ id: z.string(), at: Time }).describe('Split a clip at a timeline time. Creates the right part as a new clip.'),
   'clip.remove': z.object({ id: z.string(), ripple: z.boolean().default(false) }).describe('Delete a clip. ripple closes the gap on its track.'),

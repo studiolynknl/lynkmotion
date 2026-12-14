@@ -1,7 +1,7 @@
 export type OpErrorCode =
   | 'INVALID_OP' | 'INVALID' | 'NOT_FOUND' | 'CLIP_OVERLAP' | 'SOURCE_RANGE' | 'WRONG_TRACK_KIND'
   | 'LOCKED_TRACK' | 'TRACK_NOT_EMPTY' | 'MEDIA_IN_USE' | 'DUPLICATE_ID' | 'NO_ADJACENT_CLIP' | 'BAD_TIME' | 'NO_WORDS'
-  | 'AT_NOT_ALLOWED' | 'UNSUPPORTED_CLIP';
+  | 'AT_NOT_ALLOWED' | 'UNSUPPORTED_CLIP' | 'NOT_FILLED' | 'ROTATED' | 'NO_FACES';
 
 export interface OpError {
   opIndex: number;

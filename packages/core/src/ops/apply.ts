@@ -16,7 +16,7 @@ import {
 import { fail, OpFailure, type OpError } from './errors.ts';
 import { OP_DEFS, OP_NAMES, type Op, type OpInput, type OpName, type OpOf } from './schema.ts';
 import { expandTemplate, TEMPLATES } from './templates.ts';
-import { alignTransform, placeTransform, transformValueAt, type TransformProp, type TransformValues } from './placement.ts';
+import { alignTransform, focusTransform, placeTransform, transformValueAt, type TransformProp, type TransformValues } from './placement.ts';
 import { clipBox } from '../geometry.ts';
 
 export interface ApplyContext {
@@ -405,6 +405,30 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
     const v = alignTransform(st.p, clip, op.edge, target, t);
     if (!v) fail('UNSUPPORTED_CLIP', `The size of ${clip.type} clip ${clip.id} is not known here, so it cannot be aligned by its edges.`, 'Position text and captions with clip.update { transform: { x, y, anchorX, anchorY } }.');
     writeTransform(st, clip, v, at);
+  },
+
+  'clip.reframe': (st, op) => {
+    const f = getClip(st, op.id);
+    assertUnlocked(f.track);
+    const clip = f.clip;
+    if ((op.focus === undefined) === (op.follow === undefined)) {
+      fail('INVALID', 'clip.reframe needs exactly one of focus or follow.', 'focus: { x, y } or "face" frames one moment; follow: "face" tracks a face over the whole clip.');
+    }
+    if (clip.type !== 'video' && clip.type !== 'image') fail('UNSUPPORTED_CLIP', `clip.reframe works on video and image clips; ${clip.id} is ${clip.type}.`);
+    if (clip.fit !== 'cover') {
+      fail('NOT_FILLED', `Clip ${clip.id} has fit "${clip.fit}", so it does not cover its viewport and there is nothing to reframe.`, `apply {"op":"clip.place","id":"${clip.id}","to":"fill"} first`);
+    }
+    const media = st.p.media.find((m) => m.id === clip.mediaId);
+    if (!media?.probe.width || !media.probe.height) fail('UNSUPPORTED_CLIP', `Media ${clip.mediaId} has no known size.`);
+    const at = op.at === undefined ? undefined : localTime(st, clip, op.at);
+    if (Math.abs(transformValueAt(st.p, clip, 'rotation', at ?? 0)) > 1e-6) {
+      fail('ROTATED', `Clip ${clip.id} is rotated; reframing assumes an upright clip.`, `Set rotation to 0 first: {"op":"clip.update","id":"${clip.id}","set":{"transform":{"rotation":0}}}.`);
+    }
+    const focus = op.focus;
+    if (focus === undefined || focus === 'face') {
+      fail('NO_FACES', `No face data for media ${media.id}.`, `Run \`lynk analyze ${media.id} --faces\` first.`);
+    }
+    writeTransform(st, clip, focusTransform(st.p, clip, media, focus, op.zoom), at);
   },
 
   'clip.move': (st, op) => {

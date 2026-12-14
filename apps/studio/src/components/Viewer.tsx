@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  applyOps, boundsOf, clipEnd, evaluateClip, findClip, projectDuration, toTimecode, transformValueAt,
-  type Point, type Project, type VisualClip,
+  applyOps, boundsOf, clipEnd, clipViewport, coverage, evaluateClip, findClip, nodeBox, projectDuration, sizeFor, sourceDisplaySize,
+  toTimecode, transformValueAt, type ImageClip, type Point, type Project, type Rect, type VideoClip, type VisualClip,
 } from '@lynkmotion/core';
 import { PreviewEngine } from '../preview/engine.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
-import { dragTransform, gestureOps, handlePoints, snap, type DragStart, type Handle, type TransformValues } from '../lib/handles.ts';
+import { cropDrag, dragTransform, gestureOps, handlePoints, panClamp, snap, type CropStart, type DragStart, type Handle, type TransformValues } from '../lib/handles.ts';
 import { Icon } from './Icon.tsx';
 import { strings } from '../strings.ts';
 
@@ -15,6 +15,16 @@ const SAFE_ZONE = { left: 0.06, right: 0.14, top: 0.08, bottom: 0.22 };
 const HANDLES: Exclude<Handle, 'move'>[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w', 'rotate'];
 /** Snapping works within this many screen pixels. */
 const SNAP_PX = 6;
+
+/** Viewer zoom: fit the frame into the stage, or project pixels per screen pixel. */
+export type ViewZoom = 'fit' | 0.5 | 1 | 2;
+const ZOOMS: ViewZoom[] = ['fit', 0.5, 1, 2];
+/** Ctrl+wheel needs this much scrolling for one zoom step (trackpad pinches send many small deltas). */
+const WHEEL_STEP = 40;
+
+type CropHandle = Exclude<Handle, 'move' | 'rotate'>;
+type Croppable = VideoClip | ImageClip;
+const croppable = (c: VisualClip | undefined): c is Croppable => !!c && (c.type === 'video' || c.type === 'image') && c.fit !== 'fill';
 
 interface Gesture {
   clipId: string;
@@ -28,6 +38,30 @@ interface Gesture {
   moved: boolean;
   values: TransformValues;
   guides: { x?: number; y?: number };
+  /** Set for a move of a clip that covers its viewport: the move stops where it would uncover it. */
+  clampTo?: Rect;
+  /** Set in crop mode for edge and corner handles. */
+  crop?: CropStart;
+  ops?: Record<string, unknown>[];
+}
+
+/** Crop, scale and position ops for a crop gesture (transform values go to keyframes where the clip has them). */
+function cropOps(clip: Croppable, r: ReturnType<typeof cropDrag>, localTime: number): Record<string, unknown>[] {
+  return [{ op: 'clip.update', id: clip.id, set: { crop: r.crop } }, ...gestureOps(clip, { x: r.x, y: r.y, scale: r.scale }, localTime)];
+}
+
+/** Where the whole source of a cropped clip would be drawn, with the kept part where it is now. */
+function sourceExtent(project: Project, clip: Croppable, t: number): Point[] | null {
+  const media = project.media.find((m) => m.id === clip.mediaId);
+  if (!media?.probe.width || !media.probe.height) return null;
+  const src = sourceDisplaySize(media);
+  const s = sizeFor(src.width, src.height, clip, clipViewport(project, clip));
+  const kx = s.w / s.crop.sw;
+  const ky = s.h / s.crop.sh;
+  const node = evaluateClip(project, clip, t);
+  const w = src.width * kx;
+  const h = src.height * ky;
+  return nodeBox({ ...node, anchorX: (node.anchorX * s.w + s.crop.sx * kx) / w, anchorY: (node.anchorY * s.h + s.crop.sy * ky) / h }, w, h).corners;
 }
 
 /** The selected clip's transform at timeline time `t`, plus its unscaled size from the drawn box. */
@@ -51,31 +85,88 @@ export function Viewer() {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<PreviewEngine | null>(null);
-  const [box, setBox] = useState({ w: 0, h: 0 });
+  const [stage, setStage] = useState({ w: 0, h: 0 });
+  const [zoom, setZoom] = useState<ViewZoom>('fit');
+  /** Offset of the frame's centre from the stage's centre, in screen pixels (zoomed views only). */
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [cropMode, setCropMode] = useState(false);
   const [safe, setSafe] = useState(true);
+  const spaceRef = useRef<{ held: boolean; used: boolean }>({ held: false, used: false });
+  const panRef = useRef<{ x: number; y: number; pan: { x: number; y: number } } | null>(null);
+  const wheelRef = useRef(0);
   const [gesture, setGesture] = useState<Gesture | null>(null);
   const [dragProject, setDragProject] = useState<Project | null>(null);
   const [, force] = useState(0);
   const shown = dragProject ?? project;
   const { width: W, height: H, fps } = project.settings;
   const duration = projectDuration(project);
+  const fitK = Math.max(1e-3, Math.min((stage.w - 32) / W, (stage.h - 32) / H));
+  const box = zoom === 'fit'
+    ? { w: Math.max(1, Math.floor(W * fitK)), h: Math.max(1, Math.floor(H * fitK)) }
+    : { w: W * zoom, h: H * zoom };
+  const view = zoom === 'fit' ? { x: 0, y: 0 } : pan;
+  const frameLeft = (stage.w - box.w) / 2 + view.x;
+  const frameTop = (stage.h - box.h) / 2 + view.y;
+  // Read by the wheel listener, which is registered once.
+  // The scale the frame is drawn at, per axis (the fitted frame is rounded to whole pixels).
+  const zx = box.w / W;
+  const zy = box.h / H;
+  const viewRef = useRef({ zoom, zx, zy, fitK, frameLeft, frameTop, stage });
+  viewRef.current = { zoom, zx, zy, fitK, frameLeft, frameTop, stage };
 
   useEffect(() => {
     engineRef.current = new PreviewEngine(canvasRef.current!);
     return () => engineRef.current?.dispose();
   }, []);
 
-  // Fit the frame into the available space.
+  // Track the space the frame is shown in.
   useLayoutEffect(() => {
     const el = wrapRef.current!;
     const ro = new ResizeObserver(() => {
       const r = el.getBoundingClientRect();
-      const k = Math.min((r.width - 32) / W, (r.height - 32) / H);
-      setBox({ w: Math.max(1, Math.floor(W * k)), h: Math.max(1, Math.floor(H * k)) });
+      setStage({ w: r.width, h: r.height });
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [W, H]);
+  }, []);
+
+  // Crop mode belongs to one selected clip.
+  const selectionKey = selection.join(',');
+  useEffect(() => { setCropMode(false); }, [selectionKey]);
+
+  /** Change the zoom so the project point under (clientX, clientY) stays there. */
+  const zoomAt = (next: ViewZoom, clientX: number, clientY: number) => {
+    const v = viewRef.current;
+    const r = wrapRef.current!.getBoundingClientRect();
+    const px = (clientX - r.left - v.frameLeft) / v.zx;
+    const py = (clientY - r.top - v.frameTop) / v.zy;
+    setZoom(next);
+    if (next === 'fit') { setPan({ x: 0, y: 0 }); return; }
+    const left = clientX - r.left - px * next;
+    const top = clientY - r.top - py * next;
+    setPan({ x: left - (v.stage.w - W * next) / 2, y: top - (v.stage.h - H * next) / 2 });
+  };
+  const zoomAtRef = useRef(zoomAt);
+  zoomAtRef.current = zoomAt;
+
+  // Ctrl/Cmd+wheel zooms at the pointer. Registered natively: React's wheel listener is passive.
+  useEffect(() => {
+    const el = wrapRef.current!;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      wheelRef.current += e.deltaY;
+      if (Math.abs(wheelRef.current) < WHEEL_STEP) return;
+      const dir = wheelRef.current < 0 ? 1 : -1;
+      wheelRef.current = 0;
+      const v = viewRef.current;
+      const levels = [...ZOOMS].sort((a, b) => (a === 'fit' ? v.fitK : a) - (b === 'fit' ? v.fitK : b));
+      const next = levels[Math.min(levels.length - 1, Math.max(0, levels.indexOf(v.zoom) + dir))];
+      if (next !== v.zoom) zoomAtRef.current(next, e.clientX, e.clientY);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   // Render paused frames whenever something changes.
   useEffect(() => {
@@ -90,7 +181,7 @@ export function Viewer() {
       if (!cancelled) force((n) => n + 1);
     })();
     return () => { cancelled = true; };
-  }, [shown, analysis, fonts, time, playing, box]);
+  }, [shown, analysis, fonts, time, playing, box.w, box.h]);
 
   // Playback clock.
   useEffect(() => {
@@ -128,7 +219,7 @@ export function Viewer() {
     return { x: ((e.clientX - r.left) / r.width) * W, y: ((e.clientY - r.top) / r.height) * H };
   };
   /** Project pixels per screen pixel. */
-  const perPx = () => W / Math.max(1, canvasRef.current?.getBoundingClientRect().width ?? box.w);
+  const perPx = () => W / Math.max(1, box.w);
 
   /** The clip under the playhead that a gesture may change, or a reason it may not. */
   const editable = (clipId: string): { clip: VisualClip } | { reason: string } | null => {
@@ -149,10 +240,26 @@ export function Viewer() {
     e.stopPropagation();
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
     stageRef.current?.focus({ preventScroll: true });
-    setGesture({
-      clipId, handle, from: toProject(e), start: dragStartFor(project, ok.clip, time, drawn.corners), localTime: snapToFrame(time - ok.clip.start),
+    const start = dragStartFor(project, ok.clip, time, drawn.corners);
+    const g: Gesture = {
+      clipId, handle, from: toProject(e), start, localTime: snapToFrame(time - ok.clip.start),
       bounds: boundsOf(drawn.corners), moved: false, values: {}, guides: {},
-    });
+    };
+    const clip = ok.clip;
+    const upright = Math.abs(drawn.corners[0].y - drawn.corners[1].y) < 0.01;
+    if (handle === 'move' && upright && (clip.type === 'video' || clip.type === 'image')) {
+      const vp = clipViewport(project, clip);
+      if (coverage({ corners: drawn.corners, bounds: g.bounds }, vp).covers) g.clampTo = vp;
+    }
+    if (cropMode && handle !== 'move' && handle !== 'rotate' && croppable(clip)) {
+      const media = project.media.find((m) => m.id === clip.mediaId);
+      if (!media) return;
+      g.crop = {
+        ...start, crop: { top: 0, right: 0, bottom: 0, left: 0, ...clip.crop }, fit: clip.fit,
+        source: sourceDisplaySize(media), viewport: clipViewport(project, clip),
+      };
+    }
+    setGesture(g);
   };
 
   const onCanvasPointerDown = (e: React.PointerEvent) => {
@@ -197,6 +304,16 @@ export function Viewer() {
     if (!g) return;
     const p = toProject(e);
     if (!g.moved && Math.hypot(p.x - g.from.x, p.y - g.from.y) < 3 * perPx()) return;
+    const clip = findClip(project, g.clipId)?.clip;
+    if (!clip || !('transform' in clip)) return;
+    if (g.crop) {
+      if (!croppable(clip)) return;
+      const ops = cropOps(clip, cropDrag(g.crop, g.handle as CropHandle, g.from, p), g.localTime);
+      const preview = applyOps(project, ops as never);
+      setGesture({ ...g, moved: true, ops });
+      if (preview.ok) setDragProject(preview.project);
+      return;
+    }
     let values = dragTransform(g.start, g.handle, g.from, p, { shift: e.shiftKey, alt: e.altKey });
     let guides: Gesture['guides'] = {};
     if (g.handle === 'move' && !(e.ctrlKey || e.metaKey)) {
@@ -207,8 +324,15 @@ export function Viewer() {
       values = { x: values.x! + sn.dx, y: values.y! + sn.dy };
       guides = sn.guides;
     }
-    const clip = findClip(project, g.clipId)?.clip;
-    if (!clip || !('transform' in clip)) return;
+    if (g.handle === 'move' && g.clampTo && !e.altKey) {
+      // Alt lets a filled clip go past the edge of its viewport.
+      const c = panClamp(g.bounds, g.clampTo, values.x! - g.start.x, values.y! - g.start.y);
+      const x = g.start.x + c.dx;
+      const y = g.start.y + c.dy;
+      if (Math.abs(x - values.x!) > 1e-6) delete guides.x;
+      if (Math.abs(y - values.y!) > 1e-6) delete guides.y;
+      values = { x, y };
+    }
     const preview = applyOps(project, gestureOps(clip, values, g.localTime) as never);
     setGesture({ ...g, moved: true, values, guides });
     if (preview.ok) setDragProject(preview.project);
@@ -219,7 +343,11 @@ export function Viewer() {
     if (!g) return;
     setGesture(null);
     const clip = findClip(project, g.clipId)?.clip;
-    if (g.moved && clip && 'transform' in clip) {
+    if (g.moved && g.crop && g.ops) {
+      const r = await useStudio.getState().apply(g.ops);
+      const keyed = clip && 'keyframes' in clip && (['x', 'y', 'scale'] as const).some((k) => clip.keyframes[k]?.length);
+      if (r && keyed) notice(strings.viewer.cropKeyframes);
+    } else if (g.moved && clip && 'transform' in clip) {
       const values: TransformValues = { ...g.values };
       if (values.x !== undefined) values.x = Math.round(values.x * 10) / 10;
       if (values.y !== undefined) values.y = Math.round(values.y * 10) / 10;
@@ -231,6 +359,18 @@ export function Viewer() {
 
   /** Arrow keys nudge the selected clip by 1 project pixel (Shift: 10) while the viewer has focus. */
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === ' ' && zoom !== 'fit') {
+      // Hold Space and drag to pan a zoomed view; a tap still plays and pauses.
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) spaceRef.current = { held: true, used: false };
+      return;
+    }
+    if ((e.key === 'c' || e.key === 'C') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (canCrop) { e.stopPropagation(); setCropMode(!cropMode); }
+      return;
+    }
+    if (e.key === 'Escape' && cropMode) { e.stopPropagation(); setCropMode(false); return; }
     const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
     if (!dir || selection.length !== 1 || e.metaKey || e.ctrlKey || e.altKey) return;
     const ok = editable(selection[0]);
@@ -244,31 +384,68 @@ export function Viewer() {
     void useStudio.getState().apply(gestureOps(ok.clip, values, lt));
   };
 
+  const onKeyUp = (e: React.KeyboardEvent) => {
+    if (e.key !== ' ' || !spaceRef.current.held) return;
+    e.preventDefault();
+    const tap = !spaceRef.current.used;
+    spaceRef.current = { held: false, used: false };
+    if (tap) useStudio.getState().togglePlay();
+  };
+
+  const onStagePointerDown = (e: React.PointerEvent) => {
+    if (!spaceRef.current.held || zoom === 'fit') return;
+    e.stopPropagation();
+    e.preventDefault();
+    spaceRef.current.used = true;
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    panRef.current = { x: e.clientX, y: e.clientY, pan };
+  };
+  const onStagePointerMove = (e: React.PointerEvent) => {
+    const p = panRef.current;
+    if (!p) return;
+    setPan({ x: p.pan.x + e.clientX - p.x, y: p.pan.y + e.clientY - p.y });
+  };
+  const onStagePointerUp = () => { panRef.current = null; };
+
+  const selectedClip = selection.length === 1 ? findClip(project, selection[0])?.clip : undefined;
+  const canCrop = croppable(selectedClip as VisualClip | undefined);
+  const cropping = cropMode && canCrop;
+
   const engine = engineRef.current;
   const selBoxes = engine ? engine.compositor.boxes.filter((b) => selection.includes(b.clipId)) : [];
   const vertical = H > W;
   const k = perPx();
   const single = selBoxes.length === 1 && selection.length === 1 ? selBoxes[0] : null;
   const handles = single && !playing ? handlePoints(single.corners, 28 * k) : null;
+  const shownHandles = cropping ? HANDLES.filter((h) => h !== 'rotate') : HANDLES;
+  const extent = cropping && single ? (() => {
+    const c = findClip(shown, single.clipId)?.clip;
+    return croppable(c as VisualClip | undefined) ? sourceExtent(shown, c as Croppable, time) : null;
+  })() : null;
+  const quad = (pts: readonly Point[]) => `M${pts.map((c) => `${c.x},${c.y}`).join('L')}Z`;
 
   return (
     <section className="viewer">
-      <div className="viewer-stage" ref={(el) => { wrapRef.current = el; stageRef.current = el; }} tabIndex={0} data-testid="viewer-stage" onKeyDown={onKeyDown}>
-        <div className="frame" style={{ width: box.w, height: box.h }} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
+      <div
+        className={`viewer-stage ${zoom !== 'fit' ? 'zoomed' : ''}`} ref={(el) => { wrapRef.current = el; stageRef.current = el; }} tabIndex={0} data-testid="viewer-stage"
+        onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPointerDownCapture={onStagePointerDown} onPointerMove={onStagePointerMove} onPointerUp={onStagePointerUp} onPointerCancel={onStagePointerUp}
+      >
+        <div className="frame" style={{ width: box.w, height: box.h, left: frameLeft, top: frameTop }} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
           <canvas ref={canvasRef} data-testid="viewer-canvas" style={{ width: box.w, height: box.h }} onPointerDown={onCanvasPointerDown} />
           <svg className="overlay" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
             {safe && vertical && (
               <rect className="safe" x={W * SAFE_ZONE.left} y={H * SAFE_ZONE.top} width={W * (1 - SAFE_ZONE.left - SAFE_ZONE.right)} height={H * (1 - SAFE_ZONE.top - SAFE_ZONE.bottom)} />
             )}
+            {extent && single && <path className="crop-dim" data-testid="crop-extent" d={quad(extent) + quad(single.corners)} fillRule="evenodd" />}
             {selBoxes.map((b) => (
               <polygon key={b.clipId} className="sel" points={b.corners.map((c) => `${c.x},${c.y}`).join(' ')} />
             ))}
             {gesture?.guides.x !== undefined && <line className="guide" x1={gesture.guides.x} x2={gesture.guides.x} y1={-H} y2={2 * H} />}
             {gesture?.guides.y !== undefined && <line className="guide" y1={gesture.guides.y} y2={gesture.guides.y} x1={-W} x2={2 * W} />}
             {single && handles && (
-              <g data-testid="handles">
-                <line className="rotate-stem" x1={(single.corners[0].x + single.corners[1].x) / 2} y1={(single.corners[0].y + single.corners[1].y) / 2} x2={handles.rotate.x} y2={handles.rotate.y} />
-                {HANDLES.map((h) => (
+              <g data-testid="handles" className={cropping ? 'cropping' : undefined}>
+                {!cropping && <line className="rotate-stem" x1={(single.corners[0].x + single.corners[1].x) / 2} y1={(single.corners[0].y + single.corners[1].y) / 2} x2={handles.rotate.x} y2={handles.rotate.y} />}
+                {shownHandles.map((h) => (
                   h === 'rotate'
                     ? <circle key={h} className="handle rotate" data-testid="handle-rotate" cx={handles.rotate.x} cy={handles.rotate.y} r={5 * k} onPointerDown={(e) => begin(e, single.clipId, 'rotate')} />
                     : <rect key={h} className={`handle h-${h}`} data-testid={`handle-${h}`} x={handles[h].x - 4.5 * k} y={handles[h].y - 4.5 * k} width={9 * k} height={9 * k} onPointerDown={(e) => begin(e, single.clipId, h)} />
@@ -281,6 +458,21 @@ export function Viewer() {
       <div className="transport">
         <div className="transport-left">
           <button className={`chip ${safe ? 'on' : ''}`} onClick={() => setSafe(!safe)} title={strings.viewer.safeZoneHint}>{strings.viewer.safeZone}</button>
+          <button
+            className={`chip ${cropping ? 'on' : ''}`} data-testid="crop-mode" disabled={!canCrop}
+            title={canCrop ? strings.viewer.cropHint : strings.viewer.cropUnavailable} onClick={() => setCropMode(!cropMode)}
+          >{strings.viewer.crop}</button>
+          <select
+            className="zoom-select" data-testid="zoom" title={strings.viewer.zoomHint} value={String(zoom)}
+            onChange={(e) => {
+              const v = e.target.value === 'fit' ? 'fit' : (Number(e.target.value) as ViewZoom);
+              const r = wrapRef.current!.getBoundingClientRect();
+              zoomAt(v, r.left + r.width / 2, r.top + r.height / 2);
+              e.target.blur();
+            }}
+          >
+            {ZOOMS.map((z) => <option key={String(z)} value={String(z)}>{z === 'fit' ? strings.viewer.zoomFit : `${z * 100}%`}</option>)}
+          </select>
         </div>
         <div className="transport-buttons">
           <button className="icon-btn" title={strings.viewer.toStart} onClick={() => useStudio.getState().setTime(0)}><Icon name="start" /></button>

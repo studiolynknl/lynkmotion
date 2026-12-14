@@ -2,7 +2,7 @@
  * Maths for the viewer's transform handles, in project pixels. Pure functions, so the
  * gestures can be tested without a browser. The viewer turns their output into ops.
  */
-import type { Point, Rect } from '@lynkmotion/core';
+import { sizeFor, type Point, type Rect } from '@lynkmotion/core';
 
 export type Handle = 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw' | 'rotate';
 export type TransformKey = 'x' | 'y' | 'scale' | 'scaleX' | 'scaleY' | 'rotation';
@@ -136,4 +136,70 @@ export function gestureOps(clip: { id: string; keyframes?: Partial<Record<string
   }
   if (Object.keys(base).length) ops.push({ op: 'clip.update', id: clip.id, set: { transform: base } });
   return ops;
+}
+
+/**
+ * Limit a move of a box that covers `viewport` so it keeps covering it. An axis on which the
+ * box does not cover the viewport is left free.
+ */
+export function panClamp(box: Rect, viewport: Rect, dx: number, dy: number): { dx: number; dy: number } {
+  const clamp = (d: number, start: number, size: number, vStart: number, vSize: number) => {
+    const lo = vStart + vSize - (start + size);
+    const hi = vStart - start;
+    if (lo > hi + 1e-6) return d;
+    return Math.min(hi, Math.max(lo, d)) + 0;
+  };
+  return { dx: clamp(dx, box.x, box.width, viewport.x, viewport.width), dy: clamp(dy, box.y, box.height, viewport.y, viewport.height) };
+}
+
+export interface Crop { top: number; right: number; bottom: number; left: number }
+export type Fit = 'cover' | 'contain' | 'fill' | 'none';
+
+/** A transform gesture's start, plus what a crop needs: the clip's crop and fit, the source's display size and the viewport. */
+export interface CropStart extends DragStart {
+  crop: Crop; fit: Fit; source: { width: number; height: number }; viewport: Rect;
+}
+
+/** The kept part of the source is never cut below this fraction of its width or height. */
+const MIN_KEEP = 0.02;
+
+/**
+ * Crop by dragging `handle` (an edge or corner) from `from` to `to`. Returns the new crop and
+ * the scale and position that keep the remaining picture exactly where it was on screen:
+ * `cover`/`contain` re-fit the cropped source, so the scale compensates for that.
+ * Not meaningful for `fit: "fill"`, which stretches the crop to the viewport.
+ */
+export function cropDrag(start: CropStart, handle: Exclude<Handle, 'move' | 'rotate'>, from: Point, to: Point): { crop: Crop; x: number; y: number; scale: number } {
+  const { width: SW, height: SH } = start.source;
+  const before = sizeFor(SW, SH, { fit: start.fit, crop: start.crop }, start.viewport);
+  const k0 = before.w / before.crop.sw;
+  const a = (start.rotation * Math.PI) / 180;
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  // Pointer delta in the box's own axes, then in source pixels.
+  const ddx = to.x - from.x;
+  const ddy = to.y - from.y;
+  const du = (ddx * cos + ddy * sin) / (k0 * start.scale * start.scaleX || 1);
+  const dv = (-ddx * sin + ddy * cos) / (k0 * start.scale * start.scaleY || 1);
+  const [hx, hy] = AXES[handle];
+  const c = { ...start.crop };
+  const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
+  if (hx < 0) c.left = r4(Math.min(1 - c.right - MIN_KEEP, Math.max(0, c.left + du / SW)));
+  if (hx > 0) c.right = r4(Math.min(1 - c.left - MIN_KEEP, Math.max(0, c.right - du / SW)));
+  if (hy < 0) c.top = r4(Math.min(1 - c.bottom - MIN_KEEP, Math.max(0, c.top + dv / SH)));
+  if (hy > 0) c.bottom = r4(Math.min(1 - c.top - MIN_KEEP, Math.max(0, c.bottom - dv / SH)));
+  const after = sizeFor(SW, SH, { fit: start.fit, crop: c }, start.viewport);
+  const k1 = after.w / after.crop.sw;
+  const scale = start.scale * (k0 / k1);
+  // A source point inside the kept part (its centre) must land where it was drawn before.
+  const u = after.crop.sx + after.crop.sw / 2;
+  const v = after.crop.sy + after.crop.sh / 2;
+  const world = (k: number, w: number, h: number, sx: number, sy: number, s: number, x: number, y: number) => {
+    const lx = ((u - sx) * k - start.anchorX * w) * s * start.scaleX;
+    const ly = ((v - sy) * k - start.anchorY * h) * s * start.scaleY;
+    return { x: x + lx * cos - ly * sin, y: y + lx * sin + ly * cos };
+  };
+  const was = world(k0, before.w, before.h, before.crop.sx, before.crop.sy, start.scale, start.x, start.y);
+  const off = world(k1, after.w, after.h, after.crop.sx, after.crop.sy, scale, 0, 0);
+  return { crop: c, x: round(was.x - off.x, 0.01), y: round(was.y - off.y, 0.01), scale: round(scale, 1e-5) };
 }

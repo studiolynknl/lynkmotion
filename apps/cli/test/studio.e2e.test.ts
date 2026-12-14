@@ -6,7 +6,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
-import type { Clip, Project } from '@lynkmotion/core';
+import { clipBox, clipViewport, coverage, type Clip, type Project, type VisualClip } from '@lynkmotion/core';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { startStudioServer } from '../src/server.ts';
 
@@ -228,6 +228,81 @@ describe('studio (e2e)', () => {
     const p = await until((pr) => { const t = find(pr, ids.text); return !!t && 'transform' in t && t.transform.x !== 600; });
     const t = find(p, ids.text)!;
     expect('transform' in t && t.transform.x).toBe(540);
+  });
+
+  it('dragging a filled clip past the edge keeps the frame covered', async () => {
+    await serverOps([{ op: 'clip.update', id: ids.video, set: { transform: { x: 540, y: 960, scale: 1.5 } } }]);
+    await seek(1);
+    await page.click(`[data-testid=clip-${ids.video}]`, { position: { x: 20, y: 10 } });
+    const from = await toScreen(300, 300);
+    await drag(from, { x: from.x + 600 * from.k, y: from.y + 40 * from.k });
+    const p = await until((pr) => { const v = find(pr, ids.video); return !!v && 'transform' in v && v.transform.x !== 540; });
+    const v = find(p, ids.video) as VisualClip;
+    // Scaled 1.5×, the box reaches 270 px past each side: that is as far as it can go.
+    expect(v.transform.x).toBeCloseTo(810, 0);
+    // Vertically the box has 480 px to spare, so the 40 px drag down is kept.
+    expect(Math.abs(v.transform.y! - 1000)).toBeLessThan(1);
+    expect(coverage(clipBox(p, v, 1)!, clipViewport(p, v)).covers).toBe(true);
+  });
+
+  it('crop mode cuts the left edge in place', async () => {
+    await serverOps([{ op: 'clip.update', id: ids.video, set: { transform: { x: 540, y: 960, scale: 1 } } }]);
+    await page.waitForTimeout(300);
+    await page.click('[data-testid=crop-mode]');
+    const handle = page.locator('[data-testid=handle-w]');
+    await handle.waitFor();
+    expect(await page.locator('[data-testid=handle-rotate]').count()).toBe(0);
+    const h = (await handle.boundingBox())!;
+    const from = { x: h.x + h.width / 2, y: h.y + h.height / 2 };
+    const k = (await toScreen(0, 0)).k;
+    await drag(from, { x: from.x + 270 * k, y: from.y });
+    const p = await until((pr) => { const v = find(pr, ids.video); return !!v && v.type === 'video' && (v.crop?.left ?? 0) > 0; });
+    const v = find(p, ids.video) as VisualClip & { crop: { left: number } };
+    expect(v.crop.left).toBeCloseTo(0.25, 2);
+    const b = clipBox(p, v, 1)!.bounds;
+    expect(b.x + b.width).toBeCloseTo(1080, 0);
+    expect(b.x).toBeCloseTo(270, 0);
+    expect(b.height).toBeCloseTo(1920, 0);
+    // Leaving crop mode brings the rotate handle back (it sits above the frame, outside the stage).
+    await page.click('[data-testid=crop-mode]');
+    await page.locator('[data-testid=handle-rotate]').waitFor({ state: 'attached' });
+  });
+
+  it('zoom 200% shows handles outside the frame', async () => {
+    // Half size and moved right, the video's right edge lies 290 px outside the frame.
+    await serverOps([{ op: 'clip.update', id: ids.video, set: { crop: { top: 0, right: 0, bottom: 0, left: 0 }, transform: { x: 1100, y: 960, scale: 0.5 } } }]);
+    await page.waitForTimeout(300);
+    await page.click(`[data-testid=clip-${ids.video}]`, { position: { x: 20, y: 10 } });
+    const handle = page.locator('[data-testid=handle-e]');
+    await handle.waitFor({ state: 'attached' });
+    // Screen centre of the handle from its own geometry.
+    const centre = () => handle.evaluate((el) => {
+      const r = el as SVGRectElement;
+      const m = r.getScreenCTM()!;
+      const x = r.x.baseVal.value + r.width.baseVal.value / 2;
+      const y = r.y.baseVal.value + r.height.baseVal.value / 2;
+      return { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f };
+    });
+    const at = await centre();
+    await page.mouse.move(at.x, at.y);
+    await page.keyboard.down('Control');
+    for (let i = 0; i < 6 && (await page.inputValue('[data-testid=zoom]')) !== '2'; i++) {
+      await page.mouse.wheel(0, -100);
+      await page.waitForTimeout(150);
+    }
+    await page.keyboard.up('Control');
+    expect(await page.inputValue('[data-testid=zoom]')).toBe('2');
+    const p = await state();
+    const canvas = (await page.locator('[data-testid=viewer-canvas]').boundingBox())!;
+    expect(canvas.width).toBeCloseTo(2 * p.settings.width, -1);
+    // Zooming keeps the point under the pointer: the handle is still there, outside the frame.
+    const now = await centre();
+    expect(Math.abs(now.x - at.x)).toBeLessThan(4);
+    expect(Math.abs(now.y - at.y)).toBeLessThan(4);
+    expect(now.x).toBeGreaterThan(canvas.x + canvas.width);
+    const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.getAttribute('data-testid'), [now.x, now.y]);
+    expect(hit).toBe('handle-e');
+    await page.selectOption('[data-testid=zoom]', 'fit');
   });
 
   it('exports an H.264 MP4 through the export dialog', async () => {

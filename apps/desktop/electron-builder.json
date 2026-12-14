@@ -24,7 +24,7 @@
     "deleteAppDataOnUninstall": false
   },
   "mac": {
-    "target": [{ "target": "dmg", "arch": ["arm64"] }, { "target": "zip", "arch": ["arm64"] }],
+    "target": [{ "target": "dmg", "arch": ["x64"] }, { "target": "zip", "arch": ["x64"] }],
     "artifactName": "Lynk-Motion-${version}-${arch}.${ext}",
     "category": "public.app-category.video",
     "minimumSystemVersion": "12.0"

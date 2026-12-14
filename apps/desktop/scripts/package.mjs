@@ -1,6 +1,6 @@
 // Package the desktop app: bundle → stage → electron-builder.
 //   node scripts/package.mjs --win   NSIS installer for Windows x64 (run on Windows)
-//   node scripts/package.mjs --mac   dmg + zip for Apple Silicon (run on macOS; see builder-config.mjs for signing)
+//   node scripts/package.mjs --mac   dmg + zip for Intel Macs, which Apple Silicon runs through Rosetta (run on an Intel Mac; see builder-config.mjs for signing)
 //   node scripts/package.mjs --dir   unpacked app for this system (packaging tests)
 // Never publishes: the release workflow uploads the files after its smoke test.
 import { execFileSync } from 'node:child_process';
@@ -25,7 +25,7 @@ if (mac) config.mac = { ...config.mac, ...macSigning(process.env) };
 const targets = win
   ? { targets: Platform.WINDOWS.createTarget('nsis', Arch.x64) }
   : mac
-    ? { targets: Platform.MAC.createTarget(['dmg', 'zip'], Arch.arm64) }
+    ? { targets: Platform.MAC.createTarget(['dmg', 'zip'], Arch.x64) }
     : { dir: true };
 
 const files = await build({

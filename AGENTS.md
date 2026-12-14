@@ -74,6 +74,6 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The short version:
 - `packages/engine` is the Node side: project store, FFmpeg, analysis, providers, frame server, export.
 - `apps/cli` has the CLI, the studio server and the MCP server. All three call the shared actions in `apps/cli/src/actions.ts`; add a capability there and expose it in all three.
 - `apps/studio` is the React editor. UI strings live in `apps/studio/src/strings.ts`.
-- `apps/desktop` is the desktop app for Windows and macOS (Apple Silicon): an Electron window around the studio, with FFmpeg, Chromium and whisper.cpp bundled and updates from GitHub releases. It reuses `apps/cli` and the engine and adds no editing logic of its own. See [docs/desktop.md](docs/desktop.md).
+- `apps/desktop` is the desktop app for Windows and macOS: an Electron window around the studio, with FFmpeg, Chromium and whisper.cpp bundled and updates from GitHub releases. It reuses `apps/cli` and the engine and adds no editing logic of its own. See [docs/desktop.md](docs/desktop.md).
 - After changing the schema, an op or a preset, run `pnpm docs:reference` and commit the result. A test fails when the reference is out of date, when README misses a CLI command, or when this file misses an MCP tool.
 - Write the failing test first. Errors that agents can hit need a `code`, a `path` where it helps, and a `hint` that says how to fix it.

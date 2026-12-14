@@ -56,8 +56,8 @@ describe('Windows packaging', () => {
 });
 
 describe('macOS packaging', () => {
-  it('builds an Apple Silicon dmg and the zip the updater reads, named without spaces', () => {
-    expect(config.mac.target).toEqual([{ target: 'dmg', arch: ['arm64'] }, { target: 'zip', arch: ['arm64'] }]);
+  it('builds an Intel dmg (Apple Silicon runs it through Rosetta) and the zip the updater reads, named without spaces', () => {
+    expect(config.mac.target).toEqual([{ target: 'dmg', arch: ['x64'] }, { target: 'zip', arch: ['x64'] }]);
     expect(config.mac.artifactName).not.toMatch(/\s/);
     expect(config.mac.category).toBe('public.app-category.video');
   });

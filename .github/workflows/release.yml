@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the Windows installer and the macOS (Apple Silicon) app, tests both packaged apps, and
+# Builds the Windows installer and the macOS app (Intel; Apple Silicon runs it through Rosetta 2), tests both packaged apps, and
 # attaches the files the updater reads (installers, blockmaps, latest.yml, latest-mac.yml) to the
 # GitHub release of the tag. Installed apps update once that release is published and has them.
 #
@@ -149,7 +149,8 @@ jobs:
   macos:
     needs: check
     if: needs.check.outputs.build == 'true'
-    runs-on: macos-26
+    # Intel: GitHub could not assign an Apple Silicon runner (macos-15, macos-26) at the time
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -184,11 +185,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apps/desktop/vendor/tools
-          key: macos-arm64-tools-${{ hashFiles('apps/desktop/scripts/fetch-tools.mjs', 'pnpm-lock.yaml') }}
+          key: macos-x64-tools-${{ hashFiles('apps/desktop/scripts/fetch-tools.mjs', 'pnpm-lock.yaml') }}
 
       - name: Build the bundled tools (FFmpeg, whisper.cpp) and fetch Chromium
         if: steps.tools.outputs.cache-hit != 'true'
-        run: pnpm --filter @lynkmotion/desktop fetch-tools
+        run: |
+          # nasm assembles x264's and FFmpeg's x86 code; it is a build tool, nothing links to it
+          brew install nasm
+          pnpm --filter @lynkmotion/desktop fetch-tools
 
       - name: Build the app
         env:
@@ -202,7 +206,7 @@ jobs:
       - name: Smoke test the packaged app
         run: |
           set -euo pipefail
-          app="$PWD/apps/desktop/release/mac-arm64/Lynk Motion.app"
+          app=$(ls -d "$PWD"/apps/desktop/release/mac*/"Lynk Motion.app" | head -n 1)
           codesign --verify --deep --strict "$app"
           codesign --display --verbose=2 "$app" 2>&1 | grep -E 'Authority|Signature' || true
           lynk="$app/Contents/Resources/bin/lynk"
@@ -211,10 +215,12 @@ jobs:
           # a folder with a space, like "Application Support"
           work="$RUNNER_TEMP/smoke test"
           mkdir -p "$work"
-          # no system FFmpeg or Chromium: the app must use its own
-          export PATH=$(tr ':' '\n' <<< "$PATH" | grep -v -e homebrew -e '^/usr/local' | paste -sd: -)
+          # no system FFmpeg, whisper or Chromium: stand-ins that fail come first on PATH, so the app must use its own
+          stubs="$RUNNER_TEMP/system-tools"
+          mkdir -p "$stubs"
+          for t in ffmpeg ffprobe whisper-cli chrome-headless-shell; do printf '#!/bin/sh\necho "system %s used" >&2\nexit 99\n' "$t" > "$stubs/$t"; chmod +x "$stubs/$t"; done
+          export PATH="$stubs:$PATH"
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/no-browsers"
-          if command -v ffmpeg; then echo 'a system FFmpeg is still on PATH'; exit 1; fi
           "$tools/ffmpeg/ffmpeg" -v error -f lavfi -i 'testsrc2=size=1080x1920:rate=30:duration=2' -f lavfi -i 'sine=frequency=440:duration=2' -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$work/talk.mp4"
           reel="$work/Mijn reel"
           "$lynk" init "$reel" --name 'Mijn reel'

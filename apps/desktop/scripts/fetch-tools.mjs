@@ -2,8 +2,9 @@
 //   ffmpeg/   ffmpeg, ffprobe (+ licence)            — GPL build with libx264
 //   chromium/ chrome-headless-shell and its files   — Playwright's build for our playwright-core
 //   whisper/  whisper-cli (+ DLLs on Windows)        — whisper.cpp
-// On Windows it downloads pinned builds. On macOS (Apple Silicon) it builds FFmpeg with x264 and
-// whisper.cpp from pinned source, linked statically, because there is no official build of either.
+// On Windows it downloads pinned builds. On macOS it builds FFmpeg with x264 and whisper.cpp from
+// pinned source, linked statically, because there is no official build of either. The Mac app is an
+// Intel (x86_64) build, which Apple Silicon Macs run through Rosetta 2; it needs nasm to build.
 // The release workflow runs it on both. `--from-system` instead links the tools found on this
 // machine, for packaging tests on Linux.
 import { execFileSync } from 'node:child_process';
@@ -147,7 +148,7 @@ function checkSelfContained(binary) {
 }
 
 async function fetchMac() {
-  if (process.arch !== 'arm64') throw new Error('The macOS tools are built for Apple Silicon: run on an arm64 Mac.');
+  if (process.arch !== 'x64') throw new Error('The macOS tools are built for Intel (x86_64), the architecture of the Mac app: run on an Intel Mac.');
   rmSync(tools, { recursive: true, force: true });
   const work = join(vendor, 'downloads', 'build');
   rmSync(work, { recursive: true, force: true });
@@ -188,13 +189,15 @@ async function fetchMac() {
   cpSync(join(x264, 'COPYING'), join(tools, 'ffmpeg', 'LICENSE-x264.txt'));
   writeFileSync(join(tools, 'ffmpeg', 'SOURCE.txt'), `FFmpeg ${PINNED_SOURCE.ffmpeg.version} with x264 (${PINNED_SOURCE.x264.commit}), GPL, built for Lynk Motion.\nSource code: ${PINNED_SOURCE.ffmpeg.url} and ${PINNED_SOURCE.x264.repo}\n`);
 
-  // whisper.cpp: whisper-cli, static, with Metal (GPU) and Accelerate
+  // whisper.cpp: whisper-cli, static, with Metal (GPU) and Accelerate. CPU code up to SSE4.2 only:
+  // Rosetta 2 runs AVX only from macOS 15 on, and Apple Silicon Macs run this build through Rosetta.
   const wh = join(work, 'whisper.cpp');
   gitAt(PINNED_SOURCE.whisper.repo, PINNED_SOURCE.whisper.commit, wh);
   run('cmake', [
     '-S', '.', '-B', 'build', '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_SHARED_LIBS=OFF',
-    '-DCMAKE_OSX_ARCHITECTURES=arm64', `-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOS_TARGET}`,
-    '-DGGML_NATIVE=OFF', '-DGGML_OPENMP=OFF', '-DGGML_METAL=ON', '-DGGML_METAL_EMBED_LIBRARY=ON',
+    '-DCMAKE_OSX_ARCHITECTURES=x86_64', `-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOS_TARGET}`,
+    '-DGGML_NATIVE=OFF', '-DGGML_SSE42=ON', '-DGGML_AVX=OFF', '-DGGML_AVX2=OFF', '-DGGML_AVX512=OFF', '-DGGML_FMA=OFF', '-DGGML_F16C=OFF', '-DGGML_BMI2=OFF',
+    '-DGGML_OPENMP=OFF', '-DGGML_METAL=ON', '-DGGML_METAL_EMBED_LIBRARY=ON',
     '-DWHISPER_BUILD_TESTS=OFF', '-DWHISPER_BUILD_SERVER=OFF', '-DWHISPER_SDL2=OFF',
   ], wh, env);
   run('cmake', ['--build', 'build', '--config', 'Release', '-j', jobs, '--target', 'whisper-cli'], wh, env);

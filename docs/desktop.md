@@ -1,6 +1,6 @@
 # The desktop app
 
-Lynk Motion ships as a desktop app for Windows and for macOS on Apple Silicon, built with Electron. It is the same editor as `lynk studio`, with FFmpeg, Chromium (the headless shell that renders export frames) and whisper.cpp bundled, so nothing else has to be installed. The installed app updates itself from the releases of this repository.
+Lynk Motion ships as a desktop app for Windows and macOS, built with Electron. It is the same editor as `lynk studio`, with FFmpeg, Chromium (the headless shell that renders export frames) and whisper.cpp bundled, so nothing else has to be installed. The installed app updates itself from the releases of this repository.
 
 The code is in `apps/desktop`. The design is in [docs/superpowers/specs/2026-12-14-windows-desktop-app-design.md](superpowers/specs/2026-12-14-windows-desktop-app-design.md).
 
@@ -14,7 +14,7 @@ Settings, recent projects, logs and downloaded whisper models live in `%APPDATA%
 
 ## Installing on macOS
 
-The Mac app runs on Apple Silicon (M1 and later) with macOS 12 or newer; there is no build for Intel Macs. Download `Lynk-Motion-<version>-arm64.dmg` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest), open it and drag **Lynk Motion** to **Applications**.
+The Mac app needs macOS 12 or newer. It is an Intel build: Intel Macs run it directly, and Macs with Apple Silicon (M1 and later) run it through Rosetta 2, which macOS offers to install the first time. Under Rosetta exports and transcription are slower than a native build would be; a native Apple Silicon build follows once GitHub has runners for it available. Download `Lynk-Motion-<version>-x64.dmg` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest), open it and drag **Lynk Motion** to **Applications**.
 
 Until the app is signed with an Apple Developer ID, macOS refuses to open it the first time ("Apple could not verify…"). Click **Done**, open **System Settings → Privacy & Security**, scroll to the message about Lynk Motion and click **Open Anyway**. macOS asks once more; after that the app opens normally. If the app opens but importing or exporting fails because macOS blocks one of the bundled tools, remove the download mark from the whole app in Terminal:
 
@@ -115,10 +115,10 @@ To build an installer:
 ```bash
 pnpm --filter @lynkmotion/desktop fetch-tools
 pnpm --filter @lynkmotion/desktop dist:win   # on Windows
-pnpm --filter @lynkmotion/desktop dist:mac   # on an Apple Silicon Mac
+pnpm --filter @lynkmotion/desktop dist:mac   # on an Intel Mac
 ```
 
-`fetch-tools` runs on Windows and macOS. On Windows it downloads the pinned FFmpeg and whisper.cpp builds and checks their SHA-256 against `PINNED` in `apps/desktop/scripts/fetch-tools.mjs`. On macOS, where neither project publishes a build, it compiles FFmpeg (with x264) and whisper.cpp from the source pinned in `PINNED_SOURCE`, linked so they need nothing but macOS itself; that takes about ten minutes and needs the Xcode command line tools, CMake and pkg-config. Both install the Chromium headless shell that matches playwright-core. The installers land in `apps/desktop/release`. On Linux, `fetch-tools --from-system` links your own tools instead and `dist:dir` builds an unpacked app, which is enough to test the packaging.
+`fetch-tools` runs on Windows and macOS. On Windows it downloads the pinned FFmpeg and whisper.cpp builds and checks their SHA-256 against `PINNED` in `apps/desktop/scripts/fetch-tools.mjs`. On macOS, where neither project publishes a build, it compiles FFmpeg (with x264) and whisper.cpp from the source pinned in `PINNED_SOURCE`, linked so they need nothing but macOS itself; that takes about ten minutes and needs the Xcode command line tools, CMake, pkg-config and nasm. Both install the Chromium headless shell that matches playwright-core. The installers land in `apps/desktop/release`. On Linux, `fetch-tools --from-system` links your own tools instead and `dist:dir` builds an unpacked app, which is enough to test the packaging.
 
 The desktop tests are part of `pnpm test`: `apps/desktop/test/app.e2e.test.ts` drives the real app with Playwright (under Xvfb on Linux), `cli.test.ts` runs the bundled CLI the way an installed copy does, and `packaging.test.ts` checks the installer and updater settings.
 
@@ -139,7 +139,7 @@ The Release workflow creates a **draft** release with the Windows installer, the
 
 **On GitHub's website.** Under **Releases**, choose **Draft a new release**. Type `v0.2.0` as the tag, pick **Create new tag: v0.2.0 on publish** with target `main`, write the title and notes, and click **Publish release**. Publishing starts the Release workflow, which adds the files to your release and leaves its title, notes and status alone. Saving the release as a draft starts nothing, so nothing is built until you publish.
 
-Either way, the workflow (`.github/workflows/release.yml`) builds the Windows installer on Windows and the Mac app on an Apple Silicon Mac, and smoke-tests each packaged app with the system FFmpeg and Chromium out of reach: it creates a project, imports media (with face detection), transcribes it with the bundled whisper.cpp and exports an MP4. Only when both pass are the files attached, by one job, so the two builds never race to create the release. Installed apps pick up a release once it is published and has its files, on their next start. With the website route that is about 10 minutes after you click Publish.
+Either way, the workflow (`.github/workflows/release.yml`) builds the Windows installer on Windows and the Mac app on an Intel Mac, and smoke-tests each packaged app with the system FFmpeg and Chromium out of reach: it creates a project, imports media (with face detection), transcribes it with the bundled whisper.cpp and exports an MP4. Only when both pass are the files attached, by one job, so the two builds never race to create the release. Installed apps pick up a release once it is published and has its files, on their next start. With the website route that is about 10 minutes after you click Publish.
 
 The workflow stops when the tag does not match the version in `package.json`. A release published on the website then stays without files: delete the release and its tag, fix the version, and publish again. Started by hand (**Actions → Release → Run workflow**), the workflow builds and tests without touching any release and keeps the installers as run artifacts.
 

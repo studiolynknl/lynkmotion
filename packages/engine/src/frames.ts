@@ -37,6 +37,11 @@ class DecoderSession {
     this.proc.on('error', () => { this.ended = true; this.wake(); });
   }
 
+  /** The source has ended and every decoded frame has been read. */
+  get exhausted() {
+    return this.ended && this.buffered < this.frameSize && this.last !== null;
+  }
+
   get expectedTime() {
     return this.t0 + this.next / this.fps;
   }
@@ -107,6 +112,19 @@ export class FrameServer {
     if (!s) {
       s = new DecoderSession(file, Math.max(0, t), fps, width, height);
       this.sessions.set(id, s);
+      try {
+        return { data: await s.read(), width, height };
+      } catch (e) {
+        if (t <= 0) throw e;
+        // FFmpeg drops a frame that starts before the seek point, so seeking into the last frame of a
+        // clip (or past its end) decodes nothing. Start a second earlier and read forward instead;
+        // once the source ends, read() holds its last frame.
+        s.close();
+        const end = asset.probe.duration ?? t;
+        s = new DecoderSession(file, Math.max(0, Math.min(t, end) - 1), fps, width, height);
+        this.sessions.set(id, s);
+        while (t - s.expectedTime > half && !s.exhausted) await s.read();
+      }
     }
     const data = await s.read();
     return { data, width, height };

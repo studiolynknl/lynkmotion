@@ -117,3 +117,34 @@ describe('geometry: viewport, background and fit none', () => {
     near(at(10, 10), RED);
   });
 });
+
+describe('background during transitions', () => {
+  /** Two fitted images on colour backgrounds (magenta, then cyan), the second coming in with `transition`; a still at 1.1 s. */
+  async function cut(transition: Record<string, unknown>) {
+    const s = await ProjectStore.init(join(dir, `t-${Math.random().toString(36).slice(2)}`), { name: 'Transition', width: W, height: H });
+    const m = await s.importMedia(image, { analyze: false });
+    const track = s.project.tracks[0].id;
+    const r = await s.apply([
+      { op: 'clip.add', trackId: track, clip: { type: 'image', mediaId: m.id, start: 0, duration: 1, fit: 'contain', background: { type: 'color', color: '#ff00ff' } } },
+      { op: 'clip.add', trackId: track, clip: { type: 'image', mediaId: m.id, start: 1, duration: 1, fit: 'contain', background: { type: 'color', color: '#00ffff' }, transitionIn: { duration: 1, ...transition } } },
+    ]);
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    const png = await renderStill(s, 1.1, { width: W });
+    s.close();
+    const file = join(dir, `t-${Math.random().toString(36).slice(2)}.png`);
+    writeFileSync(file, png);
+    const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+    return (x: number, y: number) => [...raw.subarray((y * W + x) * 3, (y * W + x) * 3 + 3)];
+  }
+
+  it('a wipe reveals the incoming background with the picture', async () => {
+    const at = await cut({ type: 'wipe', direction: 'right' });
+    near(at(90, 20), MAGENTA);
+  });
+
+  it('a slide moves the incoming background with the picture', async () => {
+    const at = await cut({ type: 'slide', direction: 'left' });
+    near(at(54, 20), MAGENTA);
+    near(at(54, 180), MAGENTA);
+  });
+});

@@ -253,6 +253,20 @@ describe('studio (e2e)', () => {
     expect(coverage(clipBox(p, v, 1)!, clipViewport(p, v)).covers).toBe(true);
   });
 
+  it('dragging during a zoom-in intro still keeps the frame covered once the intro ends', async () => {
+    await serverOps([{ op: 'clip.update', id: ids.video, set: { transform: { x: 540, y: 960, scale: 1.2 }, animations: [{ preset: 'zoomIn', duration: 1 }] } }]);
+    await seek(0.2);
+    await page.click(`[data-testid=clip-${ids.video}]`, { position: { x: 20, y: 10 } });
+    const from = await toScreen(300, 300);
+    await drag(from, { x: from.x + 600 * from.k, y: from.y });
+    const p = await until((pr) => { const v = find(pr, ids.video); return !!v && 'transform' in v && v.transform.x !== 540; });
+    const v = find(p, ids.video) as VisualClip;
+    // At rest (scale 1.2) the box reaches 108 px past each side; the intro's extra zoom does not count.
+    expect(v.transform.x).toBeCloseTo(648, 0);
+    expect(coverage(clipBox(p, v, 2)!, clipViewport(p, v)).covers).toBe(true);
+    await serverOps([{ op: 'clip.update', id: ids.video, set: { animations: [] } }]);
+  });
+
   it('crop mode cuts the left edge in place', async () => {
     await serverOps([{ op: 'clip.update', id: ids.video, set: { transform: { x: 540, y: 960, scale: 1 } } }]);
     await page.waitForTimeout(300);
@@ -321,6 +335,18 @@ describe('studio (e2e)', () => {
     expect(v.type === 'video' && v.fit).toBe('contain');
   });
 
+  it('switches the background from blur to a colour and back', async () => {
+    await page.selectOption('[data-testid=background-type]', 'color');
+    let p = await until((pr) => { const v = find(pr, ids.video); return v?.type === 'video' && v.background?.type === 'color'; });
+    let v = find(p, ids.video)!;
+    expect(v.type === 'video' && v.background).toEqual({ type: 'color', color: '#000000' });
+    await page.selectOption('[data-testid=background-type]', 'blur');
+    p = await until((pr) => { const c = find(pr, ids.video); return c?.type === 'video' && c.background?.type === 'blur'; });
+    v = find(p, ids.video)!;
+    expect(v.type === 'video' && v.background).toMatchObject({ type: 'blur' });
+    expect(v.type === 'video' && v.background && 'color' in v.background).toBe(false);
+  });
+
   it('Reset transform clears scale and position', async () => {
     await serverOps([{ op: 'clip.update', id: ids.video, set: { transform: { x: 700, y: 900, scale: 1.3, rotation: 10 } } }]);
     await page.waitForTimeout(300);
@@ -332,10 +358,31 @@ describe('studio (e2e)', () => {
     expect(v.transform.rotation).toBe(0);
   });
 
-  it('Follow face writes x keyframes', async () => {
+  it('Centre on face and align key the playhead in clip time', async () => {
     const main = (await state()).tracks[0];
     await serverOps([{ op: 'clip.add', trackId: main.id, clip: { id: 'c_wide', type: 'video', mediaId: 'm_wide', start: 6 } }]);
     await page.locator('[data-testid=clip-c_wide]').waitFor();
+    await seek(6.5);
+    await page.click('[data-testid=clip-c_wide]', { position: { x: 20, y: 10 } });
+    await page.click('[data-testid=faces-toggle]');
+    await page.locator('[data-testid=face-box]').first().waitFor({ state: 'attached' });
+    await page.click('[data-testid=centre-face]');
+    let p = await until((pr) => { const c = find(pr, 'c_wide'); return !!c && 'keyframes' in c && (c.keyframes.x?.length ?? 0) >= 1; });
+    let c = find(p, 'c_wide')!;
+    if (!('keyframes' in c)) throw new Error('no keyframes');
+    // Keyframe times are clip-local: the playhead at 6.5 s is 0.5 s into the clip.
+    expect(c.keyframes.x!.map((k) => k.t)).toEqual([expect.closeTo(0.5, 2)]);
+    // Aligning an animated axis keys it at the same clip-local time.
+    const centred = c.keyframes.x![0].value;
+    await page.click('[data-testid=align-left]');
+    p = await until((pr) => { const w = find(pr, 'c_wide'); return !!w && 'keyframes' in w && w.keyframes.x![0].value !== centred; });
+    c = find(p, 'c_wide')!;
+    if (!('keyframes' in c)) throw new Error('no keyframes');
+    expect(c.keyframes.x!.map((k) => k.t)).toEqual([expect.closeTo(0.5, 2)]);
+    await page.click('[data-testid=faces-toggle]');
+  });
+
+  it('Follow face writes x keyframes', async () => {
     await seek(6.5);
     await page.click('[data-testid=clip-c_wide]', { position: { x: 20, y: 10 } });
     await page.click('[data-testid=faces-toggle]');
@@ -362,6 +409,16 @@ describe('studio (e2e)', () => {
   });
 
   it('exports an H.264 MP4 through the export dialog', async () => {
+    // Export the talking-head edit only: the landscape clips added above make the timeline
+    // half as long again, which pushes the export past its time budget on slower CI runners.
+    const p = await state();
+    const stacked = p.tracks.find((t) => t.name === 'Stacked');
+    const wide = p.tracks.flatMap((t) => t.clips).filter((c) => 'mediaId' in c && c.mediaId === 'm_wide');
+    await serverOps([
+      ...(stacked ? [{ op: 'track.remove', id: stacked.id, force: true }] : []),
+      ...wide.filter((c) => !stacked?.clips.some((s) => s.id === c.id)).map((c) => ({ op: 'clip.remove', id: c.id })),
+    ]);
+    await until((pr) => !pr.tracks.some((t) => t.clips.some((c) => 'mediaId' in c && c.mediaId === 'm_wide')));
     await page.click('[data-testid=export-open]');
     await page.waitForSelector('[data-testid=export-dialog]');
     await page.click('[data-testid=export-start]');

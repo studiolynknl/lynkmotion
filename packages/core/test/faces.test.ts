@@ -136,6 +136,19 @@ describe('clip.reframe with faces', () => {
     expect(cutKfs.map((k) => +k.t.toFixed(4))).toEqual([+(3 - 1 / 30).toFixed(4), 3]);
   });
 
+  it('reframe follow jumps at the scene cut, not at the next face sample', () => {
+    // The cut lies between two samples (2.75 and 3.0 s): the new shot must not keep the old framing.
+    const a = analysis();
+    a.scenes = [2.9];
+    const r = applyOps(project(), [{ op: 'clip.reframe', id: 'c_v', follow: 'face', smooth: 0 }] as any, { analysis: { m_l: a } });
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    const xs = clipOf(r.project).keyframes.x!;
+    const cut = xs.filter((k) => k.t > 2.8 && k.t <= 3 + 1e-9).map((k) => +k.t.toFixed(4));
+    expect(cut.slice(0, 2)).toEqual([+(2.9 - 1 / 30).toFixed(4), 2.9]);
+    // From the cut on, the framing is the one for the new shot.
+    expect(interpolateKeyframes(xs, 2.9)!).toBeCloseTo(interpolateKeyframes(xs, 3)!, 0);
+  });
+
   it('reframe follow replaces existing x keyframes', () => {
     const p = ok(project({ keyframes: { x: [{ t: 0.5, value: 123 }] } }), [{ op: 'clip.reframe', id: 'c_v', follow: 'face' }]);
     expect(clipOf(p).keyframes.x!.some((k) => k.value === 123)).toBe(false);

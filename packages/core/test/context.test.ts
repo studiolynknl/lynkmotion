@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { generateContext, ProjectSchema, type Analysis, type Project } from '../src/index.ts';
+import { coverage, generateContext, ProjectSchema, type Analysis, type Project } from '../src/index.ts';
 
 function project(): Project {
   const v = (id: string, extra: Record<string, unknown>) => ({ id, type: 'video', mediaId: 'm_l', start: 0, duration: 4, ...extra });
@@ -57,5 +57,29 @@ describe('context geometry', () => {
   it('the media line lists faces per scene segment', () => {
     expect(ctx).toContain('faces 0:00–0:03 1× at x 1220–1480 (of 1920)');
     expect(ctx).toContain('faces 0:03–0:06 none');
+  });
+});
+
+describe('context geometry while a clip animates in', () => {
+  const base = project();
+  base.tracks = [{ ...base.tracks[0], clips: [
+    { ...base.tracks[0].clips[0], id: 'c_pop', animations: [{ preset: 'popIn', delay: 0, intensity: 1 }] },
+    { ...base.tracks[0].clips[0], id: 'c_zoom', start: 4, transitionIn: { type: 'zoom', duration: 0.5 } },
+  ] as never }];
+  const ctx = generateContext(base, {}, { catalogue: false });
+
+  it('a filled clip that pops in is described as it settles, not as a 0×0 box', () => {
+    const l = lineOf(ctx, 'c_pop');
+    expect(l).toContain('box -1167,0 3413×1920');
+    expect(l).toContain('covers frame');
+  });
+
+  it('a filled clip with a zoom transition covers the frame once the transition ends', () => {
+    expect(lineOf(ctx, 'c_zoom')).toContain('covers frame');
+  });
+
+  it('a box with no area covers nothing', () => {
+    const p = { x: 540, y: 960 };
+    expect(coverage({ corners: [p, p, p, p], bounds: { x: 540, y: 960, width: 0, height: 0 } }, { x: 0, y: 0, width: 1080, height: 1920 }).covers).toBe(false);
   });
 });

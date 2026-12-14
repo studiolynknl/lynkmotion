@@ -66,9 +66,22 @@ function clipDetails(c: Clip): string {
 const r0 = (n: number) => String(Math.round(n) || 0);
 
 /** Where a visual clip lands at its start: box, viewport, background and how it fills the frame. */
+/**
+ * When a clip has finished coming in: after its transition and its in-animations. The context
+ * describes the box from then on, so an agent checks the placement it chose, not a pop-in frame.
+ */
+function settledTime(c: Exclude<Clip, { type: 'audio' }>): number {
+  let d = c.transitionIn?.duration ?? 0;
+  for (const a of c.animations) {
+    const preset = ANIMATION_PRESETS[a.preset];
+    if (preset.kind === 'in') d = Math.max(d, a.delay + (a.duration ?? preset.defaultDuration));
+  }
+  return Math.min(c.start + d, clipEnd(c));
+}
+
 function geometryDetails(project: Project, c: Clip): string {
   if (c.type === 'audio') return '';
-  const box = clipBox(project, c, c.start);
+  const box = clipBox(project, c, settledTime(c));
   const bits: string[] = [];
   const animated = Object.values(c.keyframes ?? {}).some((k) => k?.length) || c.animations.length > 0 || !!c.transitionIn;
   if (box) {

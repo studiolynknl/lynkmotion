@@ -471,16 +471,26 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
     const kfs = clip.keyframes as Record<string, Keyframe[]>;
     for (const k of ['x', 'y', 'scale'] as const) delete kfs[k];
     clip.transform.scale = op.zoom;
-    const pts = path.map((p) => ({ t: snap((p.t - srcIn) / speed, st.fps), cut: p.cut, ...focusTransform(st.p, clip, media, p, op.zoom) }));
+    const pts = path.map((p) => ({
+      t: snap((p.t - srcIn) / speed, st.fps), cut: p.cut,
+      cutAt: p.cutAt === undefined ? undefined : snap((p.cutAt - srcIn) / speed, st.fps),
+      ...focusTransform(st.p, clip, media, p, op.zoom),
+    }));
     for (const axis of ['x', 'y'] as const) {
       const values = pts.map((p) => p[axis]);
       if (!values.length || Math.max(...values) - Math.min(...values) <= 4) {
         if (values.length) clip.transform[axis] = values.reduce((a, b) => a + b, 0) / values.length;
         continue;
       }
-      const reduced = reduceKeyframes(pts.map((p) => ({ t: p.t, value: p[axis], cut: p.cut })), 4);
+      const reduced = reduceKeyframes(pts.map((p) => ({ t: p.t, value: p[axis], cut: p.cut, cutAt: p.cutAt })), 4);
       reduced.forEach((p, i) => {
-        if (p.cut && i > 0) setKeyframe(st, clip, axis, Math.max(reduced[i - 1].t, p.t - 1 / st.fps), reduced[i - 1].value, 'linear');
+        if (p.cut && i > 0) {
+          // Jump at the scene change itself: hold the old framing until the frame before it.
+          const prev = reduced[i - 1];
+          const at = Math.min(p.t, Math.max(prev.t + 1 / st.fps, p.cutAt ?? p.t));
+          setKeyframe(st, clip, axis, Math.max(prev.t, at - 1 / st.fps), prev.value, 'linear');
+          if (at < p.t - 1e-9) setKeyframe(st, clip, axis, at, p.value, 'linear');
+        }
         setKeyframe(st, clip, axis, p.t, p.value, 'linear');
       });
     }

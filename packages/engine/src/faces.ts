@@ -1,6 +1,7 @@
 /**
- * Face detection as an analysis step: frames sampled at 4 fps from the proxy (or the image),
- * detected by MediaPipe in faces.html inside the engine's headless Chromium session.
+ * Face detection as an analysis step: frames sampled from the proxy (or the image), detected by
+ * MediaPipe in faces.html, on its own page in the engine's headless Chromium session. It does not
+ * take a turn in the project's render queue, so exports and stills never wait for it.
  * It only writes analysis data; reframing happens through ops (`clip.reframe`, `layout.apply`).
  */
 import { existsSync } from 'node:fs';
@@ -8,11 +9,20 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sourceDisplaySize, type Analysis, type MediaAsset } from '@lynkmotion/core';
-import { cleanEvalError, withRenderSession } from './browser.ts';
+import { cleanEvalError, getRenderSession } from './browser.ts';
 import { ffmpeg } from './ffmpeg.ts';
 import type { ProjectStore } from './store.ts';
 
 export const FACE_SAMPLE_RATE = 4;
+
+/**
+ * Detection frames per second for media of `duration` seconds: 4 for clips up to 2 minutes,
+ * 2 up to 10 minutes, 1 beyond (a podcast hour is 3600 frames, about 4 minutes of detection).
+ */
+export function faceSampleRate(duration: number): number {
+  if (duration <= 120) return FACE_SAMPLE_RATE;
+  return duration <= 600 ? 2 : 1;
+}
 const BATCH = 32;
 
 type PageFace = { x: number; y: number; w: number; h: number; score: number };
@@ -23,14 +33,16 @@ export async function detectFaces(store: ProjectStore, asset: MediaAsset): Promi
   const { width, height } = sourceDisplaySize(asset);
   const proxy = store.paths.proxy(asset.id);
   const src = asset.kind === 'video' && existsSync(proxy) ? proxy : store.mediaPath(asset);
+  const rate = asset.kind === 'video' ? faceSampleRate(asset.probe.duration ?? 0) : 1;
   const dir = await mkdtemp(join(tmpdir(), 'lynk-faces-'));
   try {
     const scale = "scale='min(640,iw)':-2";
-    if (asset.kind === 'video') await ffmpeg(['-y', '-i', src, '-an', '-vf', `fps=${FACE_SAMPLE_RATE},${scale}`, '-q:v', '4', join(dir, '%06d.jpg')]);
+    if (asset.kind === 'video') await ffmpeg(['-y', '-i', src, '-an', '-vf', `fps=${rate},${scale}`, '-q:v', '4', join(dir, '%06d.jpg')]);
     else await ffmpeg(['-y', '-i', src, '-frames:v', '1', '-vf', scale, '-q:v', '4', join(dir, '000001.jpg')]);
     const files = (await readdir(dir)).filter((f) => f.endsWith('.jpg')).sort();
     if (!files.length) throw new Error(`no frames could be extracted from ${asset.name}`);
-    return await withRenderSession(store, async (s) => {
+    const s = await getRenderSession(store);
+    {
       const page = await s.page.context().newPage();
       try {
         await page.goto(`${s.baseUrl}/faces.html`);
@@ -49,7 +61,7 @@ export async function detectFaces(store: ProjectStore, asset: MediaAsset): Promi
           }
           found.forEach((faces, k) => {
             frames.push({
-              t: Math.round(((i + k) / FACE_SAMPLE_RATE) * 1000) / 1000,
+              t: Math.round(((i + k) / rate) * 1000) / 1000,
               faces: faces.map((f) => ({
                 x: Math.round(f.x * width), y: Math.round(f.y * height), w: Math.round(f.w * width), h: Math.round(f.h * height),
                 score: Math.round(f.score * 1000) / 1000,
@@ -57,11 +69,11 @@ export async function detectFaces(store: ProjectStore, asset: MediaAsset): Promi
             });
           });
         }
-        return { model, sampleRate: asset.kind === 'video' ? FACE_SAMPLE_RATE : 1, frames };
+        return { model, sampleRate: rate, frames };
       } finally {
         await page.close();
       }
-    });
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -115,6 +115,9 @@ export function clipBox(project: Project, clip: VisualClip, t: number): Box | nu
 }
 
 function pointInQuad(p: Point, q: Quad): boolean {
+  // A box without area (a clip scaled to 0) contains nothing.
+  const area = q.reduce((s, a, i) => { const b = q[(i + 1) % 4]; return s + a.x * b.y - b.x * a.y; }, 0) / 2;
+  if (Math.abs(area) < 1e-6) return false;
   let sign = 0;
   for (let i = 0; i < 4; i++) {
     const a = q[i];

@@ -7,7 +7,8 @@ import type { Analysis, FaceBox } from './types.ts';
 
 export interface FaceRect { x: number; y: number; w: number; h: number }
 export interface FaceSegment { start: number; end: number; faces: FaceRect[] }
-export interface PathPoint { t: number; x: number; y: number; cut: boolean }
+/** A point of a follow path (source seconds and pixels). `cutAt` is the scene change just before it, when `cut`. */
+export interface PathPoint { t: number; x: number; y: number; cut: boolean; cutAt?: number }
 
 const EPS = 1e-6;
 const centreOf = (f: FaceRect): Point => ({ x: f.x + f.w / 2, y: f.y + f.h / 2 });
@@ -88,7 +89,8 @@ export function followPath(analysis: Analysis, range: { in: number; out: number 
   let lastSeen = -Infinity;
   let prevT: number | undefined;
   for (const f of frames) {
-    const cut = prevT !== undefined && scenes.some((s) => s > prevT! + EPS && s <= f.t + EPS);
+    const scene = prevT === undefined ? undefined : scenes.find((s) => s > prevT! + EPS && s <= f.t + EPS);
+    const cut = scene !== undefined;
     if (face && !cut && f.t - lastSeen <= 1 + EPS) {
       const same = f.faces.filter((c) => sameFace(face!, c));
       const next = nearestFace({ faces: same }, centreOf(face));
@@ -98,7 +100,7 @@ export function followPath(analysis: Analysis, range: { in: number; out: number 
       if (next) [face, lastSeen, cur] = [next, f.t, centreOf(next)];
       else if (cut) face = undefined;
     }
-    raw.push({ t: f.t, x: cur.x, y: cur.y, cut });
+    raw.push({ t: f.t, x: cur.x, y: cur.y, cut, ...(cut ? { cutAt: scene } : {}) });
     prevT = f.t;
   }
   if (opts.smooth <= 0) return raw;

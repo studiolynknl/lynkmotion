@@ -38,8 +38,11 @@ interface Gesture {
   moved: boolean;
   values: TransformValues;
   guides: { x?: number; y?: number };
-  /** Set for a move of a clip that covers its viewport: the move stops where it would uncover it. */
-  clampTo?: Rect;
+  /**
+   * Set for a move of a clip that covers its viewport at rest: the move stops where it would
+   * uncover it. `bounds` is the box without animation presets, so an intro's extra zoom does not count.
+   */
+  clamp?: { viewport: Rect; bounds: Rect };
   /** Set in crop mode for edge and corner handles. */
   crop?: CropStart;
   ops?: Record<string, unknown>[];
@@ -264,7 +267,8 @@ export function Viewer() {
     const upright = Math.abs(drawn.corners[0].y - drawn.corners[1].y) < 0.01;
     if (handle === 'move' && upright && (clip.type === 'video' || clip.type === 'image')) {
       const vp = clipViewport(project, clip);
-      if (coverage({ corners: drawn.corners, bounds: g.bounds }, vp).covers) g.clampTo = vp;
+      const rest = nodeBox({ ...start, scaleX: start.scale * start.scaleX, scaleY: start.scale * start.scaleY }, start.w, start.h);
+      if (coverage(rest, vp).covers) g.clamp = { viewport: vp, bounds: rest.bounds };
     }
     if (cropMode && handle !== 'move' && handle !== 'rotate' && croppable(clip)) {
       const media = project.media.find((m) => m.id === clip.mediaId);
@@ -339,9 +343,9 @@ export function Viewer() {
       values = { x: values.x! + sn.dx, y: values.y! + sn.dy };
       guides = sn.guides;
     }
-    if (g.handle === 'move' && g.clampTo && !e.altKey) {
+    if (g.handle === 'move' && g.clamp && !e.altKey) {
       // Alt lets a filled clip go past the edge of its viewport.
-      const c = panClamp(g.bounds, g.clampTo, values.x! - g.start.x, values.y! - g.start.y);
+      const c = panClamp(g.clamp.bounds, g.clamp.viewport, values.x! - g.start.x, values.y! - g.start.y);
       const x = g.start.x + c.dx;
       const y = g.start.y + c.dy;
       if (Math.abs(x - values.x!) > 1e-6) delete guides.x;
@@ -464,7 +468,7 @@ export function Viewer() {
     const zoomNow = Math.max(1, transformValueAt(project, faceClip, 'scale', snapToFrame(time - faceClip.start)));
     void useStudio.getState().apply([follow
       ? { op: 'clip.reframe', id: faceClip.id, follow: 'face', zoom: zoomNow }
-      : { op: 'clip.reframe', id: faceClip.id, focus: 'face', zoom: zoomNow, at: snapToFrame(time) }]);
+      : { op: 'clip.reframe', id: faceClip.id, focus: 'face', zoom: zoomNow, at: snapToFrame(time - faceClip.start) }]);
   };
 
   return (

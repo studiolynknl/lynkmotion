@@ -13,6 +13,13 @@ function prop(clip: VisualClip, name: AnimatableProperty, lt: number, fallback: 
 }
 
 /** Default centre x: the middle of the clip's viewport (the frame unless it has one). */
+/** Move a node as a whole (a transition), so its background goes along. */
+function moveBy(node: RenderNode, dx: number, dy: number) {
+  node.x += dx;
+  node.y += dy;
+  node.move = { x: (node.move?.x ?? 0) + dx, y: (node.move?.y ?? 0) + dy };
+}
+
 export function defaultX(project: Project, clip: VisualClip): number {
   if (clip.viewport) return clip.viewport.x + clip.viewport.width / 2;
   return project.settings.width / 2;
@@ -77,6 +84,7 @@ function baseNode(project: Project, clip: VisualClip, trackIndex: number, trackI
   };
   if (clip.viewport) node.viewport = clip.viewport;
   if (mods.wipe) node.wipe = mods.wipe;
+  if (mods.moveX || mods.moveY) node.move = { x: mods.moveX, y: mods.moveY };
   if (mods.textReveal && clip.type === 'text') node.textReveal = mods.textReveal;
   if (clip.type === 'video') {
     const media = project.media.find((m) => m.id === clip.mediaId);
@@ -146,15 +154,15 @@ export function evaluateFrame(project: Project, t: number): RenderNode[] {
           case 'slide': {
             if (prevNode) out.push(prevNode);
             const [ox, oy] = directionOffset(tr.direction, 1 - e, W, H);
-            node.x += ox; node.y += oy;
+            moveBy(node, ox, oy);
             out.push(node);
             break;
           }
           case 'push': {
             const [ox, oy] = directionOffset(tr.direction, 1 - e, W, H);
             const [px, py] = directionOffset(tr.direction, -e, W, H);
-            if (prevNode) { prevNode.x += px; prevNode.y += py; out.push(prevNode); }
-            node.x += ox; node.y += oy;
+            if (prevNode) { moveBy(prevNode, px, py); out.push(prevNode); }
+            moveBy(node, ox, oy);
             out.push(node);
             break;
           }

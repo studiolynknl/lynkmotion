@@ -29,7 +29,8 @@ function sourceSize(src: CanvasImageSource): [number, number] {
 
 export interface Point { x: number; y: number }
 /** Where a clip was drawn in the last frame, in project pixels (for selection and dragging in the viewer). */
-export interface DrawnBox { clipId: string; trackId: string; corners: [Point, Point, Point, Point] }
+/** Where a clip was drawn; `viewport` is the rectangle it was clipped to, when it has one. */
+export interface DrawnBox { clipId: string; trackId: string; corners: [Point, Point, Point, Point]; viewport?: { x: number; y: number; width: number; height: number } }
 
 /** Point-in-convex-quad test (corners in drawing order). */
 export function pointInQuad(p: Point, q: readonly Point[]): boolean {
@@ -133,7 +134,7 @@ export class Compositor {
     }
     ctx.globalAlpha = node.opacity;
     ctx.globalCompositeOperation = BLEND[node.blendMode] ?? 'source-over';
-    if (mediaSrc && (clip.type === 'video' || clip.type === 'image') && clip.background) this.drawBackground(project, clip, mediaSrc);
+    if (mediaSrc && (clip.type === 'video' || clip.type === 'image') && clip.background) this.drawBackground(project, node, clip, mediaSrc);
     const f = node.filters;
     const parts: string[] = [];
     if (f.blur > 0.01) parts.push(`blur(${(f.blur * S).toFixed(2)}px)`);
@@ -173,7 +174,11 @@ export class Compositor {
 
   /** Topmost clip drawn at a point (project pixels) in the last frame. */
   hitTest(x: number, y: number): DrawnBox | null {
-    for (let i = this.boxes.length - 1; i >= 0; i--) if (pointInQuad({ x, y }, this.boxes[i].corners)) return this.boxes[i];
+    const inside = (v: DrawnBox['viewport']) => !v || (x >= v.x && x <= v.x + v.width && y >= v.y && y <= v.y + v.height);
+    for (let i = this.boxes.length - 1; i >= 0; i--) {
+      const b = this.boxes[i];
+      if (inside(b.viewport) && pointInQuad({ x, y }, b.corners)) return b;
+    }
     return null;
   }
 
@@ -185,7 +190,7 @@ export class Compositor {
       const m = ctx.getTransform();
       const S = this.scale;
       const pt = (x: number, y: number): Point => ({ x: (m.a * x + m.c * y + m.e) / S, y: (m.b * x + m.d * y + m.f) / S });
-      this.boxes.push({ clipId: node.clip.id, trackId: node.trackId, corners: [pt(0, 0), pt(w, 0), pt(w, h), pt(0, h)] });
+      this.boxes.push({ clipId: node.clip.id, trackId: node.trackId, corners: [pt(0, 0), pt(w, 0), pt(w, h), pt(0, h)], ...(node.viewport ? { viewport: { ...node.viewport } } : {}) });
     }
     if (node.wipe && node.wipe.progress < 1) {
       const p = Math.max(0, node.wipe.progress);
@@ -202,12 +207,28 @@ export class Compositor {
     draw();
   }
 
-  /** The viewport behind a fitted clip: its own frame blurred and darkened, or a colour. Unrotated. */
-  private drawBackground(project: Project, clip: VideoClip | ImageClip, src: CanvasImageSource) {
+  /**
+   * The viewport behind a fitted clip: its own frame blurred and darkened, or a colour. Unrotated.
+   * It comes and goes with the clip: moved by slides and pushes, cut by wipes.
+   */
+  private drawBackground(project: Project, node: RenderNode, clip: VideoClip | ImageClip, src: CanvasImageSource) {
     const bg = clip.background!;
-    const area = clipViewport(project, clip);
+    const vp = clipViewport(project, clip);
+    const area = { ...vp, x: vp.x + (node.move?.x ?? 0), y: vp.y + (node.move?.y ?? 0) };
     const ctx = this.ctx;
     ctx.save();
+    if (node.wipe && node.wipe.progress < 1) {
+      const p = Math.max(0, node.wipe.progress);
+      const { x, y, width: w, height: h } = area;
+      ctx.beginPath();
+      switch (node.wipe.direction) {
+        case 'right': ctx.rect(x, y, w * p, h); break;
+        case 'left': ctx.rect(x + w * (1 - p), y, w * p, h); break;
+        case 'down': ctx.rect(x, y, w, h * p); break;
+        case 'up': ctx.rect(x, y + h * (1 - p), w, h * p); break;
+      }
+      ctx.clip();
+    }
     if (bg.type === 'color') {
       ctx.fillStyle = bg.color;
       ctx.fillRect(area.x, area.y, area.width, area.height);

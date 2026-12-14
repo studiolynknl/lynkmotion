@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { generateContext } from '@lynkmotion/core';
-import { closeRenderers, detectFaces, getRenderSession, ProjectStore } from '../src/index.ts';
+import { closeRenderers, detectFaces, faceSampleRate, getRenderSession, ProjectStore, withRenderSession } from '../src/index.ts';
 import { faceVideo, tempDir } from './fixtures.ts';
 
 afterAll(async () => { await closeRenderers(); });
@@ -37,6 +37,27 @@ describe('face detection', () => {
       expect(b.y + b.h / 2).toBeLessThan(360);
     }
     store.close();
+  });
+
+  it('detection does not wait behind render work on the same project (and does not hold it up)', async () => {
+    const { store, asset } = await storeWithFace();
+    let release!: () => void;
+    const held = withRenderSession(store, () => new Promise<void>((r) => { release = r; }));
+    const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('detection waited for the render queue')), 30_000));
+    try {
+      const faces = await Promise.race([detectFaces(store, asset), timeout]);
+      expect(faces.frames.length).toBeGreaterThan(0);
+    } finally {
+      release();
+      await held;
+      store.close();
+    }
+  }, 60_000);
+
+  it('samples long media less often', () => {
+    expect(faceSampleRate(30)).toBe(4);
+    expect(faceSampleRate(300)).toBe(2);
+    expect(faceSampleRate(3600)).toBe(1);
   });
 
   it('analyze stores faces and context prints them', async () => {

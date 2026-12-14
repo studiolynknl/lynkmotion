@@ -41,6 +41,8 @@ export interface RenderNode {
   progress?: number;
   /** Rectangle of the frame the clip is clipped to (project pixels). */
   viewport?: Viewport;
+  /** How far a transition or an in/out preset has moved the clip as a whole (project pixels); its background moves along. */
+  move?: { x: number; y: number };
   /** Full-frame solid overlay (fade-through-colour transitions). */
   solid?: { color: string; alpha: number };
 }

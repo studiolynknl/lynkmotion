@@ -4,7 +4,7 @@
  * emits the same ops an agent would send.
  */
 import { clipEnd, type Project, type VisualClip } from '@lynkmotion/core';
-import { useStudio } from '../lib/store.ts';
+import { snapToFrame, useStudio } from '../lib/store.ts';
 import { strings } from '../strings.ts';
 import { ColorField, NumberField, Row, Section, Select, Toggle } from './fields.tsx';
 
@@ -61,8 +61,8 @@ export function FramingButtons({ clip, time }: { clip: VisualClip; time: number 
   ]);
   const align = (edge: (typeof EDGES)[number]) => {
     const axis = edge === 'left' || edge === 'hcenter' || edge === 'right' ? 'x' : 'y';
-    // An animated axis gets a keyframe at the playhead instead of moving every keyframe.
-    const at = keyed(axis) && inside ? time : undefined;
+    // An animated axis gets a keyframe at the playhead (clip-local time) instead of moving every keyframe.
+    const at = keyed(axis) && inside ? snapToFrame(time - clip.start) : undefined;
     void apply([{ op: 'clip.align', id: clip.id, to: 'frame', edge, ...(at !== undefined ? { at } : {}) }]);
   };
   return (
@@ -93,7 +93,11 @@ export function LayoutSection({ clip, ids }: { clip: Extract<VisualClip, { type:
       <LayoutButtons target={{ ids }} />
       <Row label={S.backgroundFill}>
         <Select value={bg?.type ?? 'none'} options={['none', 'blur', 'color'] as const} testId="background-type"
-          onChange={(v) => void update({ background: v === 'none' ? null : v === 'blur' ? { type: 'blur' } : { type: 'color', color: '#000000' } })} />
+          onChange={(v) => void apply([
+            // clip.update deep-merges, so clear the old background first: blur fields must not stick to a colour.
+            { op: 'clip.update', id: clip.id, set: { background: null } },
+            ...(v === 'none' ? [] : [{ op: 'clip.update', id: clip.id, set: { background: v === 'blur' ? { type: 'blur' } : { type: 'color', color: '#000000' } } }]),
+          ])} />
       </Row>
       {bg?.type === 'blur' && (
         <>

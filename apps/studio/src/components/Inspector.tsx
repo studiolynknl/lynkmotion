@@ -1,0 +1,227 @@
+import {
+  ANIMATION_PRESETS, CAPTION_STYLE_PRESETS, clipEnd, FONT_FAMILIES, interpolateKeyframes, TEXT_STYLE_PRESETS, TRANSITION_TYPES, toTimecode,
+  type AnimatableProperty, type Clip,
+} from '@lynkmotion/core';
+import { resolveTextStyle } from '@lynkmotion/renderer';
+import { selectedClip, useStudio } from '../lib/store.ts';
+import { strings } from '../strings.ts';
+import { ColorField, KeyframeButton, NumberField, Row, Section, Select, TextField, Toggle } from './fields.tsx';
+import { Icon } from './Icon.tsx';
+import { clipLabel } from './Timeline.tsx';
+
+const S = strings.inspector;
+const presetsOfKind = (kind: string) => Object.entries(ANIMATION_PRESETS).filter(([, p]) => p.kind === kind).map(([n]) => n);
+
+export function Inspector() {
+  const project = useStudio((s) => s.project)!;
+  const selection = useStudio((s) => s.selection);
+  const time = useStudio((s) => s.time);
+  const apply = useStudio((s) => s.apply);
+  const sel = selectedClip({ project, selection });
+  if (!sel) {
+    return <div className="panel-empty">{selection.length > 1 ? `${selection.length} clips selected` : S.empty}</div>;
+  }
+  const { clip } = sel;
+  const fps = project.settings.fps;
+  const { width: W, height: H } = project.settings;
+  const update = (set: Record<string, unknown>) => apply([{ op: 'clip.update', id: clip.id, set }]);
+  const local = Math.min(Math.max(0, time - clip.start), clip.duration);
+  const inside = time >= clip.start - 1e-6 && time <= clipEnd(clip) + 1e-6;
+
+  // Keyframed numeric property: value at the playhead, plus a diamond to toggle a key there.
+  const kfProp = (prop: AnimatableProperty, base: number, opts: { step?: number; min?: number; max?: number; precision?: number; suffix?: string } = {}) => {
+    const kfs = 'keyframes' in clip ? clip.keyframes?.[prop] ?? [] : [];
+    const v = kfs.length ? interpolateKeyframes(kfs, local) ?? base : base;
+    const at = kfs.find((k) => Math.abs(k.t - local) < 0.5 / fps);
+    const commit = (nv: number) => {
+      if (kfs.length || at) void apply([{ op: 'keyframe.set', clipId: clip.id, property: prop, t: +local.toFixed(4), value: nv }]);
+      else if (prop === 'opacity') void update({ opacity: nv });
+      else if (['brightness', 'contrast', 'saturate', 'blur'].includes(prop)) void update({ filters: { [prop]: nv } });
+      else if (prop === 'width' || prop === 'height') void update({ [prop]: nv });
+      else void update({ transform: { [prop]: nv } });
+    };
+    return (
+      <span className="kf-field">
+        <NumberField value={v} onCommit={commit} {...opts} testId={`insp-${prop}`} />
+        {'keyframes' in clip && (
+          <KeyframeButton active={!!at} has={kfs.length > 0} onClick={() => {
+            if (!inside) return;
+            void apply([at ? { op: 'keyframe.remove', clipId: clip.id, property: prop, t: at.t } : { op: 'keyframe.set', clipId: clip.id, property: prop, t: +local.toFixed(4), value: v }]);
+          }} />
+        )}
+      </span>
+    );
+  };
+
+  const anim = (kind: 'in' | 'out' | 'loop' | 'text') => {
+    if (!('animations' in clip)) return null;
+    const names = presetsOfKind(kind);
+    const current = clip.animations.find((a) => names.includes(a.preset));
+    return (
+      <Row label={kind === 'in' ? S.in : kind === 'out' ? S.out : kind === 'loop' ? S.loop : S.textAnim}>
+        <Select value={current?.preset ?? 'none'} options={['none', ...names]} testId={`anim-${kind}`}
+          onChange={(v) => void apply([v === 'none'
+            ? { op: 'animation.remove', clipId: clip.id, preset: current?.preset }
+            : { op: 'animation.add', clipId: clip.id, animation: { preset: v } }])} />
+      </Row>
+    );
+  };
+
+  const textStyle = (c: Extract<Clip, { type: 'text' | 'captions' }>) => {
+    const kind = c.type;
+    const r = resolveTextStyle(c.style as Record<string, unknown>, project, kind);
+    const presets = kind === 'captions' ? CAPTION_STYLE_PRESETS : TEXT_STYLE_PRESETS;
+    const setStyle = (style: Record<string, unknown>) => void (kind === 'captions'
+      ? apply([{ op: 'captions.setStyle', clipId: c.id, style }])
+      : update({ style }));
+    return (
+      <Section title={S.style}>
+        <Row label="Preset" wide>
+          <Select value={(c.style.preset as string) ?? ''} options={Object.keys(presets)} testId="style-preset"
+            onChange={(v) => void (kind === 'captions' ? apply([{ op: 'captions.setStyle', clipId: c.id, preset: v }]) : update({ style: { preset: v } }))} />
+        </Row>
+        <Row label={S.font} wide><Select value={r.fontFamily as (typeof FONT_FAMILIES)[number]} options={[...new Set([...FONT_FAMILIES, r.fontFamily])]} onChange={(v) => setStyle({ fontFamily: v })} /></Row>
+        <Row label={S.size}><NumberField value={r.fontSize} min={4} step={2} precision={0} onCommit={(v) => setStyle({ fontSize: v })} /></Row>
+        <Row label={S.weight}><Select value={String(r.fontWeight)} options={['400', '500', '600', '700', '800', '900']} onChange={(v) => setStyle({ fontWeight: Number(v) })} /></Row>
+        <Row label={S.color} wide><ColorField value={r.color} onChange={(v) => setStyle({ color: v })} /></Row>
+        <Row label={S.align}><Select value={r.align} options={['left', 'center', 'right'] as const} onChange={(v) => setStyle({ align: v })} /></Row>
+        <Row label={S.uppercase}><Toggle value={r.uppercase} onChange={(v) => setStyle({ uppercase: v })} /></Row>
+        <Row label={S.stroke}><Toggle value={!!r.stroke && r.stroke.width > 0} onChange={(v) => setStyle({ stroke: v ? { color: '#000000', width: 6 } : null })} /></Row>
+        {r.stroke && r.stroke.width > 0 && <Row label="Outline width"><NumberField value={r.stroke.width} min={0} step={1} precision={0} onCommit={(v) => setStyle({ stroke: { ...r.stroke, width: v } })} /></Row>}
+        <Row label={S.background}><Toggle value={!!r.background} onChange={(v) => setStyle({ background: v ? { color: 'rgba(0,0,0,0.6)', padding: 16, radius: 12, mode: 'box' } : null })} /></Row>
+        {r.background && <Row label="Box colour" wide><ColorField value={r.background.color} onChange={(v) => setStyle({ background: { ...r.background, color: v } })} /></Row>}
+        {kind === 'captions' && (
+          <>
+            <Row label={S.captionMode}><Select value={r.mode} options={['subtitle', 'karaoke', 'wordPop', 'highlight', 'oneWord'] as const} onChange={(v) => setStyle({ mode: v })} /></Row>
+            <Row label={S.activeColor} wide><ColorField value={r.activeColor} onChange={(v) => setStyle({ activeColor: v })} /></Row>
+            <Row label={strings.captions.words}><NumberField value={r.maxWordsPerPage} min={1} max={20} step={1} precision={0} onCommit={(v) => setStyle({ maxWordsPerPage: v })} /></Row>
+          </>
+        )}
+      </Section>
+    );
+  };
+
+  return (
+    <div className="inspector" data-testid="inspector">
+      <div className="insp-title">
+        <span className={`type-dot type-${clip.type}`} />
+        <span className="insp-name">{clipLabel(project, clip)}</span>
+        <span className="mono dim id" title="Clip id (use it in ops)">{clip.id}</span>
+      </div>
+
+      <Section title={S.timing}>
+        <Row label={S.start}><NumberField value={clip.start} min={0} step={1 / fps} precision={3} suffix="s" testId="insp-start" onCommit={(v) => void apply([{ op: 'clip.move', id: clip.id, start: v }])} /></Row>
+        <Row label={S.duration}><NumberField value={clip.duration} min={1 / fps} step={1 / fps} precision={3} suffix="s" testId="insp-duration" onCommit={(v) => void apply([{ op: 'clip.trim', id: clip.id, end: clip.start + v }])} /></Row>
+        <Row label={S.end} wide><span className="mono dim">{toTimecode(clip.start, fps)} → {toTimecode(clipEnd(clip), fps)}</span></Row>
+      </Section>
+
+      {clip.type === 'text' && (
+        <Section title={S.text}>
+          <Row label={S.text} wide><TextField multiline value={clip.text} testId="insp-text" onCommit={(v) => void update({ text: v })} /></Row>
+        </Section>
+      )}
+      {(clip.type === 'text' || clip.type === 'captions') && textStyle(clip)}
+      {clip.type === 'captions' && <CaptionWords clipId={clip.id} />}
+
+      {'transform' in clip && (
+        <Section title={S.transform} right={!inside ? <span className="hint">Move the playhead over the clip to keyframe</span> : undefined}>
+          <Row label={S.x}>{kfProp('x', clip.transform.x ?? W / 2, { step: 1, precision: 0 })}</Row>
+          <Row label={S.y}>{kfProp('y', clip.transform.y ?? H / 2, { step: 1, precision: 0 })}</Row>
+          <Row label={S.scale}>{kfProp('scale', clip.transform.scale, { step: 0.01, min: 0, precision: 2 })}</Row>
+          <Row label={S.rotation}>{kfProp('rotation', clip.transform.rotation, { step: 1, precision: 1, suffix: '°' })}</Row>
+          <Row label={S.opacity}>{kfProp('opacity', clip.opacity, { step: 0.01, min: 0, max: 1, precision: 2 })}</Row>
+        </Section>
+      )}
+
+      {'animations' in clip && (
+        <Section title={S.animation}>
+          {anim('in')}
+          {anim('out')}
+          {anim('loop')}
+          {clip.type === 'text' && anim('text')}
+        </Section>
+      )}
+
+      {clip.type === 'shape' && (
+        <Section title={S.shape}>
+          <Row label={S.shape}><Select value={clip.shape} options={['rect', 'ellipse', 'line', 'progress'] as const} onChange={(v) => void update({ shape: v })} /></Row>
+          <Row label={S.width}>{kfProp('width', clip.width, { step: 1, min: 1, precision: 0 })}</Row>
+          <Row label={S.height}>{kfProp('height', clip.height, { step: 1, min: 1, precision: 0 })}</Row>
+          <Row label={S.fill} wide><ColorField value={clip.fill ?? '#ffffff'} onChange={(v) => void update({ fill: v })} /></Row>
+          <Row label={S.radius}><NumberField value={clip.radius} min={0} step={1} precision={0} onCommit={(v) => void update({ radius: v })} /></Row>
+        </Section>
+      )}
+
+      {clip.type === 'three' && (
+        <Section title={S.scene}>
+          <Row label={S.scene} wide><TextField value={clip.scene} onCommit={(v) => void update({ scene: v })} /></Row>
+          <Row label={S.params} wide>
+            <TextField multiline value={JSON.stringify(clip.params ?? {}, null, 1)} onCommit={(v) => { try { void update({ params: JSON.parse(v) }); } catch { useStudio.setState({ error: { message: 'Parameters must be JSON', at: Date.now() } }); } }} />
+          </Row>
+        </Section>
+      )}
+
+      {(clip.type === 'video' || clip.type === 'image') && (
+        <Section title={S.fit}>
+          <Row label={S.fit}><Select value={clip.fit} options={['cover', 'contain', 'fill', 'none'] as const} onChange={(v) => void update({ fit: v })} /></Row>
+          <Row label={S.chroma}><Toggle value={!!clip.chromaKey} onChange={(v) => void update({ chromaKey: v ? { color: '#00ff00' } : null })} /></Row>
+          {clip.chromaKey && <Row label="Key colour" wide><ColorField value={clip.chromaKey.color} onChange={(v) => void update({ chromaKey: { color: v } })} /></Row>}
+        </Section>
+      )}
+
+      {(clip.type === 'video' || clip.type === 'audio') && (
+        <Section title={S.audio}>
+          <Row label={S.volume}><NumberField value={clip.volume} min={0} max={4} step={0.05} precision={2} testId="insp-volume" onCommit={(v) => void update({ volume: v })} /></Row>
+          <Row label={S.mute}><Toggle value={clip.muted} onChange={(v) => void update({ muted: v })} /></Row>
+          <Row label={S.fadeIn}><NumberField value={clip.fadeIn} min={0} step={0.05} precision={2} suffix="s" onCommit={(v) => void update({ fadeIn: v })} /></Row>
+          <Row label={S.fadeOut}><NumberField value={clip.fadeOut} min={0} step={0.05} precision={2} suffix="s" onCommit={(v) => void update({ fadeOut: v })} /></Row>
+          <Row label={S.speed}><NumberField value={clip.speed} min={0.1} max={10} step={0.05} precision={2} suffix="×" onCommit={(v) => void update({ speed: v })} /></Row>
+        </Section>
+      )}
+
+      {'filters' in clip && clip.type !== 'captions' && (
+        <Section title={S.filters}>
+          <Row label={S.brightness}>{kfProp('brightness', clip.filters?.brightness ?? 1, { step: 0.02, min: 0, precision: 2 })}</Row>
+          <Row label={S.contrast}>{kfProp('contrast', clip.filters?.contrast ?? 1, { step: 0.02, min: 0, precision: 2 })}</Row>
+          <Row label={S.saturate}>{kfProp('saturate', clip.filters?.saturate ?? 1, { step: 0.02, min: 0, precision: 2 })}</Row>
+          <Row label={S.blur}>{kfProp('blur', clip.filters?.blur ?? 0, { step: 0.5, min: 0, precision: 1, suffix: 'px' })}</Row>
+        </Section>
+      )}
+
+      {'transitionIn' in clip && (
+        <Section title={S.transition}>
+          <Row label="Type"><Select value={clip.transitionIn?.type ?? 'none'} options={['none', ...TRANSITION_TYPES]} testId="transition"
+            onChange={(v) => void apply([{ op: 'transition.set', clipId: clip.id, transition: v === 'none' ? null : { type: v, duration: clip.transitionIn?.duration ?? 0.5 } }])} /></Row>
+          {clip.transitionIn && <Row label={S.duration}><NumberField value={clip.transitionIn.duration} min={0.05} max={3} step={0.05} precision={2} suffix="s" onCommit={(v) => void apply([{ op: 'transition.set', clipId: clip.id, transition: { ...clip.transitionIn!, duration: v } }])} /></Row>}
+        </Section>
+      )}
+
+      <div className="insp-actions">
+        <button className="btn ghost small" onClick={() => void apply([{ op: 'clip.duplicate', id: clip.id }])}><Icon name="copy" size={14} /> {S.duplicate}</button>
+        <button className="btn danger small" onClick={() => void apply([{ op: 'clip.remove', id: clip.id, ripple: useStudio.getState().ripple }])}><Icon name="trash" size={14} /> {S.delete}</button>
+      </div>
+    </div>
+  );
+}
+
+/** Caption words, editable in place (for typos the transcription got wrong). */
+function CaptionWords({ clipId }: { clipId: string }) {
+  const project = useStudio((s) => s.project)!;
+  const time = useStudio((s) => s.time);
+  const apply = useStudio((s) => s.apply);
+  const clip = project.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+  if (!clip || clip.type !== 'captions') return null;
+  const local = time - clip.start;
+  return (
+    <Section title={S.captionWords}>
+      <div className="caption-words wide" data-testid="caption-words">
+        {clip.words.map((w, i) => (
+          <span key={`${i}-${w.start}`} className={`cw ${local >= w.start && local < w.end ? 'active' : ''}`}
+            onClick={() => useStudio.getState().setTime(clip.start + w.start)}>
+            <TextField value={w.text} testId={`caption-word-${i}`} onCommit={(v) => void apply([{ op: 'captions.editWord', clipId, index: i, text: v }])} />
+          </span>
+        ))}
+      </div>
+    </Section>
+  );
+}

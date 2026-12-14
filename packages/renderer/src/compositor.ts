@@ -27,8 +27,29 @@ function sourceSize(src: CanvasImageSource): [number, number] {
   return [Number(s.width) || 1, Number(s.height) || 1];
 }
 
+export interface Point { x: number; y: number }
+/** Where a clip was drawn in the last frame, in project pixels (for selection and dragging in the viewer). */
+export interface DrawnBox { clipId: string; trackId: string; corners: [Point, Point, Point, Point] }
+
+/** Point-in-convex-quad test (corners in drawing order). */
+export function pointInQuad(p: Point, q: readonly Point[]): boolean {
+  let sign = 0;
+  for (let i = 0; i < q.length; i++) {
+    const a = q[i];
+    const b = q[(i + 1) % q.length];
+    const cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    if (Math.abs(cross) < 1e-9) continue;
+    const s = Math.sign(cross);
+    if (sign === 0) sign = s;
+    else if (s !== sign) return false;
+  }
+  return true;
+}
+
 /** Draws evaluated nodes onto a 2D canvas. Same code for preview and export. */
 export class Compositor {
+  /** Boxes of the last rendered frame, bottom → top. */
+  boxes: DrawnBox[] = [];
   private measureCache = new Map<string, number>();
   private scratch: OffscreenCanvas | HTMLCanvasElement | null = null;
   readonly measurer: Measurer;
@@ -68,6 +89,7 @@ export class Compositor {
     ctx.filter = 'none';
     ctx.fillStyle = project.settings.background;
     ctx.fillRect(0, 0, W * this.scale, H * this.scale);
+    this.boxes = [];
     for (const node of nodes) {
       try {
         this.drawNode(project, node, sources);
@@ -135,10 +157,22 @@ export class Compositor {
     ctx.restore();
   }
 
+  /** Topmost clip drawn at a point (project pixels) in the last frame. */
+  hitTest(x: number, y: number): DrawnBox | null {
+    for (let i = this.boxes.length - 1; i >= 0; i--) if (pointInQuad({ x, y }, this.boxes[i].corners)) return this.boxes[i];
+    return null;
+  }
+
   /** Position a w×h box by its anchor and apply the wipe mask, then draw. */
   private withBox(node: RenderNode, w: number, h: number, draw: () => void) {
     const ctx = this.ctx;
     ctx.translate(-node.anchorX * w, -node.anchorY * h);
+    if (typeof ctx.getTransform === 'function') {
+      const m = ctx.getTransform();
+      const S = this.scale;
+      const pt = (x: number, y: number): Point => ({ x: (m.a * x + m.c * y + m.e) / S, y: (m.b * x + m.d * y + m.f) / S });
+      this.boxes.push({ clipId: node.clip.id, trackId: node.trackId, corners: [pt(0, 0), pt(w, 0), pt(w, h), pt(0, h)] });
+    }
     if (node.wipe && node.wipe.progress < 1) {
       const p = Math.max(0, node.wipe.progress);
       const pad = Math.max(w, h);

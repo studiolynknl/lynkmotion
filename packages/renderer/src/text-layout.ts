@@ -31,7 +31,9 @@ export interface TextLayout {
 export function layoutText(text: string, style: ResolvedTextStyle, m: Measurer): TextLayout {
   const font = fontString(style);
   const src = style.uppercase ? text.toUpperCase() : text;
-  const spaceWidth = m.measure(' ', font, style.letterSpacing);
+  // The outline is drawn centred on the glyph edge at 2× its width (see Compositor.drawWord), so it reaches
+  // `stroke.width` past each word. Add both neighbours' reach so outlined words keep a visible gap.
+  const spaceWidth = m.measure(' ', font, style.letterSpacing) + 2 * Math.max(0, style.stroke?.width ?? 0);
   const lineHeightPx = style.fontSize * style.lineHeight;
   const rows: { text: string; width: number }[][] = [];
   for (const para of src.split('\n')) {

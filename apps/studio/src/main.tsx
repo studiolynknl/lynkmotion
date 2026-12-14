@@ -1,4 +1,6 @@
 import './fonts.ts';
+import './styles.css';
 import { createRoot } from 'react-dom/client';
+import { App } from './App.tsx';
 
-createRoot(document.getElementById('root')!).render(<div style={{ color: '#fff' }}>Lynk Motion studio</div>);
+createRoot(document.getElementById('root')!).render(<App />);

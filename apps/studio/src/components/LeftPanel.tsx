@@ -1,0 +1,250 @@
+import { useRef, useState } from 'react';
+import {
+  BUILTIN_SCENES, CAPTION_STYLE_PRESETS, clipEnd, newId, TEMPLATES, TEXT_STYLE_PRESETS, toShortTime,
+  type MediaAsset, type Project,
+} from '@lynkmotion/core';
+import { api } from '../lib/api.ts';
+import { snapToFrame, useStudio, type LeftTab } from '../lib/store.ts';
+import { strings } from '../strings.ts';
+import { Icon } from './Icon.tsx';
+
+/** A visual track (above the main one) that is free in [start, start+dur]; creates one in the same batch if needed. */
+export function freeOverlayTrack(project: Project, start: number, dur: number): { trackId: string; ops: unknown[] } {
+  const visual = project.tracks.filter((t) => t.kind === 'visual' && !t.locked);
+  for (const t of visual.slice(1)) {
+    if (t.clips.every((c) => clipEnd(c) <= start + 1e-6 || c.start >= start + dur - 1e-6)) return { trackId: t.id, ops: [] };
+  }
+  const id = newId('t');
+  return { trackId: id, ops: [{ op: 'track.add', kind: 'visual', id, name: 'Overlay' }] };
+}
+
+async function addAndSelect(ops: unknown[]) {
+  const r = await useStudio.getState().apply(ops);
+  const created = r.created?.filter((id) => id.startsWith('c_')) ?? [];
+  if (r.ok && created.length) useStudio.getState().select([created[created.length - 1]]);
+}
+
+function MediaItem({ m }: { m: MediaAsset }) {
+  const project = useStudio((s) => s.project)!;
+  const analysis = useStudio((s) => s.analysis[m.id]);
+  const analyzing = useStudio((s) => s.analyzing.includes(m.id));
+  const transcript = useStudio((s) => s.transcripts[m.id]);
+  const run = useStudio((s) => s.run);
+  const addToTimeline = async () => {
+    const t = snapToFrame(useStudio.getState().time);
+    if (m.kind === 'audio') {
+      const track = project.tracks.find((x) => x.kind === 'audio');
+      const id = newId('t');
+      await addAndSelect([...(track ? [] : [{ op: 'track.add', kind: 'audio', id, index: 0 }]), { op: 'clip.add', trackId: track?.id ?? id, clip: { type: 'audio', mediaId: m.id, start: t }, mode: 'overwrite' }]);
+      return;
+    }
+    const main = project.tracks.find((x) => x.kind === 'visual')!;
+    if (m.kind === 'video') {
+      // Main track: append at the end so clips line up as a sequence.
+      const end = main.clips.length ? Math.max(...main.clips.map(clipEnd)) : 0;
+      await addAndSelect([{ op: 'clip.add', trackId: main.id, clip: { type: 'video', mediaId: m.id, start: end } }]);
+    } else {
+      const { trackId, ops } = freeOverlayTrack(project, t, 3);
+      await addAndSelect([...ops, { op: 'clip.add', trackId, clip: { type: 'image', mediaId: m.id, start: t, duration: 3, animations: [{ preset: 'popIn' }] } }]);
+    }
+  };
+  const thumb = m.kind === 'video' && analysis ? `/cache/filmstrips/${m.id}.jpg` : m.kind === 'image' ? `/project-files/${m.path.split('/').map(encodeURIComponent).join('/')}` : null;
+  return (
+    <li className="media-item" draggable data-testid={`media-${m.id}`}
+      onDragStart={(e) => { e.dataTransfer.setData('application/x-lynk-media', m.id); e.dataTransfer.effectAllowed = 'copy'; }}>
+      <div className={`thumb ${m.kind}`} style={thumb ? { backgroundImage: `url(${thumb})` } : undefined}>
+        {!thumb && <Icon name={m.kind === 'audio' ? 'volume' : 'film'} size={18} />}
+        {m.probe.duration > 0 && <span className="dur mono">{toShortTime(m.probe.duration)}</span>}
+      </div>
+      <div className="media-meta">
+        <div className="media-name" title={`${m.name} · ${m.id}`}>{m.name}</div>
+        <div className="media-sub">
+          {analyzing ? <span className="pending"><span className="spinner" />{strings.media.analyzing}</span>
+            : <>
+              {m.probe.width ? <span>{m.probe.width}×{m.probe.height}</span> : null}
+              {analysis?.silences.length ? <span>{strings.media.silences(analysis.silences.length)}</span> : null}
+              {transcript ? <span className="ok">{strings.media.words(transcript.words.length)}</span> : null}
+            </>}
+        </div>
+        <div className="media-actions">
+          <button className="btn tiny" onClick={() => void addToTimeline()} data-testid={`add-${m.id}`}><Icon name="plus" size={12} /> {strings.media.addToTimeline}</button>
+          {m.kind !== 'image' && m.probe.hasAudio && (
+            <button className="btn tiny ghost" onClick={() => void run(strings.media.transcribing(m.name), () => api.transcribe(m.id))}>{transcript ? strings.media.retranscribe : strings.media.transcribe}</button>
+          )}
+          {m.kind !== 'audio' && (
+            <button className="btn tiny ghost" title={strings.media.cutoutHint} onClick={() => void run(strings.media.cuttingOut(m.name), () => api.cutout(m.id))}>{strings.media.cutout}</button>
+          )}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+function MediaTab() {
+  const project = useStudio((s) => s.project)!;
+  const run = useStudio((s) => s.run);
+  const input = useRef<HTMLInputElement>(null);
+  const [over, setOver] = useState(false);
+  const upload = (files: FileList | File[]) => run('Importing…', async () => {
+    for (const f of Array.from(files)) await api.upload(f);
+  });
+  return (
+    <div className={`media-tab ${over ? 'over' : ''}`}
+      onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setOver(false); void upload(e.dataTransfer.files); } }}>
+      <button className="btn wide" onClick={() => input.current?.click()}><Icon name="upload" size={14} /> {strings.media.import}</button>
+      <input ref={input} type="file" multiple hidden accept="video/*,audio/*,image/*" data-testid="file-input" onChange={(e) => { if (e.target.files) void upload(e.target.files); e.target.value = ''; }} />
+      <p className="hint center">{strings.media.drop}</p>
+      {project.media.length === 0 ? <p className="panel-empty">{strings.media.empty}</p> : (
+        <ul className="media-list">{project.media.map((m) => <MediaItem key={m.id} m={m} />)}</ul>
+      )}
+    </div>
+  );
+}
+
+function TextTab() {
+  const project = useStudio((s) => s.project)!;
+  const [anim, setAnim] = useState('popIn');
+  const add = (preset: string, text: string) => {
+    const t = snapToFrame(useStudio.getState().time);
+    const { trackId, ops } = freeOverlayTrack(project, t, 3);
+    const animations = anim === 'none' ? [] : ['typewriter', 'wordByWord', 'wordPop', 'wordRise'].includes(anim) ? [{ preset: anim }] : [{ preset: anim }, { preset: 'fadeOut' }];
+    void addAndSelect([...ops, { op: 'clip.add', trackId, clip: { type: 'text', text, start: t, duration: 3, style: { preset }, animations } }]);
+  };
+  return (
+    <div className="tab-pad">
+      <label className="field-inline">{strings.text.animations}
+        <select value={anim} onChange={(e) => setAnim(e.target.value)}>
+          {['popIn', 'slideIn', 'riseIn', 'zoomIn', 'blurIn', 'wipeIn', 'typewriter', 'wordByWord', 'wordPop', 'wordRise', 'none'].map((a) => <option key={a}>{a}</option>)}
+        </select>
+      </label>
+      <div className="preset-grid">
+        {Object.entries(TEXT_STYLE_PRESETS).map(([name, p]) => (
+          <button key={name} className="preset-card" title={p.description} onClick={() => add(name, name === 'subtitle' ? 'Your subtitle here' : 'Your text')} data-testid={`text-${name}`}>
+            <span className="preset-sample" style={{ fontFamily: String(p.style.fontFamily ?? 'Inter'), fontWeight: Number(p.style.fontWeight ?? 700), textTransform: p.style.uppercase ? 'uppercase' : undefined, color: String(p.style.color ?? '#fff') }}>Aa</span>
+            <span className="preset-name">{humanize(name)}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function CaptionsTab() {
+  const project = useStudio((s) => s.project)!;
+  const transcripts = useStudio((s) => s.transcripts);
+  const apply = useStudio((s) => s.apply);
+  const [preset, setPreset] = useState('bold-pop');
+  const has = project.media.some((m) => transcripts[m.id]);
+  const existing = project.tracks.flatMap((t) => t.clips).some((c) => c.type === 'captions');
+  return (
+    <div className="tab-pad">
+      {!has && <p className="hint">{strings.captions.needTranscript}</p>}
+      <div className="preset-list">
+        {Object.entries(CAPTION_STYLE_PRESETS).map(([name, p]) => (
+          <button key={name} className={`preset-row ${preset === name ? 'on' : ''}`} onClick={() => setPreset(name)}>
+            <span className="preset-name" title={name}>{humanize(name)}</span>
+            <span className="hint">{p.description}</span>
+          </button>
+        ))}
+      </div>
+      <button className="btn primary wide" disabled={!has} data-testid="generate-captions"
+        onClick={async () => { const r = await apply([{ op: 'captions.generate', preset }]); if (r.ok && r.created?.length) useStudio.getState().select([r.created.find((x) => x.startsWith('c_'))!]); }}>
+        <Icon name="captions" size={14} /> {existing ? strings.captions.regenerate : strings.captions.generate}
+      </button>
+    </div>
+  );
+}
+
+function TemplateForm({ name, onDone }: { name: string; onDone: () => void }) {
+  const project = useStudio((s) => s.project)!;
+  const info = TEMPLATES[name];
+  const [params, setParams] = useState<Record<string, string>>({});
+  return (
+    <form className="template-form" onSubmit={async (e) => {
+      e.preventDefault();
+      const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== ''));
+      await addAndSelect([{ op: 'template.apply', template: name, start: snapToFrame(useStudio.getState().time), params: clean }]);
+      onDone();
+      void project;
+    }}>
+      {Object.entries(info.params).map(([k, desc]) => (
+        <label key={k}><span>{k}</span><input placeholder={desc} value={params[k] ?? ''} onChange={(e) => setParams({ ...params, [k]: e.target.value })} onKeyDown={(e) => e.stopPropagation()} /></label>
+      ))}
+      <div className="row-btns"><button type="button" className="btn ghost small" onClick={onDone}>Cancel</button><button className="btn primary small">{strings.elements.add}</button></div>
+    </form>
+  );
+}
+
+function ElementsTab() {
+  const project = useStudio((s) => s.project)!;
+  const [open, setOpen] = useState<string | null>(null);
+  const { width: W, height: H } = project.settings;
+  const addClip = (clip: Record<string, unknown>) => {
+    const t = snapToFrame(useStudio.getState().time);
+    const dur = Number(clip.duration ?? 3);
+    const { trackId, ops } = freeOverlayTrack(project, t, dur);
+    void addAndSelect([...ops, { op: 'clip.add', trackId, clip: { start: t, duration: dur, ...clip } }]);
+  };
+  return (
+    <div className="tab-pad">
+      <h4>{strings.elements.templates}</h4>
+      <div className="preset-list">
+        {Object.entries(TEMPLATES).map(([name, t]) => (
+          <div key={name}>
+            <button className={`preset-row ${open === name ? 'on' : ''}`} onClick={() => setOpen(open === name ? null : name)} data-testid={`template-${name}`}>
+              <span className="preset-name" title={name}>{humanize(name)}</span><span className="hint">{t.description}</span>
+            </button>
+            {open === name && <TemplateForm name={name} onDone={() => setOpen(null)} />}
+          </div>
+        ))}
+      </div>
+      <h4>{strings.elements.shapes}</h4>
+      <div className="preset-grid">
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'rect', width: W * 0.6, height: H * 0.12, radius: 24, fill: '#111111cc', animations: [{ preset: 'popIn' }] })}><span className="shape-ico rect" /><span className="preset-name">Box</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'ellipse', width: 320, height: 320, fill: '#FFE600', animations: [{ preset: 'popIn' }, { preset: 'pulse' }] })}><span className="shape-ico ellipse" /><span className="preset-name">Circle</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'line', width: W * 0.5, height: 8, fill: '#ffffff', animations: [{ preset: 'wipeIn' }] })}><span className="shape-ico line" /><span className="preset-name">Line</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'progress', width: W, height: 12, fill: '#FFE600', transform: { y: H - 6 }, duration: Math.max(1, (() => { const d = Math.max(0, ...project.tracks.flatMap((t) => t.clips.map(clipEnd))); return d || 3; })()) })}><span className="shape-ico progress" /><span className="preset-name">Progress</span></button>
+      </div>
+      <h4>{strings.elements.scenes}</h4>
+      <div className="preset-list">
+        {Object.entries(BUILTIN_SCENES).map(([name, s]) => (
+          <button key={name} className="preset-row" onClick={() => addClip({ type: 'three', scene: name, params: name === 'builtin:extruded-text' ? { text: 'LYNK' } : {} })} data-testid={`scene-${name}`}>
+            <span className="preset-name">{name.replace('builtin:', '')}</span><span className="hint">{s.description}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** "lowerThird" / "bold-title" → "Lower third" / "Bold title". The id stays in the tooltip for talking to agents. */
+export function humanize(id: string): string {
+  const words = id.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[-_]+/g, ' ').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function LeftPanel() {
+  const tab = useStudio((s) => s.leftTab);
+  const tabs: { id: LeftTab; icon: string }[] = [
+    { id: 'media', icon: 'film' }, { id: 'text', icon: 'text' }, { id: 'captions', icon: 'captions' }, { id: 'elements', icon: 'shapes' },
+  ];
+  return (
+    <aside className="left">
+      <nav className="tabs fill">
+        {tabs.map((t) => (
+          <button key={t.id} className={`tab ${tab === t.id ? 'on' : ''}`} onClick={() => useStudio.setState({ leftTab: t.id })} data-testid={`tab-${t.id}`}>
+            <Icon name={t.icon} size={15} /><span>{strings.tabs[t.id]}</span>
+          </button>
+        ))}
+      </nav>
+      <div className="panel-scroll">
+        {tab === 'media' && <MediaTab />}
+        {tab === 'text' && <TextTab />}
+        {tab === 'captions' && <CaptionsTab />}
+        {tab === 'elements' && <ElementsTab />}
+      </div>
+    </aside>
+  );
+}

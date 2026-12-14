@@ -37,6 +37,12 @@ describe('layoutText', () => {
     expect(l.lines.length).toBe(2);
     expect(l.words[1].text).toBe('YOU');
   });
+  it('widens the word gap by the outline on both neighbours so outlined words never touch', () => {
+    const l = layoutText('aa bb', { ...style, stroke: { color: '#000', width: 4 } }, mono);
+    // space 10 + outline 4 reaching out of each word
+    expect(l.words[1].x - (l.words[0].x + l.words[0].width)).toBe(18);
+    expect(l.width).toBe(58);
+  });
 });
 
 describe('applyChromaKey', () => {
@@ -45,5 +51,15 @@ describe('applyChromaKey', () => {
     applyChromaKey({ data, width: 2, height: 1 }, { color: '#00ff00', similarity: 0.35, smoothness: 0.08, spill: 0.15 });
     expect(data[3]).toBe(0);
     expect(data[7]).toBe(255);
+  });
+});
+
+describe('pointInQuad', () => {
+  it('detects points inside rotated boxes', async () => {
+    const { pointInQuad } = await import('../src/compositor.ts');
+    const diamond = [{ x: 50, y: 0 }, { x: 100, y: 50 }, { x: 50, y: 100 }, { x: 0, y: 50 }];
+    expect(pointInQuad({ x: 50, y: 50 }, diamond)).toBe(true);
+    expect(pointInQuad({ x: 5, y: 5 }, diamond)).toBe(false);
+    expect(pointInQuad({ x: 95, y: 50 }, diamond)).toBe(true);
   });
 });

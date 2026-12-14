@@ -23,6 +23,7 @@ export default defineConfig({
       '/api': { target: api, ws: true },
       '/project-files': api,
       '/cache': api,
+      '/ws': { target: api, ws: true },
     },
   },
 });

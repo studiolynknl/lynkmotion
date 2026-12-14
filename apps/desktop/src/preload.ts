@@ -2,6 +2,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('lynkDesktop', {
+  platform: process.platform,
   info: () => ipcRenderer.invoke('lynk:info'),
   newProject: () => ipcRenderer.invoke('lynk:new'),
   openProject: (dir?: string) => ipcRenderer.invoke('lynk:open', dir),

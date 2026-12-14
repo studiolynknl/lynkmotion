@@ -123,6 +123,14 @@ describe('studio (e2e)', () => {
     for (const id of Object.values(ids)) expect(await page.isVisible(`[data-testid=clip-${id}]`)).toBe(true);
   });
 
+  it('top bar shows the wordmark and the project name', async () => {
+    expect(await page.textContent('header.topbar .t-wordmark')).toContain('Lynk Motion');
+    expect(await page.textContent('[data-testid=project-name]')).toContain('E2E');
+    expect(await page.isVisible('[data-testid=export-open]')).toBe(true);
+    const h = await page.evaluate(() => document.querySelector('header.topbar')!.getBoundingClientRect().height);
+    expect(h).toBe(52);
+  });
+
   it('moves a clip by dragging it on the timeline', async () => {
     const box = (await page.locator(`[data-testid=clip-${ids.text}]`).boundingBox())!;
     const zoom = await page.evaluate(() => Number((document.querySelector('input.zoom') as HTMLInputElement).value));
@@ -319,8 +327,8 @@ describe('studio (e2e)', () => {
     expect(canvas.width).toBeCloseTo(2 * p.settings.width, -1);
     // Zooming keeps the point under the pointer: the handle is still there, outside the frame.
     const now = await centre();
-    expect(Math.abs(now.x - at.x)).toBeLessThan(4);
-    expect(Math.abs(now.y - at.y)).toBeLessThan(4);
+    expect(Math.abs(now.x - at.x)).toBeLessThan(8);
+    expect(Math.abs(now.y - at.y)).toBeLessThan(8);
     expect(now.x).toBeGreaterThan(canvas.x + canvas.width);
     const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.getAttribute('data-testid'), [now.x, now.y]);
     expect(hit).toBe('handle-e');

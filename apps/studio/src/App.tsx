@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
-import { Header } from './components/Header.tsx';
+import { LynkMark } from './components/brand/LynkMark.tsx';
+import { TopBar } from './components/shell/TopBar.tsx';
 import { ExportDialog } from './components/ExportDialog.tsx';
 import { Icon } from './components/Icon.tsx';
 import { Inspector } from './components/Inspector.tsx';
@@ -52,10 +53,10 @@ export function App() {
   const exportOpen = useStudio((s) => s.exportOpen);
   useEffect(() => startSync(), []);
   useEffect(() => installShortcuts(), []);
-  if (!loaded) return <div className="splash"><span className="logo">LM</span><span>{s.connecting}</span></div>;
+  if (!loaded) return <div className="splash"><LynkMark size={40} breathing decorative /><span>{s.connecting}</span></div>;
   return (
     <div className="app">
-      <Header />
+      <TopBar />
       <div className="workspace">
         <LeftPanel />
         <Viewer />

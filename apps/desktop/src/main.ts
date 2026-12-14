@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { applyToolEnv, toolEnv } from './paths.ts';
 import { addRecent, loadSettings, removeRecent } from './settings.ts';
+import { windowOptions } from './window.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
 import type { StudioServer } from '../../cli/src/server.ts';
 
@@ -273,16 +274,7 @@ function registerIpc() {
 }
 
 function createWindow() {
-  win = new BrowserWindow({
-    width: 1600,
-    height: 1000,
-    minWidth: 1100,
-    minHeight: 700,
-    title: 'Lynk Motion',
-    backgroundColor: '#0d0e10',
-    show: false,
-    webPreferences: { preload: join(HERE, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
-  });
+  win = new BrowserWindow(windowOptions(process.platform, join(HERE, 'preload.cjs')));
   win.once('ready-to-show', () => win?.show());
   // the window title names the open project; the pages' own <title> must not replace it
   win.on('page-title-updated', (e) => e.preventDefault());

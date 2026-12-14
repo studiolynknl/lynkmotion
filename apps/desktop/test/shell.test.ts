@@ -132,3 +132,22 @@ describe('loading electron-updater from the ES module bundle', () => {
     await expect(loadAutoUpdater(async () => ({ default: {} }))).rejects.toThrow(/electron-updater/);
   });
 });
+
+describe('window options', () => {
+  it('creates the window with a hidden title bar and an overlay on Windows', async () => {
+    const { windowOptions } = await import('../src/window.ts');
+    const win = windowOptions('win32');
+    expect(win.titleBarStyle).toBe('hidden');
+    expect(win.titleBarOverlay).toEqual({ color: '#00000000', symbolColor: '#b4b9c0', height: 52 });
+    expect(windowOptions('linux').titleBarOverlay).toEqual(win.titleBarOverlay);
+    const mac = windowOptions('darwin');
+    expect(mac.titleBarStyle).toBe('hidden');
+    expect(mac.trafficLightPosition).toEqual({ x: 16, y: 18 });
+    expect(mac.titleBarOverlay).toBeUndefined();
+    for (const o of [win, mac]) {
+      expect(o.width).toBe(1600);
+      expect(o.minWidth).toBe(1100);
+      expect(o.backgroundColor).toBe('#0d0e10');
+    }
+  });
+});

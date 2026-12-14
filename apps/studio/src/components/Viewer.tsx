@@ -7,6 +7,7 @@ import { PreviewEngine } from '../preview/engine.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
 import { cropDrag, dragTransform, gestureOps, handlePoints, panClamp, snap, type CropStart, type DragStart, type Handle, type TransformValues } from '../lib/handles.ts';
 import { useStrings } from '../strings/index.ts';
+import { NoteBubble } from './Notes.tsx';
 import { FRAME_EVENT } from './shell/Backdrop.tsx';
 
 /** Platform UI covers these parts of a 9:16 frame (caption bar, buttons, profile row). */
@@ -513,6 +514,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
           </svg>
         </div>
       </div>
+      {measured && <NoteBubble right={Math.max(8, stage.w - (frameLeft + box.w) + 12)} top={Math.max(8, frameTop + 12)} />}
       <div className="stage-tools glass" role="group" aria-label={s.viewer.tools} data-testid="stage-tools" data-panel="tools">
         <button type="button" className="chip" aria-pressed={safe} onClick={() => setSafe(!safe)} title={s.viewer.safeZoneHint}>{s.viewer.safeZone}</button>
         <button

@@ -145,7 +145,7 @@ export const en = {
     musicEmpty: 'No music yet. Import an audio file to use it here.',
   },
   notes: {
-    label: 'For Claude', placeholder: 'What should Claude change here?', add: 'Note for Claude',
+    label: 'For Claude', placeholder: 'What should Claude change here?', add: 'Note for Claude', jump: 'Go to this moment', remove: 'Delete note', field: 'Note for Claude',
     empty: 'No notes yet. Put the playhead on a moment and add a note.',
   },
   connect: {

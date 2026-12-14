@@ -179,7 +179,7 @@ select option { background: var(--bg-200); color: var(--text); }
 .row-btns { display: flex; justify-content: flex-end; gap: 6px; }
 
 /* ---------- viewer (the stage) ---------- */
-.viewer { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-3); min-width: 0; min-height: 0; }
+.viewer { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: var(--space-3); min-width: 0; min-height: 0; }
 .viewer-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; border-radius: var(--radius-lg); }
 .viewer-stage.zoomed:active { cursor: grabbing; }
 .frame { position: absolute; border-radius: var(--radius-lg); box-shadow: var(--shadow-video); background: var(--bg-000); }
@@ -307,6 +307,11 @@ select option { background: var(--bg-200); color: var(--text); }
  */
 .tl-toolbar .ico-wide, .tl-toolbar .ico-compact { display: inline-grid; }
 .tl-toolbar .ico-compact { display: none; }
+/* The note button is the least used of the left group: icon-only below 1440 px so 1280 px still fits. */
+@media (max-width: 1439px) {
+  .tl-toolbar .note-btn .btn-label { display: none; }
+  .tl-toolbar .note-btn.btn.small { width: var(--target-md); height: var(--target-md); padding: 0; }
+}
 @media (max-width: 1279px) {
   .tl-toolbar .btn-label, .tl-toolbar .ico-wide { display: none; }
   .tl-toolbar .ico-compact { display: inline-grid; }
@@ -421,3 +426,31 @@ select option { background: var(--bg-200); color: var(--text); }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation-duration: 0.01ms !important; }
 }
+
+/* ---------- notes for Claude ---------- */
+.note-tag {
+  position: absolute; top: 4px; z-index: 4; width: 12px; height: 12px; margin-left: -6px; padding: 0; border: 0;
+  display: grid; place-items: center; background: var(--text); color: var(--bg-000); border-radius: 6px 6px 6px 2px; cursor: pointer;
+}
+.note-tag svg { width: 9px; height: 9px; }
+.note-tag::after { content: ''; position: absolute; inset: -10px; }
+.note-popover {
+  position: fixed; z-index: 60; width: 280px; display: flex; flex-direction: column; gap: var(--space-1);
+  padding: var(--space-3); transform: translateY(calc(-100% - var(--space-2)));
+}
+.note-overline { color: var(--text-dim-glass); }
+.note-field {
+  height: var(--target-md); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-md);
+  background: var(--fill-subtle); color: var(--text); font: inherit; font-size: 14px;
+}
+.note-field::placeholder { color: var(--text-dim-glass); }
+.note-stage { position: absolute; z-index: 4; display: flex; align-items: flex-start; gap: var(--space-2); max-width: 60%; pointer-events: none; }
+.note-dot { flex: none; order: 2; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 15px 15px 15px 4px; background: var(--text); color: var(--bg-000); }
+.note-card { display: flex; flex-direction: column; gap: 2px; padding: var(--space-2) var(--space-3); min-width: 0; font-size: 14px; line-height: 20px; }
+.note-card-text { overflow-wrap: anywhere; }
+.notes-panel { display: flex; flex-direction: column; gap: var(--space-3); padding: 0 var(--space-4) var(--space-4); }
+.notes-panel .panel-empty { padding: 0; }
+.note-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.note-row { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3); border-radius: var(--radius-md); background: var(--fill-subtle); }
+.note-time { flex: none; color: var(--text-dim-glass); font-size: 13px; }
+.note-text { flex: 1; min-width: 0; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }

@@ -145,7 +145,7 @@ export const nl: Strings = {
     musicEmpty: 'Nog geen muziek. Importeer een geluidsbestand om het hier te gebruiken.',
   },
   notes: {
-    label: 'Voor Claude', placeholder: 'Wat moet Claude hier veranderen?', add: 'Notitie voor Claude',
+    label: 'Voor Claude', placeholder: 'Wat moet Claude hier veranderen?', add: 'Notitie voor Claude', jump: 'Naar dit moment', remove: 'Notitie verwijderen', field: 'Notitie voor Claude',
     empty: 'Nog geen notities. Zet de afspeelpositie op een moment en voeg een notitie toe.',
   },
   connect: {

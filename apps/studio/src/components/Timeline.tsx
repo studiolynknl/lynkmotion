@@ -5,6 +5,7 @@ import { cssVar } from '../lib/cssVar.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
 import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
+import { NoteEditor } from './Notes.tsx';
 
 const SNAP_PX = 8;
 /** Height of the waveform drawn in an audio clip (video clips draw a thin one under their frames). */
@@ -300,6 +301,10 @@ export function Timeline() {
             aria-label={s.timeline.removeSilences} title={s.timeline.removeSilences}>
             <Icon name="wand" size={16} /><span className="btn-label">{s.timeline.removeSilences}</span>
           </button>
+          <button type="button" className="btn ghost small note-btn" onClick={() => useStudio.getState().startNote()} data-testid="add-note"
+            aria-label={s.timeline.noteForClaude} title={s.timeline.noteForClaude}>
+            <Icon name="note" size={16} /><span className="btn-label">{s.timeline.noteForClaude}</span>
+          </button>
         </div>
         <div className="tl-group tl-transport">
           <button type="button" className="icon-btn" title={s.viewer.toStart} aria-label={s.viewer.toStart} onClick={() => useStudio.getState().setTime(0)}><Icon name="start" size={20} /></button>
@@ -350,7 +355,10 @@ export function Timeline() {
           }}>
           <div className="tl-content" style={{ width }}>
             <Ruler duration={Math.max(duration, 30)} zoom={zoom} onScrub={(t) => useStudio.getState().setTime(snapToFrame(t))} />
-            {project.markers.map((m) => <div key={m.id} className="marker" style={{ left: m.t * zoom, borderColor: m.color ?? undefined }} title={m.label} />)}
+            {project.markers.map((m) => m.kind === 'note'
+              ? <button key={m.id} type="button" className="note-tag" style={{ left: m.t * zoom }} title={`${s.notes.label}: ${m.label}`} aria-label={`${s.notes.label}: ${m.label}`} data-testid="note-tag"
+                  onPointerDown={(e) => e.stopPropagation()} onClick={() => useStudio.getState().setTime(m.t)}><Icon name="note" size={9} /></button>
+              : <div key={m.id} className="marker" style={{ left: m.t * zoom, borderColor: m.color ?? undefined }} title={m.label} />)}
             {tracks.map((t) => (
               <div key={t.id} className={`lane ${t.kind} ${t.locked ? 'locked' : ''} ${drag?.kind === 'move' && drag.targetTrack === t.id && drag.trackId !== t.id ? 'drop' : ''}`}
                 data-track-id={t.id}
@@ -372,6 +380,7 @@ export function Timeline() {
           </div>
         </div>
       </div>
+      <NoteEditor />
     </section>
   );
 }

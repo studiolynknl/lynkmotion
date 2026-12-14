@@ -625,6 +625,48 @@ describe('studio (e2e)', () => {
     expect(res.status).toBe(200);
   });
 
+  it('a note added in the studio appears in lynk context', async () => {
+    await seek(1);
+    await page.click('[data-testid=add-note]');
+    const field = page.locator('[data-testid=note-field]');
+    await field.waitFor();
+    expect(await field.evaluate((el) => el === document.activeElement)).toBe(true);
+    // Escape cancels, empty text cancels.
+    await page.keyboard.press('Escape');
+    expect(await page.locator('[data-testid=note-field]').count()).toBe(0);
+    await page.click('[data-testid=add-note]');
+    await page.keyboard.press('Enter');
+    expect(await page.locator('[data-testid=note-field]').count()).toBe(0);
+    expect((await state()).markers.length).toBe(0);
+    // Enter saves.
+    await page.click('[data-testid=add-note]');
+    await page.locator('[data-testid=note-field]').fill('  Maak deze titel iets groter  ');
+    await page.keyboard.press('Enter');
+    const p = await until((x) => x.markers.some((m) => m.kind === 'note'));
+    expect(p.markers[0].label).toBe('Maak deze titel iets groter');
+    expect(await page.locator('[data-testid=note-tag]').count()).toBe(1);
+    expect(await page.getAttribute('[data-testid=note-tag]', 'title')).toContain('Maak deze titel iets groter');
+    await page.locator('[data-testid=note-bubble]').waitFor();
+    expect(await page.locator('[data-testid=note-card]').innerText()).toContain('Maak deze titel iets groter');
+    const { stdout } = await pexec(process.execPath, [LYNK, 'context', dir]);
+    expect(stdout).toContain('Notes from the person');
+    expect(stdout).toContain('Maak deze titel iets groter');
+    // The tag moves the playhead; the rail list shows, jumps and deletes.
+    await seek(3);
+    expect(await page.locator('[data-testid=note-bubble]').count()).toBe(0);
+    await page.click('[data-testid=note-tag]');
+    await page.locator('[data-testid=note-bubble]').waitFor();
+    await seek(3);
+    await page.click('[data-testid=rail-notes]');
+    expect(await page.locator('[data-testid=note-row]').innerText()).toContain('Maak deze titel iets groter');
+    await page.click('[data-testid=note-jump]');
+    await page.locator('[data-testid=note-bubble]').waitFor();
+    await page.click('[data-testid=note-delete]');
+    await until((x) => x.markers.length === 0);
+    await page.locator('[data-testid=note-tag]').waitFor({ state: 'detached' });
+    await page.click('[data-testid=rail-notes]');
+  });
+
   it('logged no errors in the page', () => {
     expect(errors).toEqual([]);
   });

@@ -31,6 +31,8 @@ interface Studio {
   ripple: boolean;
   /** The rail tool whose panel is open next to the rail (null = closed). */
   railTool: RailTool | null;
+  /** A note being written: where it goes (seconds), null when none. */
+  noteDraft: number | null;
   rightTab: RightTab;
   exportOpen: boolean;
   /** Edits that arrived from somewhere else (agents via MCP/CLI, other windows). */
@@ -52,6 +54,7 @@ interface Studio {
   skipToEditor(): void;
   finishHandover(): void;
   setTime(t: number): void;
+  startNote(): void;
   setPlaying(p: boolean): void;
   togglePlay(): void;
   select(ids: string[]): void;
@@ -83,6 +86,7 @@ export const useStudio = create<Studio>((set, get) => ({
   snapping: true,
   ripple: false,
   railTool: null,
+  noteDraft: null,
   rightTab: 'inspector',
   exportOpen: false,
   activity: [],
@@ -100,6 +104,9 @@ export const useStudio = create<Studio>((set, get) => ({
   },
   finishHandover() {
     if (get().stage === 'handover') set({ stage: 'editing' });
+  },
+  startNote() {
+    if (get().project) set({ noteDraft: get().time });
   },
   setTime(t) {
     const p = get().project;

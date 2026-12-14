@@ -8,6 +8,7 @@ import { snapToFrame, useStudio, type RailTool } from '../lib/store.ts';
 import { AUDIO_ACCEPT, draggingFiles, MEDIA_ACCEPT, useMediaUpload } from '../lib/upload.ts';
 import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
+import { NotesPanel } from './Notes.tsx';
 
 /** A visual track (above the main one) that is free in [start, start+dur]; creates one in the same batch if needed. */
 export function freeOverlayTrack(project: Project, start: number, dur: number): { trackId: string; ops: unknown[] } {
@@ -241,7 +242,7 @@ function ToolContent({ tool }: { tool: RailTool }) {
     case 'captions': return <CaptionsTab />;
     case 'music': return <MediaTab audioOnly />;
     case 'shapes': return <ElementsTab />;
-    case 'notes': return <p className="panel-empty">{s.notes.empty}</p>;
+    case 'notes': return <NotesPanel />;
   }
 }
 

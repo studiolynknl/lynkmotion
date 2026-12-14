@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { renameRetry } from './fs-retry.ts';
-import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
-import { renameSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join, relative, resolve } from 'node:path';
 import {
@@ -55,6 +54,8 @@ export class ProjectStore extends EventEmitter {
   private cacheWatcher: FSWatcher | null = null;
   /** Transient agent progress. Lives in memory and in .cache/progress.json (so other processes see it), never in project.json. */
   progress: Progress | null = null;
+  /** When the progress was last reported (ms since epoch, from the file); 0 if the file has no time; null when there is none. */
+  progressAt: number | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private lastWrittenRevision = -1;
   readonly analyzing = new Set<string>();
@@ -364,16 +365,25 @@ export class ProjectStore extends EventEmitter {
 
   /** Set the plan or advance the step. Kept in memory and mirrored to .cache/progress.json; not undoable. */
   setProgress(p: Omit<Progress, 'source'>, source: string): Progress {
-    const progress = ProgressSchema.parse({ ...p, source });
-    if (!progress.done && progress.current >= progress.steps.length) {
+    const parsed = ProgressSchema.safeParse({ ...p, source });
+    if (!parsed.success) {
+      throw new ProgressError('INVALID', parsed.error.issues.map((i) => `${i.path.join('.') || 'progress'}: ${i.message}`).join('; '),
+        'Send 1 to 12 non-empty steps of at most 80 characters, and current as a whole number of 0 or more.');
+    }
+    const progress = parsed.data;
+    const n = progress.steps.length;
+    if (progress.current > n || (!progress.done && progress.current >= n)) {
       throw new ProgressError(
         'PROGRESS_STEP_OUT_OF_RANGE',
-        `current is ${progress.current} but there are only ${progress.steps.length} steps (the last index is ${progress.steps.length - 1}).`,
+        `current is ${progress.current} but there are only ${n} steps (the last index is ${n - 1}).`,
         'Send current as a 0-based index of a step, or pass done: true when the last step is finished.',
       );
     }
+    if (progress.done) progress.current = n;
+    // Strictly increasing, so a repeated identical report still counts as a new update.
+    const at = Math.max(Date.now(), (this.progressAt ?? 0) + 1);
     this.progress = progress;
-    const at = Date.now();
+    this.progressAt = at;
     mkdirSync(this.paths.cache, { recursive: true });
     const tmp = `${this.paths.progress}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify({ progress, at }));
@@ -385,22 +395,32 @@ export class ProjectStore extends EventEmitter {
   clearProgress(): void {
     if (this.progress === null && !existsSync(this.paths.progress)) return;
     this.progress = null;
+    this.progressAt = null;
     rmSync(this.paths.progress, { force: true });
     this.emit('progress', { progress: null, at: Date.now() });
   }
 
-  /** Pick up progress written by another process (CLI while the studio is open). Emits when it changed. */
+  /**
+   * Pick up progress written by another process (CLI while the studio is open). Emits when the
+   * content or its timestamp changed, so a repeated report (a heartbeat) refreshes `progressAt`.
+   * A missing file means cleared; a corrupt or half-written one keeps the last good value.
+   */
   syncProgress(): void {
     let next: Progress | null = null;
-    let at = Date.now();
+    let at: number | null = null;
     try {
-      const raw = JSON.parse(readFileSync(this.paths.progress, 'utf8')) as { progress?: unknown; at?: number };
+      const raw = JSON.parse(readFileSync(this.paths.progress, 'utf8')) as { progress?: unknown; at?: unknown };
       const parsed = ProgressSchema.safeParse(raw.progress);
-      if (parsed.success) { next = parsed.data; if (typeof raw.at === 'number') at = raw.at; }
-    } catch { /* no file or half-written: treat as none */ }
-    if (JSON.stringify(next) === JSON.stringify(this.progress)) return;
+      if (!parsed.success) return;
+      next = parsed.data;
+      at = typeof raw.at === 'number' ? raw.at : 0;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return;
+    }
+    if (JSON.stringify(next) === JSON.stringify(this.progress) && at === this.progressAt) return;
     this.progress = next;
-    this.emit('progress', { progress: next, at });
+    this.progressAt = at;
+    this.emit('progress', { progress: next, at: at ?? Date.now() });
   }
 
   /** Watch project.json for edits made by other processes (CLI, agents, text editors). */

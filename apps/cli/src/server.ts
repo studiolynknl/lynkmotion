@@ -93,6 +93,7 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
     fonts: (await routes.projectPayload()).fonts,
     jobs: [...jobs.values()],
     progress: store.progress,
+    progressAt: store.progressAt,
   });
 
   const onChange = (ev: ChangeEvent) => {

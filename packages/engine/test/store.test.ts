@@ -206,4 +206,33 @@ describe('ProjectStore', () => {
     expect((await got).progress?.current).toBe(1);
     studio.close();
   });
+
+  it('treats a repeated report from another process as an update and keeps the last good value on a corrupt file', async () => {
+    const dir = tempDir();
+    const studio = await ProjectStore.init(dir, { name: 'P' });
+    const seen: { at: number }[] = [];
+    studio.on('progress', (e) => seen.push(e));
+    const cli = await ProjectStore.open(dir);
+    const plan = { steps: ['A', 'B'], current: 0, done: false };
+    cli.setProgress(plan, 'cli');
+    studio.syncProgress();
+    cli.setProgress(plan, 'cli');
+    studio.syncProgress();
+    studio.syncProgress();
+    expect(seen).toHaveLength(2);
+    expect(seen[1].at).toBeGreaterThan(seen[0].at);
+    expect(studio.progressAt).toBe(seen[1].at);
+    writeFileSync(join(dir, '.cache', 'progress.json'), '{"progress":');
+    studio.syncProgress();
+    expect(studio.progress?.steps).toEqual(['A', 'B']);
+    expect(seen).toHaveLength(2);
+  });
+
+  it('reports invalid input in the structured style and clamps current when done', async () => {
+    const s = await ProjectStore.init(tempDir(), { name: 'P' });
+    expect(() => s.setProgress({ steps: [], current: 0, done: false }, 't')).toThrow(/INVALID[\s\S]*hint/);
+    expect(() => s.setProgress({ steps: ['x'.repeat(81)], current: 0, done: false }, 't')).toThrow(/INVALID/);
+    expect(() => s.setProgress({ steps: ['A', 'B'], current: 3, done: true }, 't')).toThrow(/PROGRESS_STEP_OUT_OF_RANGE/);
+    expect(s.setProgress({ steps: ['A', 'B'], current: 1, done: true }, 't').current).toBe(2);
+  });
 });

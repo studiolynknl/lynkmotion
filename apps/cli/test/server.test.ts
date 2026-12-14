@@ -145,6 +145,7 @@ describe('studio server', () => {
       const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
       const hello = await nextMessage(ws, (m) => m.type === 'hello');
       expect(hello.progress).toBeNull();
+      expect(hello.progressAt).toBeNull();
       // an agent in another process reports its plan
       const got = nextMessage(ws, (m) => m.type === 'progress' && m.progress !== null);
       const agent = await ProjectStore.open(dir);
@@ -155,8 +156,28 @@ describe('studio server', () => {
       agent.close();
       ws.close();
       const late = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
-      expect((await nextMessage(late, (x) => x.type === 'hello')).progress).toMatchObject({ current: 1 });
+      const lateHello = await nextMessage(late, (x) => x.type === 'hello');
+      expect(lateHello.progress).toMatchObject({ current: 1 });
+      expect(lateHello.progressAt).toBe(m.at);
       late.close();
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('sends one progress message for a write from the server process itself', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Progress' });
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      await nextMessage(ws, (m) => m.type === 'hello');
+      const seen: unknown[] = [];
+      ws.on('message', (d) => { const m = JSON.parse(String(d)); if (m.type === 'progress') seen.push(m); });
+      srv.store.setProgress({ steps: ['A', 'B'], current: 0, done: false }, 'test');
+      await new Promise((r) => setTimeout(r, 500));
+      expect(seen).toHaveLength(1);
+      ws.close();
     } finally {
       await srv.close();
     }

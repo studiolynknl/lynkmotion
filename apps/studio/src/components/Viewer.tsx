@@ -99,6 +99,8 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
   const time = useStudio((s) => s.time);
   const playing = useStudio((s) => s.playing);
   const selection = useStudio((s) => s.selection);
+  /** While Claude works and during the handover her video is watch only: no clicks, drags or keys. */
+  const watchOnly = useStudio((s) => s.stage !== 'editing');
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -482,7 +484,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
   return (
     <section className="viewer" data-testid="viewer">
       <div
-        className={`viewer-stage ${zoom !== 'fit' ? 'zoomed' : ''}`} ref={(el) => { wrapRef.current = el; stageRef.current = el; }} tabIndex={0} data-testid="viewer-stage"
+        className={`viewer-stage ${zoom !== 'fit' ? 'zoomed' : ''}`} ref={(el) => { wrapRef.current = el; stageRef.current = el; }} tabIndex={watchOnly ? -1 : 0} inert={watchOnly} data-testid="viewer-stage"
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPointerDownCapture={onStagePointerDown} onPointerMove={onStagePointerMove} onPointerUp={onStagePointerUp} onPointerCancel={onStagePointerUp}
       >
         <div className="frame" style={{ width: box.w, height: box.h, left: frameLeft, top: frameTop, visibility: measured ? undefined : 'hidden' }} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>

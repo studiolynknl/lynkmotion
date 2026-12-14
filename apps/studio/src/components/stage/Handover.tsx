@@ -1,4 +1,4 @@
-import { useLayoutEffect, type RefObject } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { cssVar } from '../../lib/cssVar.ts';
 import { DEFAULT_TOKENS, handoverPlan, parseTime, type HandoverPart, type Move, type MotionTokens } from '../../lib/handover.ts';
 import { useReducedMotion } from '../../lib/motion.ts';
@@ -41,15 +41,18 @@ const SELECTOR: Record<HandoverPart, string> = {
  * Screen 04: one animated transition from the working screen into the editor, then finishHandover().
  * Plays lib/handover.ts with the Web Animations API on the real panels: the progress card leaves, her
  * video moves from its working place into the stage (FLIP: from the stage's working transform to none),
- * and the editor's panels come in around it. Under reduced motion everything only fades. Renders nothing.
+ * and the editor's panels come in around it. Under reduced motion everything only fades. Renders only a
+ * hidden marker, to find the app from.
  */
-export function Handover({ root }: { root: RefObject<HTMLElement | null> }) {
+export function Handover() {
   const finishHandover = useStudio((x) => x.finishHandover);
   const reduced = useReducedMotion();
+  const marker = useRef<HTMLSpanElement>(null);
 
   // Before paint: the panels must not flash in before their animations hold them back.
   useLayoutEffect(() => {
-    const app = root.current;
+    // From our own element: on a commit that switches trees (waiting -> handover) the app's ref is not attached yet.
+    const app = marker.current?.closest<HTMLElement>('.app') ?? null;
     const plan = handoverPlan(reduced, motionTokens());
     const { stage } = stageParts(app);
     const working = stage?.style.transform && stage.style.transform !== 'none' ? stage.style.transform : null;
@@ -106,5 +109,5 @@ export function Handover({ root }: { root: RefObject<HTMLElement | null> }) {
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- runs once per handover
 
-  return null;
+  return <span ref={marker} hidden />;
 }

@@ -39,6 +39,8 @@
 .app[data-stage='working'] [data-panel] { visibility: hidden; }
 /* The stage clips for zoomed views; at its working size that would cut the video's shadow into a box. */
 .app[data-stage='working'] .viewer-stage, .app[data-stage='handover'] .viewer-stage { overflow: visible; }
+/* Watch only: while Claude works and during the handover her video takes no clicks or keys (the Viewer is inert too). */
+.app[data-stage='working'] .viewer-stage, .app[data-stage='handover'] .viewer-stage { pointer-events: none; }
 .working { position: absolute; z-index: 4; left: 0; right: 0; top: var(--topbar-height); bottom: 0; pointer-events: none; }
 .working-layout {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -68,6 +70,7 @@
 .progress-head { display: flex; align-items: center; gap: var(--space-4); }
 .progress-title { margin: 0; }
 .progress-sub { color: var(--text-dim-glass); }
+.progress-sub:empty { display: none; }
 .progress-meter { display: flex; flex-direction: column; gap: var(--space-2); }
 .progress-track { position: relative; height: 4px; border-radius: 2px; background: var(--fill-selected); overflow: hidden; }
 .progress-fill { height: 100%; width: 0; border-radius: 2px; background: var(--accent); transition: width var(--duration-panel) var(--ease-out); }
@@ -84,3 +87,6 @@
 .progress-mark { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; color: var(--text-dim-glass); }
 .progress-step.is-current .progress-mark { border: 2px solid var(--accent-tint); border-top-color: var(--accent); }
 .progress-step.is-todo .progress-mark { border: 2px solid var(--fill-strong); }
+/* Where a stalled plan stopped: marked like the current step, but the ring has no moving accent arc. */
+.progress-step.is-stopped { color: var(--text); font-weight: 600; }
+.progress-step.is-stopped .progress-mark { border: 2px solid var(--line-strong); }

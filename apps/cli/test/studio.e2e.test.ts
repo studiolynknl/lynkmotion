@@ -873,6 +873,91 @@ describe('journey: waiting, working and handover (e2e)', () => {
     }
   });
 
+  it('her video is watch only while Claude works: clicks, drags and keys change nothing', async () => {
+    const wp = await emptyProject('Kijken');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(wp.srv.url);
+      await p.locator('[data-testid=waiting-screen]').waitFor();
+      // an agent puts her footage in and announces its plan
+      const talk = await wp.srv.store.importMedia(testMedia().talk, { id: 'm_talk' });
+      const r = await wp.srv.store.apply([{ op: 'clip.add', trackId: wp.srv.store.project.tracks[0].id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } }], { source: 'cli' });
+      if (!r.ok) throw new Error(JSON.stringify(r.error));
+      await lynk('progress', wp.dir, '--steps', STEPS, '--current', '0');
+      await p.locator('[data-testid=progress-card]').waitFor();
+      await waitForStableCanvas(p);
+      // the viewer has drawn her frame (the backdrop copies it), so a click could hit the clip
+      await expect.poll(() => p.isVisible('.backdrop-frame'), { timeout: 10_000 }).toBe(true);
+      await p.waitForTimeout(300);
+      const before = (await state()).revision;
+      const c = (await p.locator('[data-testid=viewer-canvas]').boundingBox())!;
+      const mid = { x: c.x + c.width / 2, y: c.y + c.height / 2 };
+      const diag = () => p.evaluate(() => ({
+        handles: document.querySelectorAll('[data-testid=handles]').length,
+        focus: document.activeElement?.getAttribute('data-testid') ?? null,
+      }));
+      // a click does not select her video or put the focus on it
+      await p.mouse.click(mid.x, mid.y);
+      await p.waitForTimeout(200);
+      expect(await diag()).toEqual({ handles: 0, focus: null });
+      // a drag does not move it
+      await drag(mid, { x: mid.x + 60, y: mid.y + 40 });
+      await p.waitForTimeout(300);
+      expect((await state()).revision).toBe(before);
+      // keys do not nudge, crop or cut it, also with the stage focused by Tab
+      for (let i = 0; i < 12; i++) {
+        await p.keyboard.press('Tab');
+        expect((await diag()).focus, `tab ${i}`).not.toBe('viewer-stage');
+      }
+      for (const key of ['ArrowRight', 'ArrowDown', 'c', 'Delete', 's']) await p.keyboard.press(key);
+      await p.waitForTimeout(500);
+      expect(await stageOf(p)).toBe('working');
+      expect((await state()).revision).toBe(before);
+      expect((await diag()).handles).toBe(0);
+    } finally {
+      await p.close();
+      await wp.srv.close();
+    }
+
+    async function state() {
+      return (await (await fetch(`${wp.srv.url}/api/state`)).json()).project as Project;
+    }
+    async function drag(from: { x: number; y: number }, to: { x: number; y: number }) {
+      await p.mouse.move(from.x, from.y);
+      await p.mouse.down();
+      await p.mouse.move(to.x, to.y, { steps: 6 });
+      await p.mouse.up();
+    }
+  });
+
+  it('plays the handover when the stage goes straight from waiting to handover', async () => {
+    const hp = await emptyProject('Meteen klaar');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(hp.srv.url);
+      await p.locator('[data-testid=waiting-screen]').waitFor();
+      // a finished plan without any edit yet keeps the empty project waiting
+      await lynk('progress', hp.dir, '--steps', STEPS, '--current', '2', '--done');
+      await p.waitForTimeout(300);
+      expect(await stageOf(p)).toBe('waiting');
+      // its edit arrives after: the studio hands over directly
+      const sampled = sampleHandover(p);
+      const r = await fetch(`${hp.srv.url}/api/ops`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ source: 'cli', ops: [{ op: 'clip.add', trackId: hp.srv.store.project.tracks[0].id, clip: { id: 'c_text', type: 'text', text: 'Hallo', start: 0, duration: 2 } }] }),
+      });
+      expect(r.ok).toBe(true);
+      const s = await sampled;
+      expect(s.stages).toEqual(['waiting', 'handover', 'editing']);
+      // the choreography ran: the panels slid in
+      expect(s.transforms.rail?.some((t) => t !== 'none')).toBe(true);
+      expect(s.transforms.timeline?.some((t) => t !== 'none')).toBe(true);
+    } finally {
+      await p.close();
+      await hp.srv.close();
+    }
+  });
+
   it('skip link opens the editor while Claude keeps working', async () => {
     const sp = await emptyProject('Zelf');
     const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { LynkMark } from './components/brand/LynkMark.tsx';
 import { Backdrop } from './components/shell/Backdrop.tsx';
 import { ToolRail } from './components/shell/ToolRail.tsx';
@@ -83,7 +83,6 @@ export function App() {
   const exportOpen = useStudio((s) => s.exportOpen);
   const stage = useStudio((s) => s.stage);
   const [frame, setFrame] = useState<HTMLCanvasElement | null>(null);
-  const root = useRef<HTMLDivElement>(null);
   const reducedMotion = useReducedMotion();
   useEffect(() => startSync(), []);
   useEffect(() => installShortcuts(), []);
@@ -106,13 +105,13 @@ export function App() {
   }
   const journey = stage === 'working' || stage === 'handover';
   return (
-    <div className="app" data-stage={stage} data-reduced-motion={reducedMotion || undefined} ref={root}>
+    <div className="app" data-stage={stage} data-reduced-motion={reducedMotion || undefined}>
       <Backdrop source={frame} />
       <TopBar />
       <Workspace onCanvas={setFrame} />
       <div className="timeline-dock" data-panel="timeline"><Timeline /></div>
       {journey && <WorkingScreen handover={stage === 'handover'} />}
-      {stage === 'handover' && <Handover root={root} />}
+      {stage === 'handover' && <Handover />}
       {toasts}
       {exportOpen && stage === 'editing' && <ExportDialog />}
     </div>

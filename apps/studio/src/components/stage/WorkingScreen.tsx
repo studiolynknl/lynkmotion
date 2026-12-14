@@ -83,7 +83,7 @@ export function WorkingScreen({ handover = false }: { handover?: boolean }) {
     <div className={`working ${handover ? 'is-leaving' : ''}`} data-testid="working-screen">
       <div className="working-layout" ref={layoutRef}>
         <div className="working-slot" ref={slotRef} aria-hidden />
-        <ProgressCard progress={progress} finished={handover && !stoppedAt} />
+        <ProgressCard progress={progress} finished={handover && !stoppedAt} stoppedAt={handover ? stoppedAt : null} />
       </div>
       <div className="working-foot" data-handover="footer">
         <p className="t-label">{s.stage.working.footer}</p>

@@ -182,7 +182,7 @@ jobs:
       # the result until the pinned versions or Playwright change.
       - name: Reuse the bundled tools
         id: tools
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: apps/desktop/vendor/tools
           key: macos-x64-tools-${{ hashFiles('apps/desktop/scripts/fetch-tools.mjs', 'pnpm-lock.yaml') }}
@@ -193,6 +193,14 @@ jobs:
           # nasm assembles x264's and FFmpeg's x86 code; it is a build tool, nothing links to it
           brew install nasm
           pnpm --filter @lynkmotion/desktop fetch-tools
+
+      # saved straight away, so a failure in a later step does not cost the next run the build
+      - name: Keep the bundled tools for later runs
+        if: steps.tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: apps/desktop/vendor/tools
+          key: ${{ steps.tools.outputs.cache-primary-key }}
 
       - name: Build the app
         env:

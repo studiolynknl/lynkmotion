@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error plain ES module script without types
-import { macAutoUpdates, macSigning } from '../scripts/builder-config.mjs';
+import { dropEmptySigningEnv, macAutoUpdates, macSigning } from '../scripts/builder-config.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
@@ -90,6 +90,13 @@ describe('macOS signing', () => {
 
   it('signs but does not notarize when the Apple ID details are missing', () => {
     expect(macSigning({ CSC_LINK: 'base64-p12', CSC_KEY_PASSWORD: 'x' })).toMatchObject({ hardenedRuntime: true, notarize: false });
+  });
+
+  it('drops signing variables that are set but empty (GitHub passes a missing secret as "")', () => {
+    const env: Record<string, string> = { CSC_LINK: '', CSC_KEY_PASSWORD: '', APPLE_ID: '', APPLE_TEAM_ID: 'T', PATH: '/bin', OTHER: '' };
+    dropEmptySigningEnv(env);
+    expect(env).toEqual({ APPLE_TEAM_ID: 'T', PATH: '/bin', OTHER: '' });
+    expect(macSigning(env)).toEqual({ identity: '-', hardenedRuntime: false, notarize: false });
   });
 
   it('keeps the entitlements file in the build resources', () => {

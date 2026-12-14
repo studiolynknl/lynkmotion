@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { macSigning } from './builder-config.mjs';
+import { dropEmptySigningEnv, macSigning } from './builder-config.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(root, 'package.json'));
@@ -21,6 +21,7 @@ const config = JSON.parse(readFileSync(join(root, 'electron-builder.json'), 'utf
 config.electronVersion = JSON.parse(readFileSync(require.resolve('electron/package.json'), 'utf8')).version;
 const win = process.argv.includes('--win');
 const mac = process.argv.includes('--mac');
+dropEmptySigningEnv(process.env);
 if (mac) config.mac = { ...config.mac, ...macSigning(process.env) };
 const targets = win
   ? { targets: Platform.WINDOWS.createTarget('nsis', Arch.x64) }

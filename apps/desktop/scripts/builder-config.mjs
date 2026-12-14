@@ -24,3 +24,14 @@ export function macSigning(env) {
 export function macAutoUpdates(env) {
   return macSigned(env);
 }
+
+/** Variables electron-builder reads for signing and notarization. */
+const SIGNING_ENV = ['CSC_LINK', 'CSC_KEY_PASSWORD', 'CSC_NAME', 'APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID', 'APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER'];
+
+/**
+ * Remove signing variables that are set but empty. GitHub Actions passes a secret that does not
+ * exist as an empty string, and electron-builder then takes CSC_LINK="" for a certificate path.
+ */
+export function dropEmptySigningEnv(env) {
+  for (const key of SIGNING_ENV) if (env[key] === '') delete env[key];
+}

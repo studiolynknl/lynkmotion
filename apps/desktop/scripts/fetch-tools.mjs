@@ -27,7 +27,7 @@ export const PINNED = {
   whisper: {
     version: '1.9.0',
     url: 'https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.0/whisper-bin-x64.zip',
-    sha256: '',
+    sha256: '00c4304b6be363a224a4b69829df49009f74131df8c3ce6a5878b89a11cd26ef',
   },
 };
 

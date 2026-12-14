@@ -48,3 +48,39 @@ jobs:
       - name: Test
         run: pnpm test
 
+
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install FFmpeg
+        run: |
+          choco install ffmpeg -y --no-progress
+          ffmpeg -hide_banner -encoders | grep -q libx264
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium
+        run: pnpm --filter @lynkmotion/engine exec playwright-core install chromium
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build the studio
+        run: pnpm build
+
+      - name: Test
+        run: pnpm test

@@ -1,9 +1,9 @@
-import { writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ProjectStore, parseDeepgram, parseElevenLabs, parseOpenAI, parseSubtitles, parseTranscriptJson, parseWhisperCppJson,
-  resolveProvider, toTranscript, transcribeMedia, whisperLocalProvider, removeBgProvider,
+  resolveProvider, resolveWhisperModel, toTranscript, transcribeMedia, whisperLocalProvider, removeBgProvider,
 } from '../src/index.ts';
 import { speechVideo, tempDir, testMedia } from './fixtures.ts';
 
@@ -81,6 +81,39 @@ describe('provider selection and errors', () => {
     expect((calls[0].init.body as FormData).getAll('timestamp_granularities[]')).toContain('word');
     expect(r.words[0].text).toBe('Hi.');
     delete process.env.OPENAI_API_KEY;
+  });
+});
+
+describe('whisper models by name', () => {
+  const okFetch = (calls: string[]) => (async (url: string) => {
+    calls.push(String(url));
+    return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  it('downloads a named ggml model once into the models folder', async () => {
+    const dir = tempDir();
+    const calls: string[] = [];
+    const path = await resolveWhisperModel('base', { dir, fetch: okFetch(calls) });
+    expect(path).toBe(join(dir, 'ggml-base.bin'));
+    expect([...readFileSync(path)]).toEqual([1, 2, 3]);
+    expect(calls).toEqual(['https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin']);
+    await resolveWhisperModel('base', { dir, fetch: okFetch(calls) });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('returns a model file path unchanged', async () => {
+    const file = join(tempDir(), 'my model.bin');
+    writeFileSync(file, 'x');
+    expect(await resolveWhisperModel(file, { fetch: okFetch([]) })).toBe(file);
+  });
+
+  it('leaves no partial file when the download fails, and rejects unknown names', async () => {
+    const dir = tempDir();
+    const failing = (async () => new Response('nope', { status: 404 })) as unknown as typeof fetch;
+    await expect(resolveWhisperModel('base', { dir, fetch: failing })).rejects.toThrow(/Could not download whisper model "base".*404/);
+    expect(readdirSync(dir)).toEqual([]);
+    await expect(resolveWhisperModel('../../evil', { dir, fetch: okFetch([]) })).rejects.toThrow(/Unknown whisper model/);
+    expect(existsSync(join(dir, 'ggml-base.bin'))).toBe(false);
   });
 });
 

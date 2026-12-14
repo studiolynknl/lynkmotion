@@ -120,7 +120,7 @@ export function ColorField({ value, onChange }: { value: string; onChange: (v: s
 
 export function Toggle({ value, onChange, label }: { value: boolean; onChange: (v: boolean) => void; label?: string }) {
   return (
-    <button type="button" className={`toggle ${value ? 'on' : ''}`} onClick={() => onChange(!value)} aria-pressed={value}>
+    <button type="button" role="switch" className={`toggle ${value ? 'on' : ''}`} onClick={() => onChange(!value)} aria-checked={value}>
       <span className="knob" />{label && <span>{label}</span>}
     </button>
   );
@@ -129,9 +129,9 @@ export function Toggle({ value, onChange, label }: { value: boolean; onChange: (
 export function KeyframeButton({ active, has, onClick }: { active: boolean; has: boolean; onClick: () => void }) {
   const s = useStrings();
   return (
-    <button type="button" className={`kf-btn ${active ? 'active' : has ? 'has' : ''}`} onClick={onClick}
-      title={active ? s.fields.removeKeyframe : s.fields.addKeyframe}>
-      <Icon name="diamond" size={11} />
+    <button type="button" className={`kf-btn ${active ? 'active' : has ? 'has' : ''}`} onClick={onClick} aria-pressed={active}
+      title={active ? s.fields.removeKeyframe : s.fields.addKeyframe} aria-label={active ? s.fields.removeKeyframe : s.fields.addKeyframe}>
+      <Icon name="diamond" size={12} />
     </button>
   );
 }

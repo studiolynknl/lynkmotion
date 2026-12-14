@@ -61,7 +61,7 @@ export function ExportDialog() {
                   <button key={p.id} className={`platform ${preset === p.id ? 'on' : ''} ${fits ? '' : 'mismatch'}`} onClick={() => setPreset(p.id)} data-testid={`platform-${p.id}`}
                     title={E.platformNotes[p.id] ?? p.notes}>
                     <span className="p-label">{E.platforms[p.id] ?? p.label}</span>
-                    <span className="p-sub mono">{p.aspects.join(' ') || E.anyAspect} · {p.maxFps}fps{p.targetSizeMB ? ` · ${p.targetSizeMB}MB` : ''}</span>
+                    <span className="p-sub tabular">{p.aspects.join(' ') || E.anyAspect} · {p.maxFps}fps{p.targetSizeMB ? ` · ${p.targetSizeMB}MB` : ''}</span>
                   </button>
                 );
               })}
@@ -81,7 +81,7 @@ export function ExportDialog() {
                 <input value={target} placeholder={platform?.targetSizeMB ? String(platform.targetSizeMB) : E.noTarget} inputMode="decimal" onChange={(e) => setTarget(e.target.value.replace(/[^\d.]/g, ''))} onKeyDown={(e) => e.stopPropagation()} />
               </label>
             </div>
-            <p className="hint mono">H.264 High · yuv420p · BT.709 · AAC 48 kHz · −14 LUFS · faststart · {duration.toFixed(2)}s</p>
+            <p className="hint tabular">H.264 High · yuv420p · BT.709 · AAC 48 kHz · −14 LUFS · faststart · {duration.toFixed(2)}s</p>
             {error && <p className="error">{error}</p>}
             <footer><button className="btn ghost" onClick={close}>{E.close}</button><button className="btn primary" onClick={() => void start()} disabled={duration <= 0} data-testid="export-start">{E.start}</button></footer>
           </>
@@ -90,14 +90,14 @@ export function ExportDialog() {
           <div className="job" data-testid="export-job" data-status={job.status}>
             <div className="job-stage">{job.status === 'error' ? E.failed : E.stages[job.stage] ?? job.stage}</div>
             <div className="progress"><div style={{ width: `${Math.round(job.progress * 100)}%` }} /></div>
-            {job.status === 'running' && <p className="hint mono">{Math.round(job.progress * 100)}%</p>}
+            {job.status === 'running' && <p className="hint tabular">{Math.round(job.progress * 100)}%</p>}
             {job.status === 'error' && <p className="error">{job.error}</p>}
             {job.status === 'done' && job.result && (
               <div className="result" data-testid="export-result">
-                <div className="big mono">{(job.result.size / 1048576).toFixed(2)} MB</div>
-                <div className="mono dim">{job.result.width}×{job.result.height} · {job.result.fps} fps · {job.result.duration.toFixed(2)}s · {job.result.bitrateKbps} kb/s</div>
+                <div className="big tabular">{(job.result.size / 1048576).toFixed(2)} MB</div>
+                <div className="tabular dim">{job.result.width}×{job.result.height} · {job.result.fps} fps · {job.result.duration.toFixed(2)}s · {job.result.bitrateKbps} kb/s</div>
                 {job.result.warnings.map((w) => <p key={w} className="warn">{w}</p>)}
-                <p className="mono dim small">{job.result.file}</p>
+                <p className="tabular dim small">{job.result.file}</p>
               </div>
             )}
             <footer>

@@ -9,6 +9,7 @@ export const nl: Strings = {
   tabs: { media: 'Media', text: 'Tekst', captions: 'Ondertitels', elements: 'Elementen', inspector: 'Eigenschappen', transcript: 'Gesproken tekst' },
   media: {
     import: 'Media importeren', drop: 'Sleep video, audio of beelden hierheen', empty: 'Nog geen media. Importeer een video om te beginnen.',
+    importing: 'Importeren…',
     analyzing: 'Analyseren…', addToTimeline: 'Op de tijdlijn zetten', transcribe: 'Uitschrijven', retranscribe: 'Opnieuw uitschrijven', retranscribeConfirm: 'De uitgeschreven tekst vervangen? Woorden die je met de hand hebt verbeterd gaan verloren.', cutout: 'Onderwerp uitsnijden',
     cutoutHint: 'Gebruikt remove.bg (beelden) of Replicate (video) en heeft een API-sleutel nodig',
     transcribing: (name: string) => `${name} uitschrijven…`, cuttingOut: (name: string) => `${name} uitsnijden…`,
@@ -102,6 +103,7 @@ export const nl: Strings = {
     faces: 'Gezichten', facesHint: 'Toon herkende gezichten op de afspeelpositie', noFaces: 'Geen gezichtsgegevens voor deze clip. Gebruik “lynk analyze --faces”.',
     centreFace: 'Gezicht centreren', centreFaceHint: 'Zet het gezicht dat het dichtst bij het midden is in het midden, op de afspeelpositie',
     followFace: 'Gezicht volgen', followFaceHint: 'Stel de kadrering in zodat de clip het gezicht door de opname heen volgt',
+    tools: 'Beeldopties',
     zoomFit: 'Passend', zoomHint: 'Zoom van het beeld (Ctrl + scrollen bij de aanwijzer, houd spatie ingedrukt en sleep om te schuiven)',
   },
   fields: { scrub: 'Sleep om te veranderen', removeKeyframe: 'Keyframe op afspeelpositie verwijderen', addKeyframe: 'Keyframe op afspeelpositie toevoegen' },
@@ -137,6 +139,7 @@ export const nl: Strings = {
   },
   rail: {
     media: 'Media', text: 'Tekst', captions: 'Ondertitels', music: 'Muziek', shapes: 'Vormen', notes: 'Notities', label: 'Gereedschap',
+    musicEmpty: 'Nog geen muziek. Importeer een geluidsbestand om het hier te gebruiken.',
   },
   notes: {
     label: 'Voor Claude', placeholder: 'Wat moet Claude hier veranderen?', add: 'Notitie voor Claude',

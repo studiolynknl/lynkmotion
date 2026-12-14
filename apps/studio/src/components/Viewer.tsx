@@ -1,12 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   applyOps, boundsOf, clipEnd, clipViewport, coverage, evaluateClip, findClip, nodeBox, projectDuration, sizeFor, sourceDisplaySize,
-  toTimecode, transformValueAt, type ImageClip, type Point, type Project, type Rect, type VideoClip, type VisualClip,
+  transformValueAt, type ImageClip, type Point, type Project, type Rect, type VideoClip, type VisualClip,
 } from '@lynkmotion/core';
 import { PreviewEngine } from '../preview/engine.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
 import { cropDrag, dragTransform, gestureOps, handlePoints, panClamp, snap, type CropStart, type DragStart, type Handle, type TransformValues } from '../lib/handles.ts';
-import { Icon } from './Icon.tsx';
 import { useStrings } from '../strings/index.ts';
 
 /** Platform UI covers these parts of a 9:16 frame (caption bar, buttons, profile row). */
@@ -91,7 +90,7 @@ function dragStartFor(project: Project, clip: VisualClip, t: number, corners: re
   return { x: v('x'), y: v('y'), scale: v('scale'), scaleX: v('scaleX'), scaleY: v('scaleY'), rotation: v('rotation'), anchorX: clip.transform.anchorX, anchorY: clip.transform.anchorY, w, h };
 }
 
-export function Viewer() {
+export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | null) => void } = {}) {
   const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const analysis = useStudio((s) => s.analysis);
@@ -117,9 +116,10 @@ export function Viewer() {
   const [dragProject, setDragProject] = useState<Project | null>(null);
   const [, force] = useState(0);
   const shown = dragProject ?? project;
-  const { width: W, height: H, fps } = project.settings;
+  const { width: W, height: H } = project.settings;
   const duration = projectDuration(project);
-  const fitK = Math.max(1e-3, Math.min((stage.w - 32) / W, (stage.h - 32) / H));
+  // The video fits the stage with a small margin: height-driven for portrait, never overflowing.
+  const fitK = Math.max(1e-3, Math.min((stage.w - 16) / W, (stage.h - 16) / H));
   const box = zoom === 'fit'
     ? { w: Math.max(1, Math.floor(W * fitK)), h: Math.max(1, Math.floor(H * fitK)) }
     : { w: W * zoom, h: H * zoom };
@@ -135,8 +135,9 @@ export function Viewer() {
 
   useEffect(() => {
     engineRef.current = new PreviewEngine(canvasRef.current!);
-    return () => engineRef.current?.dispose();
-  }, []);
+    onCanvas?.(canvasRef.current);
+    return () => { onCanvas?.(null); engineRef.current?.dispose(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Track the space the frame is shown in.
   useLayoutEffect(() => {
@@ -473,7 +474,7 @@ export function Viewer() {
   };
 
   return (
-    <section className="viewer">
+    <section className="viewer" data-testid="viewer">
       <div
         className={`viewer-stage ${zoom !== 'fit' ? 'zoomed' : ''}`} ref={(el) => { wrapRef.current = el; stageRef.current = el; }} tabIndex={0} data-testid="viewer-stage"
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPointerDownCapture={onStagePointerDown} onPointerMove={onStagePointerMove} onPointerUp={onStagePointerUp} onPointerCancel={onStagePointerUp}
@@ -497,53 +498,40 @@ export function Viewer() {
                 {shownHandles.map((h) => (
                   h === 'rotate'
                     ? <circle key={h} className="handle rotate" data-testid="handle-rotate" cx={handles.rotate.x} cy={handles.rotate.y} r={5 * k} onPointerDown={(e) => begin(e, single.clipId, 'rotate')} />
-                    : <rect key={h} className={`handle h-${h}`} data-testid={`handle-${h}`} x={handles[h].x - 4.5 * k} y={handles[h].y - 4.5 * k} width={9 * k} height={9 * k} onPointerDown={(e) => begin(e, single.clipId, h)} />
+                    : <rect key={h} className={`handle h-${h}`} data-testid={`handle-${h}`} x={handles[h].x - 4 * k} y={handles[h].y - 4 * k} width={8 * k} height={8 * k} onPointerDown={(e) => begin(e, single.clipId, h)} />
                 ))}
               </g>
             )}
           </svg>
         </div>
       </div>
-      <div className="transport">
-        <div className="transport-left">
-          <button className={`chip ${safe ? 'on' : ''}`} onClick={() => setSafe(!safe)} title={s.viewer.safeZoneHint}>{s.viewer.safeZone}</button>
-          <button
-            className={`chip ${cropping ? 'on' : ''}`} data-testid="crop-mode" disabled={!canCrop}
-            title={canCrop ? s.viewer.cropHint : s.viewer.cropUnavailable} onClick={() => setCropMode(!cropMode)}
-          >{s.viewer.crop}</button>
-          <button className={`chip ${faces ? 'on' : ''}`} data-testid="faces-toggle" title={s.viewer.facesHint} onClick={() => {
-            if (!faces && selectedClip?.type === 'video' && !analysis[selectedClip.mediaId]?.faces) notice(s.viewer.noFaces);
-            setFaces(!faces);
-          }}>{s.viewer.faces}</button>
-          {faces && faceClip && (
-            <>
-              <button className="chip" data-testid="centre-face" title={s.viewer.centreFaceHint} onClick={() => reframe(false)}>{s.viewer.centreFace}</button>
-              <button className="chip" data-testid="follow-face" title={s.viewer.followFaceHint} onClick={() => reframe(true)}>{s.viewer.followFace}</button>
-            </>
-          )}
-          <select
-            className="zoom-select" data-testid="zoom" title={s.viewer.zoomHint} value={String(zoom)}
-            onChange={(e) => {
-              const v = e.target.value === 'fit' ? 'fit' : (Number(e.target.value) as ViewZoom);
-              const r = wrapRef.current!.getBoundingClientRect();
-              zoomAt(v, r.left + r.width / 2, r.top + r.height / 2);
-              e.target.blur();
-            }}
-          >
-            {ZOOMS.map((z) => <option key={String(z)} value={String(z)}>{z === 'fit' ? s.viewer.zoomFit : `${z * 100}%`}</option>)}
-          </select>
-        </div>
-        <div className="transport-buttons">
-          <button className="icon-btn" title={s.viewer.toStart} onClick={() => useStudio.getState().setTime(0)}><Icon name="start" /></button>
-          <button className="icon-btn" title={s.viewer.prevFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time - 1 / fps))}><Icon name="stepBack" /></button>
-          <button className="icon-btn play" title={s.viewer.play} data-testid="play" onClick={() => useStudio.getState().togglePlay()}><Icon name={playing ? 'pause' : 'play'} /></button>
-          <button className="icon-btn" title={s.viewer.nextFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time + 1 / fps))}><Icon name="stepFwd" /></button>
-          <button className="icon-btn" title={s.viewer.toEnd} onClick={() => useStudio.getState().setTime(duration)}><Icon name="end" /></button>
-        </div>
-        <div className="timecode mono" data-testid="timecode">
-          <span className="now">{toTimecode(time, fps)}</span>
-          <span className="dim"> / {toTimecode(duration, fps)}</span>
-        </div>
+      <div className="stage-tools glass" role="group" aria-label={s.viewer.tools} data-testid="stage-tools">
+        <button type="button" className="chip" aria-pressed={safe} onClick={() => setSafe(!safe)} title={s.viewer.safeZoneHint}>{s.viewer.safeZone}</button>
+        <button
+          type="button" className="chip" aria-pressed={cropping} data-testid="crop-mode" disabled={!canCrop}
+          title={canCrop ? s.viewer.cropHint : s.viewer.cropUnavailable} onClick={() => setCropMode(!cropMode)}
+        >{s.viewer.crop}</button>
+        <button type="button" className="chip" aria-pressed={faces} data-testid="faces-toggle" title={s.viewer.facesHint} onClick={() => {
+          if (!faces && selectedClip?.type === 'video' && !analysis[selectedClip.mediaId]?.faces) notice(s.viewer.noFaces);
+          setFaces(!faces);
+        }}>{s.viewer.faces}</button>
+        {faces && faceClip && (
+          <>
+            <button type="button" className="chip" data-testid="centre-face" title={s.viewer.centreFaceHint} onClick={() => reframe(false)}>{s.viewer.centreFace}</button>
+            <button type="button" className="chip" data-testid="follow-face" title={s.viewer.followFaceHint} onClick={() => reframe(true)}>{s.viewer.followFace}</button>
+          </>
+        )}
+        <select
+          className="zoom-select tabular" data-testid="zoom" title={s.viewer.zoomHint} aria-label={s.viewer.zoomHint} value={String(zoom)}
+          onChange={(e) => {
+            const v = e.target.value === 'fit' ? 'fit' : (Number(e.target.value) as ViewZoom);
+            const r = wrapRef.current!.getBoundingClientRect();
+            zoomAt(v, r.left + r.width / 2, r.top + r.height / 2);
+            e.target.blur();
+          }}
+        >
+          {ZOOMS.map((z) => <option key={String(z)} value={String(z)}>{z === 'fit' ? s.viewer.zoomFit : `${z * 100}%`}</option>)}
+        </select>
       </div>
     </section>
   );

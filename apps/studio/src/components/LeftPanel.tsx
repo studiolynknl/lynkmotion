@@ -4,7 +4,7 @@ import {
   type MediaAsset, type Project,
 } from '@lynkmotion/core';
 import { api } from '../lib/api.ts';
-import { snapToFrame, useStudio, type LeftTab } from '../lib/store.ts';
+import { snapToFrame, useStudio, type RailTool } from '../lib/store.ts';
 import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
 
@@ -55,7 +55,7 @@ function MediaItem({ m }: { m: MediaAsset }) {
       onDragStart={(e) => { e.dataTransfer.setData('application/x-lynk-media', m.id); e.dataTransfer.effectAllowed = 'copy'; }}>
       <div className={`thumb ${m.kind}`} style={thumb ? { backgroundImage: `url(${thumb})` } : undefined}>
         {!thumb && <Icon name={m.kind === 'audio' ? 'volume' : 'film'} size={18} />}
-        {m.probe.duration > 0 && <span className="dur mono">{toShortTime(m.probe.duration)}</span>}
+        {m.probe.duration > 0 && <span className="dur tabular">{toShortTime(m.probe.duration)}</span>}
       </div>
       <div className="media-meta">
         <div className="media-name" title={`${m.name} · ${m.id}`}>{m.name}</div>
@@ -68,12 +68,12 @@ function MediaItem({ m }: { m: MediaAsset }) {
             </>}
         </div>
         <div className="media-actions">
-          <button className="btn tiny" onClick={() => void addToTimeline()} data-testid={`add-${m.id}`}><Icon name="plus" size={12} /> {s.media.addToTimeline}</button>
+          <button className="btn small" onClick={() => void addToTimeline()} data-testid={`add-${m.id}`}><Icon name="plus" size={12} /> {s.media.addToTimeline}</button>
           {m.kind !== 'image' && m.probe.hasAudio && (
-            <button className="btn tiny ghost" onClick={() => { if (transcript && !window.confirm(s.media.retranscribeConfirm)) return; void run(s.media.transcribing(m.name), () => api.transcribe(m.id, { force: !!transcript })); }}>{transcript ? s.media.retranscribe : s.media.transcribe}</button>
+            <button className="btn small ghost" onClick={() => { if (transcript && !window.confirm(s.media.retranscribeConfirm)) return; void run(s.media.transcribing(m.name), () => api.transcribe(m.id, { force: !!transcript })); }}>{transcript ? s.media.retranscribe : s.media.transcribe}</button>
           )}
           {m.kind !== 'audio' && (
-            <button className="btn tiny ghost" title={s.media.cutoutHint} onClick={() => void run(s.media.cuttingOut(m.name), () => api.cutout(m.id))}>{s.media.cutout}</button>
+            <button className="btn small ghost" title={s.media.cutoutHint} onClick={() => void run(s.media.cuttingOut(m.name), () => api.cutout(m.id))}>{s.media.cutout}</button>
           )}
         </div>
       </div>
@@ -81,13 +81,15 @@ function MediaItem({ m }: { m: MediaAsset }) {
   );
 }
 
-function MediaTab() {
+/** Media, or only its audio (the Muziek tool). */
+function MediaTab({ audioOnly = false }: { audioOnly?: boolean }) {
   const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const run = useStudio((s) => s.run);
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
-  const upload = (files: FileList | File[]) => run('Importing…', async () => {
+  const media = audioOnly ? project.media.filter((m) => m.kind === 'audio') : project.media;
+  const upload = (files: FileList | File[]) => run(s.media.importing, async () => {
     for (const f of Array.from(files)) await api.upload(f);
   });
   return (
@@ -95,11 +97,11 @@ function MediaTab() {
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }}
       onDragLeave={() => setOver(false)}
       onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setOver(false); void upload(e.dataTransfer.files); } }}>
-      <button className="btn wide" onClick={() => input.current?.click()}><Icon name="upload" size={14} /> {s.media.import}</button>
-      <input ref={input} type="file" multiple hidden accept="video/*,audio/*,image/*" data-testid="file-input" onChange={(e) => { if (e.target.files) void upload(e.target.files); e.target.value = ''; }} />
+      <button className="btn wide" onClick={() => input.current?.click()}><Icon name="upload" size={18} /> {s.media.import}</button>
+      <input ref={input} type="file" multiple hidden accept={audioOnly ? 'audio/*' : 'video/*,audio/*,image/*'} data-testid="file-input" onChange={(e) => { if (e.target.files) void upload(e.target.files); e.target.value = ''; }} />
       <p className="hint center">{s.media.drop}</p>
-      {project.media.length === 0 ? <p className="panel-empty">{s.media.empty}</p> : (
-        <ul className="media-list">{project.media.map((m) => <MediaItem key={m.id} m={m} />)}</ul>
+      {media.length === 0 ? <p className="panel-empty">{audioOnly ? s.rail.musicEmpty : s.media.empty}</p> : (
+        <ul className="media-list">{media.map((m) => <MediaItem key={m.id} m={m} />)}</ul>
       )}
     </div>
   );
@@ -117,7 +119,8 @@ function TextTab() {
   };
   return (
     <div className="tab-pad">
-      <label className="field-inline">{s.text.animations}
+      <label className="field">
+        <span className="field-label">{s.text.animations}</span>
         <select value={anim} onChange={(e) => setAnim(e.target.value)}>
           {['popIn', 'slideIn', 'riseIn', 'zoomIn', 'blurIn', 'wipeIn', 'typewriter', 'wordByWord', 'wordPop', 'wordRise', 'none'].map((a) => <option key={a}>{a}</option>)}
         </select>
@@ -153,9 +156,9 @@ function CaptionsTab() {
           </button>
         ))}
       </div>
-      <button className="btn primary wide" disabled={!has} data-testid="generate-captions"
+      <button className="btn wide" disabled={!has} data-testid="generate-captions"
         onClick={async () => { const r = await apply([{ op: 'captions.generate', preset }]); if (r.ok && r.created?.length) useStudio.getState().select([r.created.find((x) => x.startsWith('c_'))!]); }}>
-        <Icon name="captions" size={14} /> {existing ? s.captions.regenerate : s.captions.generate}
+        <Icon name="captions" size={18} /> {existing ? s.captions.regenerate : s.captions.generate}
       </button>
     </div>
   );
@@ -177,7 +180,7 @@ function TemplateForm({ name, onDone }: { name: string; onDone: () => void }) {
       {Object.entries(info.params).map(([k, desc]) => (
         <label key={k}><span>{k}</span><input placeholder={desc} value={params[k] ?? ''} onChange={(e) => setParams({ ...params, [k]: e.target.value })} onKeyDown={(e) => e.stopPropagation()} /></label>
       ))}
-      <div className="row-btns"><button type="button" className="btn ghost small" onClick={onDone}>{s.common.cancel}</button><button className="btn primary small">{s.elements.add}</button></div>
+      <div className="row-btns"><button type="button" className="btn ghost small" onClick={onDone}>{s.common.cancel}</button><button className="btn small">{s.elements.add}</button></div>
     </form>
   );
 }
@@ -231,27 +234,32 @@ export function humanize(id: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-export function LeftPanel() {
+/** What a rail tool shows in its panel next to the rail. */
+function ToolContent({ tool }: { tool: RailTool }) {
   const s = useStrings();
-  const tab = useStudio((s) => s.leftTab);
-  const tabs: { id: LeftTab; icon: string }[] = [
-    { id: 'media', icon: 'film' }, { id: 'text', icon: 'text' }, { id: 'captions', icon: 'captions' }, { id: 'elements', icon: 'shapes' },
-  ];
+  switch (tool) {
+    case 'media': return <MediaTab />;
+    case 'text': return <TextTab />;
+    case 'captions': return <CaptionsTab />;
+    case 'music': return <MediaTab audioOnly />;
+    case 'shapes': return <ElementsTab />;
+    case 'notes': return <p className="panel-empty">{s.notes.empty}</p>;
+  }
+}
+
+/**
+ * The open rail tool's panel: a glass flyout next to the rail that floats over the edge of the stage
+ * (it does not push the video). Escape closes it.
+ */
+export function ToolFlyout({ tool, onClose }: { tool: RailTool; onClose: () => void }) {
+  const s = useStrings();
   return (
-    <aside className="left">
-      <nav className="tabs fill">
-        {tabs.map((t) => (
-          <button key={t.id} className={`tab ${tab === t.id ? 'on' : ''}`} onClick={() => useStudio.setState({ leftTab: t.id })} data-testid={`tab-${t.id}`}>
-            <Icon name={t.icon} size={15} /><span>{s.tabs[t.id]}</span>
-          </button>
-        ))}
-      </nav>
+    <section className="flyout glass" aria-label={s.rail[tool]} data-testid="flyout" data-tool={tool}
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}>
+      <header className="flyout-head"><h2 className="t-heading">{s.rail[tool]}</h2></header>
       <div className="panel-scroll">
-        {tab === 'media' && <MediaTab />}
-        {tab === 'text' && <TextTab />}
-        {tab === 'captions' && <CaptionsTab />}
-        {tab === 'elements' && <ElementsTab />}
+        <ToolContent tool={tool} />
       </div>
-    </aside>
+    </section>
   );
 }

@@ -117,16 +117,18 @@ export function Inspector() {
 
   return (
     <div className="inspector" data-testid="inspector">
-      <div className="insp-title">
-        <span className={`type-dot type-${clip.type}`} />
-        <span className="insp-name">{clipLabel(project, clip)}</span>
-        <span className="mono dim id" title={S.clipId}>{clip.id}</span>
-      </div>
+      <header className="insp-head">
+        <div className="insp-name">{clipLabel(project, clip)}</div>
+        <div className="insp-sub">
+          <span>{S.selectedOnTimeline}</span>
+          <span className="insp-id tabular" title={S.clipId}>{clip.id}</span>
+        </div>
+      </header>
 
       <Section title={S.timing}>
         <Row label={S.start}><NumberField value={clip.start} min={0} step={1 / fps} precision={3} suffix="s" testId="insp-start" onCommit={(v) => void apply([{ op: 'clip.move', id: clip.id, start: v }])} /></Row>
         <Row label={S.duration}><NumberField value={clip.duration} min={1 / fps} step={1 / fps} precision={3} suffix="s" testId="insp-duration" onCommit={(v) => void apply([{ op: 'clip.trim', id: clip.id, end: clip.start + v }])} /></Row>
-        <Row label={S.end} wide><span className="mono dim">{toTimecode(clip.start, fps)} → {toTimecode(clipEnd(clip), fps)}</span></Row>
+        <Row label={S.end} wide><span className="tabular dim">{toTimecode(clip.start, fps)} → {toTimecode(clipEnd(clip), fps)}</span></Row>
       </Section>
 
       {(clip.type === 'video' || clip.type === 'image') && <LayoutSection clip={clip} ids={[clip.id]} />}
@@ -214,8 +216,8 @@ export function Inspector() {
       )}
 
       <div className="insp-actions">
-        <button className="btn ghost small" onClick={() => void apply([{ op: 'clip.duplicate', id: clip.id }])}><Icon name="copy" size={14} /> {S.duplicate}</button>
-        <button className="btn danger small" onClick={() => void apply([{ op: 'clip.remove', id: clip.id, ripple: useStudio.getState().ripple }])}><Icon name="trash" size={14} /> {S.delete}</button>
+        <button type="button" className="btn ghost small" onClick={() => void apply([{ op: 'clip.duplicate', id: clip.id }])}><Icon name="copy" size={18} /> {S.duplicate}</button>
+        <button type="button" className="btn ghost small dim-btn" onClick={() => void apply([{ op: 'clip.remove', id: clip.id, ripple: useStudio.getState().ripple }])}><Icon name="trash" size={18} /> {S.delete}</button>
       </div>
     </div>
   );

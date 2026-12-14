@@ -32,15 +32,15 @@ export function TranscriptPanel() {
     <div className="transcript" data-testid="transcript">
       <div className="transcript-bar">
         <span className="hint">{sel ? T.selected(selectedIds.length) : T.hint}</span>
-        <button className="btn small danger" disabled={!sel} data-testid="cut-words"
+        <button type="button" className="btn small" disabled={!sel} data-testid="cut-words"
           onClick={async () => { if (sel) { const r = await apply([{ op: 'timeline.removeWords', wordIds: selectedIds }]); if (r.ok) setSel(null); } }}>
-          <Icon name="scissors" size={14} /> {T.cut}
+          <Icon name="scissors" size={16} /> {T.cut}
         </button>
       </div>
       <div className="transcript-body">
         {sentences.map((s) => (
           <p key={s[0].id + s[0].clipId}>
-            <span className="ts mono" onClick={() => useStudio.getState().setTime(s[0].start)}>{toShortTime(s[0].start)}</span>
+            <span className="ts tabular" onClick={() => useStudio.getState().setTime(s[0].start)}>{toShortTime(s[0].start)}</span>
             {s.map((w) => {
               const i = index.get(w.id + w.clipId)!;
               const active = time >= w.start && time < w.end;

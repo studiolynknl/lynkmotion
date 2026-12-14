@@ -5,7 +5,9 @@ import { api, connectEvents, type ExportJob, type OpError, type ServerEvent } fr
 
 export interface Activity { id: number; source: string; kind: string; revision: number; at: number }
 
-export type LeftTab = 'media' | 'text' | 'captions' | 'elements';
+/** The tools in the rail at the left of the editor, in their fixed order. */
+export type RailTool = 'media' | 'text' | 'captions' | 'music' | 'shapes' | 'notes';
+export const RAIL_TOOLS: readonly RailTool[] = ['media', 'text', 'captions', 'music', 'shapes', 'notes'];
 export type RightTab = 'inspector' | 'transcript';
 
 interface Studio {
@@ -27,7 +29,8 @@ interface Studio {
   zoom: number;
   snapping: boolean;
   ripple: boolean;
-  leftTab: LeftTab;
+  /** The rail tool whose panel is open next to the rail (null = closed). */
+  railTool: RailTool | null;
   rightTab: RightTab;
   exportOpen: boolean;
   /** Edits that arrived from somewhere else (agents via MCP/CLI, other windows). */
@@ -79,7 +82,7 @@ export const useStudio = create<Studio>((set, get) => ({
   zoom: 80,
   snapping: true,
   ripple: false,
-  leftTab: 'media',
+  railTool: null,
   rightTab: 'inspector',
   exportOpen: false,
   activity: [],

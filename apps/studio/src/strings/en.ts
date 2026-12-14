@@ -10,6 +10,7 @@ export const en = {
   tabs: { media: 'Media', text: 'Text', captions: 'Captions', elements: 'Elements', inspector: 'Inspector', transcript: 'Transcript' },
   media: {
     import: 'Import media', drop: 'Drop video, audio or images here', empty: 'No media yet. Import a video to start.',
+    importing: 'Importing…',
     analyzing: 'Analysing…', addToTimeline: 'Add to timeline', transcribe: 'Transcribe', retranscribe: 'Re-transcribe', retranscribeConfirm: 'Replace the transcript? Words you corrected by hand will be lost.', cutout: 'Cut out subject',
     cutoutHint: 'Uses remove.bg (images) or Replicate (video); needs an API key',
     transcribing: (name: string) => `Transcribing ${name}…`, cuttingOut: (name: string) => `Cutting out ${name}…`,
@@ -102,6 +103,7 @@ export const en = {
     faces: 'Faces', facesHint: 'Show detected faces at the playhead', noFaces: 'No face data for this clip. Run “lynk analyze --faces”.',
     centreFace: 'Centre on face', centreFaceHint: 'Frame the face nearest the centre at the playhead',
     followFace: 'Follow face', followFaceHint: 'Keyframe the framing so the clip follows the face through the shot',
+    tools: 'View options',
     zoomFit: 'Fit', zoomHint: 'Viewer zoom (Ctrl+wheel at the pointer, hold Space and drag to pan)',
   },
   fields: { scrub: 'Drag to change', removeKeyframe: 'Remove keyframe at playhead', addKeyframe: 'Add keyframe at playhead' },
@@ -137,6 +139,7 @@ export const en = {
   },
   rail: {
     media: 'Media', text: 'Text', captions: 'Captions', music: 'Music', shapes: 'Shapes', notes: 'Notes', label: 'Tools',
+    musicEmpty: 'No music yet. Import an audio file to use it here.',
   },
   notes: {
     label: 'For Claude', placeholder: 'What should Claude change here?', add: 'Note for Claude',

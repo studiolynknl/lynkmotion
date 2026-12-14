@@ -67,6 +67,59 @@ async function drag(from: { x: number; y: number }, to: { x: number; y: number }
   await page.mouse.up();
 }
 
+interface Box { x: number; y: number; w: number; h: number }
+
+/** Bounding boxes of the editor's parts, by test id. */
+async function editorBoxes(p: Page): Promise<Record<string, Box | null>> {
+  return p.evaluate(() => {
+    const box = (sel: string) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height };
+    };
+    return {
+      topbar: box('header.topbar'), rail: box('[data-testid=tool-rail]'), viewer: box('[data-testid=viewer]'),
+      inspector: box('[data-testid=inspector-column]'), timeline: box('[data-testid=timeline]'),
+      video: box('[data-testid=viewer-canvas]'), stageTools: box('[data-testid=stage-tools]'),
+    };
+  });
+}
+
+const overlaps = (a: Box, b: Box) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
+const inside = (a: Box, b: Box) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.x + b.w + 0.5 && a.y + a.h <= b.y + b.h + 0.5;
+
+/** Every panel inside the window, no two overlapping, the video whole inside its stage and clear of its tools. */
+async function expectEditorFits(p: Page, width: number, height: number, aspect: number) {
+  const b = await editorBoxes(p);
+  const win = { x: 0, y: 0, w: width, h: height };
+  const panels = ['topbar', 'rail', 'viewer', 'inspector', 'timeline'] as const;
+  for (const k of [...panels, 'video', 'stageTools'] as const) {
+    expect(b[k], k).not.toBeNull();
+    expect(inside(b[k]!, win), `${k} ${JSON.stringify(b[k])} inside ${width}x${height}`).toBe(true);
+  }
+  for (const [i, a] of panels.entries()) {
+    for (const c of panels.slice(i + 1)) expect(overlaps(b[a]!, b[c]!), `${a} overlaps ${c}`).toBe(false);
+  }
+  expect(inside(b.video!, b.viewer!), 'video inside the stage').toBe(true);
+  expect(overlaps(b.video!, b.stageTools!), 'video clear of the stage tools').toBe(false);
+  expect(b.video!.w / b.video!.h).toBeCloseTo(aspect, 1);
+  // The rail shows all six tools and the timeline at least its tools row, ruler and one track.
+  const clipped = await p.evaluate(() => {
+    const rail = document.querySelector('[data-testid=tool-rail]')!;
+    return rail.scrollHeight > rail.clientHeight + 1;
+  });
+  expect(clipped, 'rail clipped').toBe(false);
+  expect(b.timeline!.h).toBeGreaterThanOrEqual(56 + 22 + 36);
+}
+
+/** Buttons whose label is wider than the button (visible ones only). */
+async function overflowingButtons(p: Page): Promise<string[]> {
+  return p.evaluate(() => [...document.querySelectorAll('button')]
+    .filter((el) => el.getClientRects().length > 0 && el.scrollWidth > el.clientWidth)
+    .map((el) => `${el.getAttribute('data-testid') ?? ''} "${el.textContent}" ${el.scrollWidth}>${el.clientWidth}`));
+}
+
 beforeAll(async () => {
   dir = tempDir('lynk-e2e-');
   const m = testMedia();
@@ -151,6 +204,51 @@ describe('studio (e2e)', () => {
     await mac.close();
   });
 
+  it('editor fits a 9:16 project at 1440x900', async () => {
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    await p.goto(srv.url);
+    await p.waitForSelector('[data-testid=viewer-canvas]');
+    await p.waitForTimeout(300);
+    await expectEditorFits(p, 1440, 900, 9 / 16);
+    await p.close();
+  });
+
+  it('play button and active rail item are not lime', async () => {
+    const lime = 'rgb(201, 244, 92)';
+    await page.click('[data-testid=rail-media]');
+    expect(await page.getAttribute('[data-testid=rail-media]', 'aria-pressed')).toBe('true');
+    const look = (sel: string) => page.evaluate((s) => {
+      const c = getComputedStyle(document.querySelector(s)!);
+      return { bg: c.backgroundColor, fg: c.color, w: c.width, h: c.height };
+    }, sel);
+    const rail = await look('[data-testid=rail-media]');
+    expect(rail.bg).not.toBe(lime);
+    expect(rail.fg).not.toBe(lime);
+    const play = await look('[data-testid=play]');
+    expect(play.bg).not.toBe(lime);
+    expect(play.fg).not.toBe(lime);
+    expect(play.bg).toBe('rgb(233, 235, 238)');
+    expect([play.w, play.h]).toEqual(['44px', '44px']);
+    await page.click('[data-testid=rail-media]');
+  });
+
+  it('a rail tool opens its panel next to the rail and closes it again', async () => {
+    expect(await page.locator('[data-testid=flyout]').count()).toBe(0);
+    for (const tool of ['media', 'text', 'captions', 'music', 'shapes', 'notes']) {
+      await page.click(`[data-testid=rail-${tool}]`);
+      await page.locator(`[data-testid=flyout][data-tool=${tool}]`).waitFor();
+      for (const other of ['media', 'text', 'captions', 'music', 'shapes', 'notes']) {
+        expect(await page.getAttribute(`[data-testid=rail-${other}]`, 'aria-pressed')).toBe(String(other === tool));
+      }
+    }
+    // The panel floats next to the rail, over the stage edge.
+    const rail = (await page.locator('[data-testid=tool-rail]').boundingBox())!;
+    const fly = (await page.locator('[data-testid=flyout]').boundingBox())!;
+    expect(fly.x).toBeGreaterThanOrEqual(rail.x + rail.width);
+    await page.click('[data-testid=rail-notes]');
+    expect(await page.locator('[data-testid=flyout]').count()).toBe(0);
+  });
+
   it('moves a clip by dragging it on the timeline', async () => {
     const box = (await page.locator(`[data-testid=clip-${ids.text}]`).boundingBox())!;
     const zoom = await page.evaluate(() => Number((document.querySelector('input.zoom') as HTMLInputElement).value));
@@ -209,7 +307,8 @@ describe('studio (e2e)', () => {
   });
 
   it('undoes the last edit with the keyboard', async () => {
-    await page.click('[data-testid=viewer-canvas]', { position: { x: 2, y: 2 } }); // focus out of inputs
+    // focus out of inputs (12 px in: the video has rounded corners, so its very corner is the stage)
+    await page.click('[data-testid=viewer-canvas]', { position: { x: 12, y: 12 } });
     await page.keyboard.press('Control+z');
     await until((pr) => {
       const c = find(pr, ids.captions);
@@ -468,5 +567,70 @@ describe('studio (e2e)', () => {
 
   it('logged no errors in the page', () => {
     expect(errors).toEqual([]);
+  });
+});
+
+describe('editor layout, 4:5 at 1280x800 (e2e)', () => {
+  let srv45: Server;
+  let p45: Page;
+
+  beforeAll(async () => {
+    const d = tempDir('lynk-e2e-45-');
+    const m = testMedia();
+    const store = await ProjectStore.init(d, { name: 'Wandeling Posbank', width: 1080, height: 1350 });
+    const talk = await store.importMedia(m.talk, { id: 'm_talk' });
+    const music = await store.importMedia(m.music, { id: 'm_music' });
+    const [main, overlay] = store.project.tracks;
+    const r = await store.apply([
+      { op: 'clip.add', trackId: main.id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } },
+      { op: 'clip.add', trackId: overlay.id, clip: { id: 'c_text', type: 'text', text: 'Welkom in mijn tuin', start: 0, duration: 3 } },
+      { op: 'track.add', kind: 'audio', id: 't_music', index: 0 },
+      { op: 'clip.add', trackId: 't_music', clip: { id: 'c_music', type: 'audio', mediaId: music.id, start: 0 } },
+    ]);
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    store.close();
+    srv45 = await startStudioServer({ dir: d, port: 0 });
+    p45 = await (await getBrowser()).newPage({ viewport: { width: 1280, height: 800 } });
+    await p45.goto(srv45.url);
+    await p45.waitForSelector('[data-testid=viewer-canvas]');
+    await p45.waitForSelector('[data-testid=clip-c_text]');
+    await p45.waitForTimeout(300);
+  });
+
+  afterAll(async () => {
+    await p45?.close();
+    await srv45?.close();
+  });
+
+  it('editor shows rail, stage, inspector and timeline at 1280x800 for a 4:5 project', async () => {
+    await expectEditorFits(p45, 1280, 800, 4 / 5);
+    // with a clip selected and a tool panel open it still fits
+    await p45.click('[data-testid=clip-c_text]', { position: { x: 10, y: 10 } });
+    await p45.click('[data-testid=rail-text]');
+    await expectEditorFits(p45, 1280, 800, 4 / 5);
+    await p45.click('[data-testid=rail-text]');
+  });
+
+  it('no button label overflows in Dutch', async () => {
+    expect(await p45.evaluate(() => document.documentElement.lang)).toBe('nl');
+    expect(await overflowingButtons(p45)).toEqual([]);
+    for (const clip of ['c_text', 'c_video', 'c_music']) {
+      await p45.click(`[data-testid=clip-${clip}]`, { position: { x: 10, y: 10 } });
+      await p45.waitForTimeout(150);
+      expect(await overflowingButtons(p45), clip).toEqual([]);
+    }
+    for (const tool of ['media', 'text', 'captions', 'music', 'shapes', 'notes']) {
+      await p45.click(`[data-testid=rail-${tool}]`);
+      await p45.locator(`[data-testid=flyout][data-tool=${tool}]`).waitFor();
+      expect(await overflowingButtons(p45), tool).toEqual([]);
+    }
+    await p45.click('[data-testid=rail-notes]');
+    await p45.click('[data-testid=tab-transcript]');
+    expect(await overflowingButtons(p45), 'transcript').toEqual([]);
+    await p45.click('[data-testid=tab-inspector]');
+    // the timeline tools row keeps its groups inside the row
+    const row = await p45.evaluate(() => [...document.querySelectorAll('[data-testid=timeline] .tl-toolbar > *')]
+      .filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className));
+    expect(row).toEqual([]);
   });
 });

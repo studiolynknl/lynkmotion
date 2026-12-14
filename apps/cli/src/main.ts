@@ -6,7 +6,7 @@ import { projectJsonSchema, referenceMarkdown, toTimecode } from '@lynkmotion/co
 import { closeRenderers, ProjectStore, type ExportOptions, type QualityLevel } from '@lynkmotion/engine';
 import {
   applyOpsAction, contextAction, cutoutAction, exportAction, formatOpError, frameAction, importAction,
-  presetsAction, providersAction, sheetAction, transcribeAction, validateAction, Workspace,
+  presetsAction, progressAction, providersAction, sheetAction, transcribeAction, validateAction, Workspace,
 } from './actions.ts';
 
 const VERSION = '0.1.0';
@@ -154,6 +154,25 @@ for (const kind of ['undo', 'redo'] as const) {
       console.log(`✓ ${kind === 'undo' ? 'undone' : 'redone'} (revision ${store.project.revision})`);
     });
 }
+
+program.command('progress')
+  .description('Tell the person what you are about to do: announce your steps, then advance after each one')
+  .argument('<dir>', 'project folder')
+  .option('--steps <list>', 'your plan as step names separated by | (needed on the first call)')
+  .requiredOption('--current <n>', '0-based index of the step you are on', (v) => Number(v))
+  .option('--done', 'everything is finished')
+  .option('--eta <seconds>', 'rough seconds left', (v) => Number(v))
+  .action(async (dir: string, o) => {
+    const store = await ws.open(dir);
+    const steps = typeof o.steps === 'string' ? o.steps.split('|').map((x: string) => x.trim()).filter(Boolean) : undefined;
+    try {
+      const p = progressAction(store, { steps, current: o.current, done: o.done === true, etaSeconds: o.eta }, 'cli');
+      process.stdout.write(JSON.stringify(p, null, 2) + '\n');
+    } catch (e) {
+      console.error((e as Error).message);
+      process.exitCode = 1;
+    }
+  });
 
 program.command('frame')
   .description('Render one frame as PNG (what the export will look like)')

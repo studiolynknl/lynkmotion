@@ -63,4 +63,28 @@ describe('MCP server', () => {
     expect((ctx.content as TextContent[])[0].text).toContain('Stdio reel');
     await client.close();
   });
+
+  it('report_progress sets steps then advances current', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Progress' });
+    const server = createMcpServer({ project: dir });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test', version: '0' });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const t = (await client.listTools()).tools.find((x) => x.name === 'report_progress');
+    expect(t?.description).toBe('Tell the person what you are about to do. Call once with all steps before your first edit, then after each step.');
+
+    const noPlan = await client.callTool({ name: 'report_progress', arguments: { current: 0 } });
+    expect(noPlan.isError).toBe(true);
+    const first = await client.callTool({ name: 'report_progress', arguments: { steps: ['Cut', 'Captions', 'Export'], current: 0 } });
+    expect(first.isError).toBeFalsy();
+    const next = await client.callTool({ name: 'report_progress', arguments: { current: 1, etaSeconds: 30 } });
+    expect(JSON.parse((next.content as TextContent[])[0].text)).toMatchObject({ steps: ['Cut', 'Captions', 'Export'], current: 1, done: false, etaSeconds: 30, source: 'mcp' });
+    const over = await client.callTool({ name: 'report_progress', arguments: { current: 3 } });
+    expect(over.isError).toBe(true);
+    expect((over.content as TextContent[])[0].text).toContain('PROGRESS_STEP_OUT_OF_RANGE');
+    const done = await client.callTool({ name: 'report_progress', arguments: { current: 2, done: true } });
+    expect(JSON.parse((done.content as TextContent[])[0].text).done).toBe(true);
+    await server.close();
+  });
 });

@@ -136,4 +136,29 @@ describe('studio server', () => {
       await srv.close();
     }
   });
+
+  it('broadcasts progress to studio clients', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Progress' });
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      const hello = await nextMessage(ws, (m) => m.type === 'hello');
+      expect(hello.progress).toBeNull();
+      // an agent in another process reports its plan
+      const got = nextMessage(ws, (m) => m.type === 'progress' && m.progress !== null);
+      const agent = await ProjectStore.open(dir);
+      agent.setProgress({ steps: ['Cut', 'Captions'], current: 1, done: false }, 'mcp');
+      const m = await got;
+      expect(m.progress).toMatchObject({ steps: ['Cut', 'Captions'], current: 1, source: 'mcp' });
+      expect(typeof m.at).toBe('number');
+      agent.close();
+      ws.close();
+      const late = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      expect((await nextMessage(late, (x) => x.type === 'hello')).progress).toMatchObject({ current: 1 });
+      late.close();
+    } finally {
+      await srv.close();
+    }
+  });
 });

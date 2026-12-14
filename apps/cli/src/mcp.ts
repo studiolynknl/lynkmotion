@@ -11,7 +11,7 @@ import { referenceMarkdown } from '@lynkmotion/core';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import {
   applyOpsAction, contextAction, cutoutAction, exportAction, formatOpError, frameAction, importAction,
-  presetsAction, providersAction, sheetAction, transcribeAction, Workspace,
+  presetsAction, progressAction, providersAction, sheetAction, transcribeAction, Workspace,
 } from './actions.ts';
 
 const INSTRUCTIONS = `Lynk Motion edits short social videos as data.
@@ -159,6 +159,17 @@ export function createMcpServer(opts: { project?: string } = {}) {
     const r = await exportAction(await open(a.project), { preset: a.preset ?? 'tiktok', quality: a.quality, targetSizeMB: a.targetSizeMB, out: a.out ? resolve(a.out) : undefined, range: a.range });
     return json({ file: r.file, sizeMB: +(r.size / 1048576).toFixed(2), duration: r.duration, bitrateKbps: r.bitrateKbps, width: r.width, height: r.height, fps: r.fps, preset: r.preset, warnings: r.warnings });
   }));
+
+  server.registerTool('report_progress', {
+    description: 'Tell the person what you are about to do. Call once with all steps before your first edit, then after each step.',
+    inputSchema: {
+      project,
+      steps: z.array(z.string().min(1).max(80)).min(1).max(12).optional().describe('Your plan: 1 to 12 short step names, each at most 80 characters. Required on the first call; later calls may leave it out.'),
+      current: z.number().int().min(0).describe('0-based index of the step you are on now.'),
+      done: z.boolean().optional().describe('Set true when everything is finished.'),
+      etaSeconds: z.number().int().min(0).optional().describe('Rough seconds left, if you know.'),
+    },
+  }, tool(async (a: { project?: string; steps?: string[]; current: number; done?: boolean; etaSeconds?: number }) => json(progressAction(await open(a.project), a, 'mcp'))));
 
   server.registerTool('list_presets', {
     description: 'Export platform presets and quality levels, plus configured transcription and cut-out providers.',

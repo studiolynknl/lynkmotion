@@ -168,4 +168,42 @@ describe('ProjectStore', () => {
     expect(s.transcripts[asset.id].words[0].text).toBe('helo');
     writeFileSync(join(dir, 'x'), '');
   });
+
+  it('keeps progress in memory and emits it', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'P' });
+    const seen: unknown[] = [];
+    s.on('progress', (e) => seen.push(e));
+    const before = readFileSync(join(dir, 'project.json'), 'utf8');
+    const p = s.setProgress({ steps: ['Cut', 'Captions'], current: 0, done: false }, 'test');
+    expect(p).toMatchObject({ steps: ['Cut', 'Captions'], current: 0, done: false, source: 'test' });
+    expect(s.progress).toEqual(p);
+    expect(seen).toHaveLength(1);
+    expect(readFileSync(join(dir, 'project.json'), 'utf8')).toBe(before);
+    expect(s.canUndo).toBe(false);
+    // another process sees it through .cache/progress.json
+    expect((await ProjectStore.open(dir)).progress).toEqual(p);
+    s.clearProgress();
+    expect(s.progress).toBeNull();
+    expect(existsSync(join(dir, '.cache', 'progress.json'))).toBe(false);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toMatchObject({ progress: null });
+  });
+
+  it('rejects current past the last step', async () => {
+    const s = await ProjectStore.init(tempDir(), { name: 'P' });
+    expect(() => s.setProgress({ steps: ['A', 'B'], current: 2, done: false }, 'test')).toThrow(/PROGRESS_STEP_OUT_OF_RANGE[\s\S]*hint/);
+    expect(() => s.setProgress({ steps: ['A', 'B'], current: 2, done: true }, 'test')).not.toThrow();
+  });
+
+  it('picks up progress written by another process when watching', async () => {
+    const dir = tempDir();
+    const studio = await ProjectStore.init(dir, { name: 'P' });
+    studio.watch();
+    const got = new Promise<{ progress: { current: number } | null }>((res) => studio.once('progress', res));
+    const cli = await ProjectStore.open(dir);
+    cli.setProgress({ steps: ['A', 'B'], current: 1, done: false }, 'cli');
+    expect((await got).progress?.current).toBe(1);
+    studio.close();
+  });
 });

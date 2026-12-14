@@ -23,6 +23,7 @@ export function projectPaths(dir: string) {
     tmp: join(dir, '.cache', 'tmp'),
     /** Undo/redo snapshots shared by every process that edits the project (CLI, MCP, studio). */
     undo: join(dir, '.cache', 'undo.json'),
+    progress: join(dir, '.cache', 'progress.json'),
   };
 }
 

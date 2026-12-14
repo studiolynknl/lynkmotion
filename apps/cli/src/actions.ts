@@ -6,8 +6,8 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import {
-  checkIntegrity, generateContext, OpFailure, parseTime, projectDuration, validateProject,
-  type ApplyResult, type ContextOptions, type OpError, type OpInput,
+  checkIntegrity, generateContext, OpFailure, parseTime, ProgressError, projectDuration, validateProject,
+  type ApplyResult, type ContextOptions, type OpError, type OpInput, type Progress,
 } from '@lynkmotion/core';
 import {
   CUTOUT_PROVIDERS, cutoutMedia, exportProject, PLATFORM_PRESETS, ProjectStore, QUALITY_LEVELS, renderContactSheet, renderStill,
@@ -192,4 +192,21 @@ export async function providersAction() {
   const transcription = await Promise.all(Object.values(TRANSCRIPTION_PROVIDERS).map(async (p) => ({ name: p.name, description: p.description, requires: p.requires, available: await p.available() })));
   const cutout = Object.values(CUTOUT_PROVIDERS).map((p) => ({ name: p.name, description: p.description, requires: p.requires, kinds: p.kinds, available: p.requires.split(',').every((v) => !!process.env[v.trim()]) }));
   return { transcription, cutout };
+}
+
+/**
+ * Announce a plan or advance the current step. The first call needs `steps`; later calls may send
+ * only `current` and/or `done` and keep the steps already announced.
+ */
+export function progressAction(
+  store: ProjectStore,
+  a: { steps?: string[]; current: number; done?: boolean; etaSeconds?: number },
+  source: string,
+): Progress {
+  store.syncProgress();
+  const steps = a.steps ?? store.progress?.steps;
+  if (!steps) {
+    throw new ProgressError('PROGRESS_NO_STEPS', 'No plan has been announced yet, so there are no steps to advance.', 'Send steps (a list of short step names) with your first progress call.');
+  }
+  return store.setProgress({ steps, current: a.current, done: a.done ?? false, etaSeconds: a.etaSeconds }, source);
 }

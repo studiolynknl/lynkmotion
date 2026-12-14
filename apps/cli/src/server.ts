@@ -92,6 +92,7 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
     canRedo: store.canRedo,
     fonts: (await routes.projectPayload()).fonts,
     jobs: [...jobs.values()],
+    progress: store.progress,
   });
 
   const onChange = (ev: ChangeEvent) => {
@@ -104,6 +105,8 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
   };
   store.on('change', onChange);
   store.on('analysis', onAnalysis);
+  const onProgress = (ev: { progress: unknown; at: number }) => broadcast({ type: 'progress', progress: ev.progress, at: ev.at });
+  store.on('progress', onProgress);
 
   events.on('connection', (ws: WebSocket) => {
     void state().then((s) => ws.send(JSON.stringify({ type: 'hello', ...s })));
@@ -283,6 +286,7 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
     async close() {
       store.off('change', onChange);
       store.off('analysis', onAnalysis);
+      store.off('progress', onProgress);
       for (const c of events.clients) c.terminate();
       events.close();
       routes.dispose();

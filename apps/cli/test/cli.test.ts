@@ -125,4 +125,17 @@ describe('lynk CLI', () => {
     expect(r.size).toBeGreaterThan(1000);
     expect(existsSync(out)).toBe(true);
   });
+
+  it('lynk progress prints the stored progress as json', async () => {
+    const dir = join(tempDir(), 'reel');
+    await lynk('init', dir);
+    const first = await lynk('progress', dir, '--steps', 'Cut|Captions|Export', '--current', '0');
+    expect(first.code).toBe(0);
+    expect(JSON.parse(first.stdout)).toMatchObject({ steps: ['Cut', 'Captions', 'Export'], current: 0, done: false, source: 'cli' });
+    const next = await lynk('progress', dir, '--current', '2', '--done', '--eta', '10');
+    expect(JSON.parse(next.stdout)).toMatchObject({ steps: ['Cut', 'Captions', 'Export'], current: 2, done: true, etaSeconds: 10 });
+    const bad = await lynk('progress', dir, '--current', '5');
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toContain('PROGRESS_STEP_OUT_OF_RANGE');
+  });
 });

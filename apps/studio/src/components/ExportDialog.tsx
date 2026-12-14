@@ -59,26 +59,26 @@ export function ExportDialog() {
                 const fits = !p.aspects.length || p.aspects.includes(aspect);
                 return (
                   <button key={p.id} className={`platform ${preset === p.id ? 'on' : ''} ${fits ? '' : 'mismatch'}`} onClick={() => setPreset(p.id)} data-testid={`platform-${p.id}`}
-                    title={p.notes}>
-                    <span className="p-label">{p.label}</span>
-                    <span className="p-sub mono">{p.aspects.join(' ') || 'any'} · {p.maxFps}fps{p.targetSizeMB ? ` · ${p.targetSizeMB}MB` : ''}</span>
+                    title={E.platformNotes[p.id] ?? p.notes}>
+                    <span className="p-label">{E.platforms[p.id] ?? p.label}</span>
+                    <span className="p-sub mono">{p.aspects.join(' ') || E.anyAspect} · {p.maxFps}fps{p.targetSizeMB ? ` · ${p.targetSizeMB}MB` : ''}</span>
                   </button>
                 );
               })}
             </div>
-            {platform && <p className="hint">{platform.notes}{platform.aspects.length && !platform.aspects.includes(aspect) ? ` Your project is ${aspect}: it will be exported as-is (no crop), with a warning.` : ''}</p>}
+            {platform && <p className="hint">{E.platformNotes[platform.id] ?? platform.notes}{platform.aspects.length && !platform.aspects.includes(aspect) ? ` ${E.aspectWarning(aspect)}` : ''}</p>}
             <div className="export-row">
               <div>
                 <h4>{E.quality}</h4>
                 <div className="seg">
                   {(presets?.quality ?? []).map((q) => (
-                    <button key={q.id} className={quality === q.id ? 'on' : ''} onClick={() => setQuality(q.id)} title={`CRF ${q.crf}, max ${q.maxrateKbps / 1000} Mb/s at 1080p30`}>{q.label}</button>
+                    <button key={q.id} className={quality === q.id ? 'on' : ''} onClick={() => setQuality(q.id)} title={`${E.qualityHints[q.id] ? `${E.qualityHints[q.id]}. ` : ''}${E.crfHint(q.crf, q.maxrateKbps / 1000)}`}>{E.qualityOptions[q.id] ?? q.label}</button>
                   ))}
                 </div>
               </div>
               <label className="target">
                 <h4>{E.targetSize}</h4>
-                <input value={target} placeholder={platform?.targetSizeMB ? String(platform.targetSizeMB) : '—'} inputMode="decimal" onChange={(e) => setTarget(e.target.value.replace(/[^\d.]/g, ''))} onKeyDown={(e) => e.stopPropagation()} />
+                <input value={target} placeholder={platform?.targetSizeMB ? String(platform.targetSizeMB) : E.noTarget} inputMode="decimal" onChange={(e) => setTarget(e.target.value.replace(/[^\d.]/g, ''))} onKeyDown={(e) => e.stopPropagation()} />
               </label>
             </div>
             <p className="hint mono">H.264 High · yuv420p · BT.709 · AAC 48 kHz · −14 LUFS · faststart · {duration.toFixed(2)}s</p>

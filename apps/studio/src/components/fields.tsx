@@ -98,7 +98,7 @@ export function TextField({ value, onCommit, multiline, testId, placeholder }: {
 export function Select<T extends string>({ value, options, onChange, testId }: { value: T | ''; options: readonly (T | { value: T; label: string })[]; onChange: (v: T) => void; testId?: string }) {
   return (
     <select value={value} onChange={(e) => onChange(e.target.value as T)} data-testid={testId} onKeyDown={(e) => e.stopPropagation()}>
-      {value === '' && <option value="">—</option>}
+      {value === '' && <option value="">–</option>}
       {options.map((o) => {
         const v = typeof o === 'string' ? o : o.value;
         const l = typeof o === 'string' ? o : o.label;
@@ -127,9 +127,10 @@ export function Toggle({ value, onChange, label }: { value: boolean; onChange: (
 }
 
 export function KeyframeButton({ active, has, onClick }: { active: boolean; has: boolean; onClick: () => void }) {
+  const s = useStrings();
   return (
     <button type="button" className={`kf-btn ${active ? 'active' : has ? 'has' : ''}`} onClick={onClick}
-      title={active ? 'Remove keyframe at playhead' : 'Add keyframe at playhead'}>
+      title={active ? s.fields.removeKeyframe : s.fields.addKeyframe}>
       <Icon name="diamond" size={11} />
     </button>
   );

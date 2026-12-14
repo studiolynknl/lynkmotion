@@ -23,7 +23,7 @@ function AgentActivity() {
   const fresh = now - last.at < 4000;
   const ago = Math.max(1, Math.round((now - last.at) / 1000));
   return (
-    <div className={`activity ${fresh ? 'fresh' : ''}`} title={activity.map((a) => `${a.source} · ${a.kind} · rev ${a.revision}`).join('\n')} data-testid="activity">
+    <div className={`activity ${fresh ? 'fresh' : ''}`} title={activity.map((a) => s.activity.entry(a.source, a.kind, a.revision)).join('\n')} data-testid="activity">
       <Icon name="agent" size={14} />
       <span>{s.activity.by(last.source)}</span>
       <span className="mono dim">{ago < 60 ? `${ago}s` : `${Math.round(ago / 60)}m`}</span>

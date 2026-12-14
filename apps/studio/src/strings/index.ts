@@ -17,12 +17,19 @@ function readLang(): Lang {
   return 'nl';
 }
 
-const useLang = create<{ lang: Lang }>(() => ({ lang: readLang() }));
+function applyDocLang(lang: Lang): void {
+  if (typeof document !== 'undefined') document.documentElement.lang = lang;
+}
+
+const initial = readLang();
+applyDocLang(initial);
+const useLang = create<{ lang: Lang }>(() => ({ lang: initial }));
 
 export function getLang(): Lang { return useLang.getState().lang; }
 
 export function setLang(lang: Lang): void {
   try { globalThis.localStorage?.setItem(KEY, lang); } catch { /* storage unavailable */ }
+  applyDocLang(lang);
   useLang.setState({ lang });
 }
 

@@ -57,9 +57,12 @@ describe('strings', () => {
   it('defaults to Dutch and switches with setLang', () => {
     expect(getLang()).toBe('nl');
     expect(t().status.live).toBe('Claude is bezig');
-    setLang('en');
-    expect(getLang()).toBe('en');
-    expect(t().status.live).toBe('Claude is working');
-    setLang('nl');
+    try {
+      setLang('en');
+      expect(getLang()).toBe('en');
+      expect(t().status.live).toBe('Claude is working');
+    } finally {
+      setLang('nl');
+    }
   });
 });

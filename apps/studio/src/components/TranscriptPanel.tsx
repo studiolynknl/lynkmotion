@@ -22,7 +22,7 @@ export function TranscriptPanel() {
   const index = useMemo(() => new Map(words.map((w, i) => [w.id + w.clipId, i])), [words]);
 
   if (!words.length) {
-    return <div className="panel-empty">{T.empty} {Object.keys(transcripts).length ? 'The transcribed media is not on the timeline yet.' : 'Open Media and press Transcribe on a clip.'}</div>;
+    return <div className="panel-empty">{T.empty} {Object.keys(transcripts).length ? T.notOnTimeline : T.pressTranscribe}</div>;
   }
   const lo = sel ? Math.min(sel.a, sel.b) : -1;
   const hi = sel ? Math.max(sel.a, sel.b) : -1;

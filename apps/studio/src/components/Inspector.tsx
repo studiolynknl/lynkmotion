@@ -25,7 +25,7 @@ export function Inspector() {
     const track = selection.length ? undefined : trackUnderPlayhead(project, time);
     return (
       <div className="inspector">
-        <div className="panel-empty">{selection.length > 1 ? `${selection.length} clips selected` : S.empty}</div>
+        <div className="panel-empty">{selection.length > 1 ? S.clipsSelected(selection.length) : S.empty}</div>
         {media.length > 0 && <Section title={S.layout}><LayoutButtons target={{ ids: media }} /></Section>}
         {track && (
           <Section title={S.layout} right={<span className="hint">{S.layoutTrack(track.name)}</span>}>
@@ -173,7 +173,7 @@ export function Inspector() {
         <Section title={S.scene}>
           <Row label={S.scene} wide><TextField value={clip.scene} onCommit={(v) => void update({ scene: v })} /></Row>
           <Row label={S.params} wide>
-            <TextField multiline value={JSON.stringify(clip.params ?? {}, null, 1)} onCommit={(v) => { try { void update({ params: JSON.parse(v) }); } catch { useStudio.setState({ error: { message: 'Parameters must be JSON', at: Date.now() } }); } }} />
+            <TextField multiline value={JSON.stringify(clip.params ?? {}, null, 1)} onCommit={(v) => { try { void update({ params: JSON.parse(v) }); } catch { useStudio.setState({ error: { message: S.paramsInvalid, at: Date.now() } }); } }} />
           </Row>
         </Section>
       )}

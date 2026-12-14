@@ -124,7 +124,7 @@ function TextTab() {
       </label>
       <div className="preset-grid">
         {Object.entries(TEXT_STYLE_PRESETS).map(([name, p]) => (
-          <button key={name} className="preset-card" title={p.description} onClick={() => add(name, name === 'subtitle' ? 'Your subtitle here' : 'Your text')} data-testid={`text-${name}`}>
+          <button key={name} className="preset-card" title={p.description} onClick={() => add(name, name === 'subtitle' ? s.text.defaultSubtitle : s.text.placeholder)} data-testid={`text-${name}`}>
             <span className="preset-sample" style={{ fontFamily: String(p.style.fontFamily ?? 'Inter'), fontWeight: Number(p.style.fontWeight ?? 700), textTransform: p.style.uppercase ? 'uppercase' : undefined, color: String(p.style.color ?? '#fff') }}>Aa</span>
             <span className="preset-name">{humanize(name)}</span>
           </button>

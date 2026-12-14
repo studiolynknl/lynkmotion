@@ -102,6 +102,7 @@ function ClipView({ project, track, clip, zoom, selected, drag, onPointerDown, a
   project: Project; track: Track; clip: Clip; zoom: number; selected: boolean; drag: DragState | null;
   onPointerDown: (e: React.PointerEvent, kind: DragState['kind'], clip: Clip, track: Track) => void; analysisReady: (id: string) => boolean;
 }) {
+  const s = useStrings();
   let start = clip.start;
   let dur = clip.duration;
   if (drag && drag.clipId === clip.id) {
@@ -131,7 +132,7 @@ function ClipView({ project, track, clip, zoom, selected, drag, onPointerDown, a
       {(clip.type === 'audio' || clip.type === 'video') && media && findMedia(project, media)?.probe.hasAudio && (
         <Waveform mediaId={media} inPoint={inPoint} speed={speed} duration={dur} width={width} ready={analysisReady(media)} />
       )}
-      {kfTimes.map((t) => <span key={t} className="kf" style={{ left: t * zoom - 4 }} title={`Keyframe at ${t.toFixed(2)}s`}><Icon name="diamond" size={9} /></span>)}
+      {kfTimes.map((t) => <span key={t} className="kf" style={{ left: t * zoom - 4 }} title={s.timeline.keyframeAt(t.toFixed(2))}><Icon name="diamond" size={9} /></span>)}
       {!track.locked && <>
         <div className="handle l" onPointerDown={(e) => { e.stopPropagation(); onPointerDown(e, 'trim-l', clip, track); }} />
         <div className="handle r" onPointerDown={(e) => { e.stopPropagation(); onPointerDown(e, 'trim-r', clip, track); }} />
@@ -285,8 +286,8 @@ export function Timeline() {
           <Icon name="wand" size={14} /> {s.timeline.removeSilences}
         </button>
         <span className="grow" />
-        <button className="btn ghost small" onClick={() => void apply([{ op: 'track.add', kind: 'visual' }])}><Icon name="plus" size={14} /> Video track</button>
-        <button className="btn ghost small" onClick={() => void apply([{ op: 'track.add', kind: 'audio', index: 0 }])}><Icon name="plus" size={14} /> Audio track</button>
+        <button className="btn ghost small" onClick={() => void apply([{ op: 'track.add', kind: 'visual' }])}><Icon name="plus" size={14} /> {s.timeline.addVideoTrack}</button>
+        <button className="btn ghost small" onClick={() => void apply([{ op: 'track.add', kind: 'audio', index: 0 }])}><Icon name="plus" size={14} /> {s.timeline.addAudioTrack}</button>
       </div>
       <div className="tl-body">
         <div className="tl-headers">

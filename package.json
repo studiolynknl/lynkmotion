@@ -6,7 +6,9 @@
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@10.28.0",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
@@ -18,8 +20,8 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "tsx": "^4.20.6",
     "typescript": "^5.9.3",
-    "vitest": "^3.2.4",
-    "tsx": "^4.20.6"
+    "vitest": "^3.2.4"
   }
 }

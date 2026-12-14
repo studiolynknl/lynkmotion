@@ -53,6 +53,43 @@ describe('clip.add', () => {
     expect(r.created).toEqual([c.id]);
   });
 
+  it('rejects misspelled fields instead of silently dropping them', () => {
+    const op = err(fixtureProject(), [{ op: 'clip.move', id: 'c_a', at: 3 }]);
+    expect(op.code).toBe('INVALID');
+    expect(op.path).toBe('at');
+    expect(op.message).toContain('"at"');
+    expect(op.hint).toContain('start');
+    const clip = err(fixtureProject(), [{ op: 'clip.add', trackId: 't_over', clip: { type: 'text', text: 'Hi', start: 20, duration: 1, style: { fontsize: 90 } } }]);
+    expect(clip.code).toBe('INVALID');
+    expect(clip.path).toBe('clip.style.fontsize');
+    expect(clip.hint).toContain('fontSize');
+    const nested = err(fixtureProject(), [{ op: 'clip.update', id: 'c_a', set: { transform: { sclae: 2 } } }]);
+    expect(nested.path).toBe('set.transform.sclae');
+    expect(nested.hint).toContain('scale');
+    const anim = err(fixtureProject(), [{ op: 'animation.add', clipId: 'c_a', animation: { preset: 'fadeIn', duraton: 1 } }]);
+    expect(anim.path).toBe('animation.duraton');
+    // fields that exist still work, including nested ones and nulls that delete
+    ok(fixtureProject(), [{ op: 'clip.update', id: 'c_a', set: { transform: { scale: 2 }, opacity: null } }]);
+  });
+
+  it('rejects unknown style presets and built-in scenes instead of silently ignoring them', () => {
+    const text = err(fixtureProject(), [{ op: 'clip.add', trackId: 't_over', clip: { type: 'text', text: 'Hi', start: 20, duration: 1, style: { preset: 'bold-titel' } } }]);
+    expect(text.code).toBe('INVALID');
+    expect(text.path).toBe('clip.style.preset');
+    expect(text.hint).toContain('bold-title');
+    // caption presets are accepted on text clips too (the style lookup checks both tables)
+    ok(fixtureProject(), [{ op: 'clip.add', trackId: 't_over', clip: { type: 'text', text: 'Hi', start: 20, duration: 1, style: { preset: 'bold-pop' } } }]);
+    const later = err(fixtureProject(), [
+      { op: 'clip.add', trackId: 't_over', clip: { id: 'c_newtext', type: 'text', text: 'Hi', start: 20, duration: 1 } },
+      { op: 'clip.update', id: 'c_newtext', set: { style: { preset: 'nope' } } },
+    ]);
+    expect(later.opIndex).toBe(1);
+    expect(later.code).toBe('INVALID');
+    const scene = err(fixtureProject(), [{ op: 'clip.add', trackId: 't_over', clip: { type: 'three', scene: 'builtin:particle', start: 20, duration: 1 } }]);
+    expect(scene.code).toBe('NOT_FOUND');
+    expect(scene.hint).toContain('builtin:particles');
+  });
+
   it('rejects overlap by default with a helpful hint', () => {
     const e = err(fixtureProject(), [{ op: 'clip.add', trackId: 't_main', clip: { type: 'video', mediaId: 'm_v', start: 4, duration: 2 } }]);
     expect(e.code).toBe('CLIP_OVERLAP');

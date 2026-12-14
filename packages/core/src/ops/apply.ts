@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { newId } from '../ids.ts';
-import { ANIMATION_PRESETS, CAPTION_STYLE_PRESETS } from '../presets.ts';
+import { ANIMATION_PRESETS, BUILTIN_SCENES, CAPTION_STYLE_PRESETS, TEXT_STYLE_PRESETS } from '../presets.ts';
 import { clipEnd, findClip, formatZodIssues, projectDuration } from '../project.ts';
 import { ClipSchema } from '../schema/clips.ts';
+import { findUnknownKey, type UnknownKey } from '../schema/unknown-keys.ts';
 import { buildCaptionPages } from '../captions.ts';
 import { parseTime } from '../time.ts';
 import { timelineWords } from '../transcript.ts';
@@ -68,6 +69,8 @@ function parseOp(raw: OpInput): Op {
     fail('INVALID_OP', `Unknown op ${JSON.stringify(raw?.op)}.`, `Valid ops: ${OP_NAMES.join(', ')}.`);
   }
   const { op, ...rest } = raw;
+  const unknown = findUnknownKey(OP_DEFS[op as OpName] as z.ZodType, rest);
+  if (unknown) failUnknownKey(`${op}:`, unknown, unknown.path);
   const r = (OP_DEFS[op as OpName] as z.ZodType).safeParse(rest);
   if (!r.success) {
     const issue = formatZodIssues(r.error)[0];
@@ -141,11 +144,30 @@ function placeClip(st: State, track: Track, clip: Clip, mode: 'error' | 'overwri
   sortTrack(track);
 }
 
+function failUnknownKey(context: string, u: UnknownKey, path: string): never {
+  const near = u.allowed.filter((a) => a.toLowerCase() === u.key.toLowerCase() || similar(a, u.key));
+  fail('INVALID', `${context} unknown field "${u.key}" at ${path}.`, `${near.length ? `Did you mean ${near.map((n) => `"${n}"`).join(' or ')}? ` : ''}Fields here: ${u.allowed.join(', ')}.`, path);
+}
+
+/** Cheap typo check: same letters give or take one (insert, delete, swap or replace). */
+function similar(a: string, b: string): boolean {
+  a = a.toLowerCase();
+  b = b.toLowerCase();
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  const tail = (x: string, y: string) => x === y;
+  return tail(a.slice(i + 1), b.slice(i + 1)) || tail(a.slice(i), b.slice(i + 1)) || tail(a.slice(i + 1), b.slice(i)) || (a[i] === b[i + 1] && a[i + 1] === b[i] && tail(a.slice(i + 2), b.slice(i + 2)));
+}
+
+/** `path` is where the clip sits in the op ("clip", "set", or "" when the op's own fields are clip fields). */
 function parseClip(input: unknown, path: string): Clip {
+  const unknown = findUnknownKey(ClipSchema, input);
+  if (unknown) failUnknownKey('Invalid clip:', unknown, [path, unknown.path].filter(Boolean).join('.'));
   const r = ClipSchema.safeParse(input);
   if (!r.success) {
     const issue = formatZodIssues(r.error)[0];
-    fail('INVALID', `Invalid clip: ${issue.path || '(root)'}: ${issue.message}`, 'See `lynk reference clips` for clip fields.', `${path}.${issue.path}`);
+    fail('INVALID', `Invalid clip: ${issue.path || '(root)'}: ${issue.message}`, 'See `lynk reference clips` for clip fields.', [path, issue.path].filter(Boolean).join('.'));
   }
   return r.data;
 }
@@ -470,7 +492,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
       style = { preset: op.preset, ...structuredClone(preset.style) };
     }
     deepMerge(style, op.style ?? {});
-    f.track.clips[f.index] = parseClip({ ...f.clip, style }, 'style');
+    f.track.clips[f.index] = parseClip({ ...f.clip, style }, '');
   },
 
   'transcript.editWord': (st, op) => {
@@ -603,6 +625,20 @@ function editableTranscript(st: State, mediaId: string): Transcript {
   return st.transcripts[mediaId];
 }
 
+/** Preset and scene names are plain strings in the schema; an unknown one would silently render a default. */
+function checkNames(c: Clip) {
+  if (c.type === 'text' || c.type === 'captions') {
+    const preset = c.style.preset;
+    if (typeof preset === 'string' && !TEXT_STYLE_PRESETS[preset] && !CAPTION_STYLE_PRESETS[preset]) {
+      const own = Object.keys(c.type === 'text' ? TEXT_STYLE_PRESETS : CAPTION_STYLE_PRESETS);
+      fail('INVALID', `Clip ${c.id}: unknown style preset "${preset}".`, `${c.type === 'text' ? 'Text' : 'Caption'} style presets: ${own.join(', ')}.`, 'clip.style.preset');
+    }
+  }
+  if (c.type === 'three' && c.scene.startsWith('builtin:') && !BUILTIN_SCENES[c.scene]) {
+    fail('NOT_FOUND', `Clip ${c.id}: unknown built-in scene "${c.scene}".`, `Built-in scenes: ${Object.keys(BUILTIN_SCENES).join(', ')}; or a project file like "scenes/logo.js".`, 'clip.scene');
+  }
+}
+
 /** Whole-project invariants checked after every op. */
 export function checkIntegrity(p: Project) {
   const fps = p.settings.fps;
@@ -623,6 +659,7 @@ export function checkIntegrity(p: Project) {
       }
       prevEnd = clipEnd(c);
       prevId = c.id;
+      checkNames(c);
       if ('mediaId' in c) {
         const m = p.media.find((x) => x.id === c.mediaId);
         if (!m) fail('NOT_FOUND', `Clip ${c.id} references unknown media ${c.mediaId}.`, `Media: ${p.media.map((x) => x.id).join(', ') || 'none'}.`);

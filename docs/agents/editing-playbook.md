@@ -183,7 +183,48 @@ Custom scenes are JavaScript files in the project's `scenes/` folder; see [examp
 
 The `highlightBox` template does the same in one op.
 
-### 11. Review and export
+### 11. Landscape interview into 9:16
+
+Most interviews and podcasts are shot 16:9. In a vertical frame you have two honest options: show the whole shot small with something behind it, or fill the frame and choose which part of the shot people see. `layout.apply` does either in one op, on clips you name or on a whole track that is already cut (`"track": "t_main"`).
+
+Start with the safe version. `fit-blur` shows the whole shot and fills the bars with a blurred, darkened copy of it:
+
+```json
+[
+  { "op": "layout.apply", "track": "t_main", "layout": "fit-blur" }
+]
+```
+
+`lynk context` now describes the clip as `box 0,656 1080×608 · bg blur · bars top+bottom`. Use `fit-color` with `"color": "#111111"` for a plain colour instead.
+
+For a single speaker, filling the frame is usually stronger, but a centred crop of a 16:9 shot often cuts the speaker in half. Import with face detection (it is on by default, offline), and the context lists the faces per scene:
+
+```
+- m_interview video "interview.mp4" · 3.00s · 1920×1080 · 25fps
+  - faces 0:00–0:03 1× at x 1213–1433 (of 1920)
+```
+
+Fill the frame, then let the framing follow that face. `follow` writes `x`/`y` keyframes, smoothed over `smooth` seconds and thinned out, that never leave the frame uncovered:
+
+```json
+[
+  { "op": "layout.apply", "ids": ["c_int"], "layout": "fill" },
+  { "op": "clip.reframe", "id": "c_int", "follow": "face", "smooth": 0.6 }
+]
+```
+
+With two people in the shot, `"pick": { "x": 1500, "y": 400 }` (source pixels) follows the face nearest that point, here the one on the right. To frame one moment instead of following, use `"focus": "face"` with `"at"`, or a source point such as `"focus": { "x": 1320, "y": 380 }`. `zoom` above 1 punches in further. For a two-person conversation, `"layout": "stacked"` with `"focus": "faces"` puts the left face in the top half and the right face in the bottom half.
+
+Check the result before you move on. The context line should say `covers frame` (or `covers viewport` for stacked halves); `bars` or `partly outside frame` means part of the frame is empty. Then look at a frame or two:
+
+```bash
+lynk context interview
+lynk frame interview 1.5 --out check.png
+```
+
+No face data? The context prints `faces none` or a warning such as `Face detection skipped: …`. Run `lynk analyze interview --faces` and use `focus` with a source point until it works.
+
+### 12. Review and export
 
 There are no ops for this step. Call `render_contact_sheet` (or `lynk sheet <dir>`) and look at the frames. Then call `export` with the platform:
 

@@ -37,6 +37,8 @@ At start the app points the engine at the bundled tools through `LYNK_FFMPEG`, `
 
 Local transcription uses whisper.cpp. The model is downloaded once, the first time you transcribe, into `%APPDATA%\Lynk Motion\whisper-models` (`LYNK_WHISPER_MODELS`): `base.en` for English and `base` for other languages, about 150 MB each. Pass `--model small` or another whisper.cpp model name to `lynk transcribe` for a different one. The API providers (OpenAI, Deepgram, ElevenLabs) work as described in the README, with their keys set as Windows environment variables.
 
+Face detection runs offline too. The model and its WebAssembly files ship inside `studio\mediapipe`, and the bundled Chromium runs them on import; no files are downloaded and no frames leave the machine. Set `LYNK_FACES=0` to skip it.
+
 ## Connecting an AI agent
 
 **Help → Connect an AI agent** shows the MCP configuration for this installation and copies it to the clipboard. It looks like this:

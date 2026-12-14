@@ -13,6 +13,8 @@ What you can make with it in v0.1:
 
 - Jump cuts: remove silences in one op, or cut by deleting words from the transcript.
 - Captions from the transcript in six styles (word pop, karaoke, highlight box, one word at a time, plain subtitles, minimal), editable word by word.
+- Landscape footage in a vertical frame: fill, fit on a blurred copy or a colour, stacked halves, or a crop that follows a speaker's face. Faces are found on import by a model that runs offline in the bundled browser; nothing is uploaded.
+- On-canvas handles in the studio for moving, scaling, rotating and cropping, with snapping and a zoomable viewer.
 - Animated text, images and shapes: keyframes on position, scale, rotation, opacity and filters, plus 25 animation presets and seven transitions.
 - Motion-graphic templates: lower third, title card, call to action, progress bar, highlight box.
 - Three.js scenes as clips, built in or your own file.
@@ -89,8 +91,8 @@ When the studio is open, edits from an agent appear in it live, and you can undo
 | command | what it does |
 |---|---|
 | `lynk init <dir>` | Create a project folder (`--name`, `--width`, `--height`, `--fps`). |
-| `lynk import <dir> <files...>` | Copy media in, probe it and analyse it: proxy, filmstrip, waveform, silences, scene changes, loudness. |
-| `lynk analyze <dir> [mediaId]` | Run the media analysis again. |
+| `lynk import <dir> <files...>` | Copy media in, probe it and analyse it: proxy, filmstrip, waveform, silences, scene changes, loudness, faces (`--no-faces` skips them). |
+| `lynk analyze <dir> [mediaId]` | Run the media analysis again. `--faces` reruns only face detection. |
 | `lynk transcribe <dir> <mediaId\|all>` | Word-level transcript (`--provider`, `--language`), or import one with `--from file.srt`. Keeps an existing transcript unless `--force`. |
 | `lynk context <dir>` | Compact Markdown overview of the project for an LLM. `--words` lists every word id. |
 | `lynk project <dir>` | Print `project.json`. |
@@ -133,6 +135,8 @@ The cap scales with resolution and frame rate. `--target-size 15` runs a two-pas
 | video cut-out | Replicate video matting | `REPLICATE_API_TOKEN` + `LYNK_REPLICATE_MATTING_VERSION` |
 
 `LYNK_TRANSCRIBE_PROVIDER` picks the default transcription provider. Media is only sent to a provider when you ask for transcription or cut-out with it.
+
+Face detection needs no provider or key. It runs MediaPipe's face detector (Apache-2.0, bundled with the studio build) in the same headless Chromium that renders exports, on frames sampled four times a second. Set `LYNK_FACES=0` to turn it off.
 
 ## Repository layout
 

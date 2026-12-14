@@ -1,5 +1,5 @@
 /** The packaging config, lynk.cmd and the bundle have to agree; a mismatch only shows in the installed app. */
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -39,5 +39,15 @@ describe('Windows packaging', () => {
     const runtime = listed('scripts/stage.mjs', 'RUNTIME') as string[];
     expect(runtime.sort()).toEqual(external.filter((n) => !['electron', 'bufferutil', 'utf-8-validate'].includes(n)).sort());
     for (const name of runtime) expect(pkg.dependencies[name], name).toBeTruthy();
+  });
+
+  it('ships the face detection model and WASM inside the studio bundle (detection runs offline)', () => {
+    // extraResources copies all of studio/dist, so the files only have to be in the build.
+    const dir = resolve(ROOT, '../studio/dist/mediapipe');
+    expect(existsSync(dir), 'run pnpm build first').toBe(true);
+    const files = readdirSync(dir);
+    expect(files.some((f) => f.endsWith('.wasm'))).toBe(true);
+    expect(files).toContain('face_detection_full_range_sparse.tflite');
+    expect(files).toContain('LICENSE.txt');
   });
 });

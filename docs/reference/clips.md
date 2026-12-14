@@ -9,6 +9,7 @@ A video file on a visual track. Its audio plays unless muted.
 
 | field | type | default | description |
 |---|---|---|---|
+| `viewport` | object |  | Rectangle of the frame, in project pixels, that the clip is drawn into. fit and the default x/y use it instead of the whole frame; outside it nothing of the clip is drawn. |
 | `mediaId` | string | **required** |  |
 | `in` | number (0…) | `0` | Source time (seconds) of the clip's first frame. |
 | `speed` | number (0.1…10) | `1` | Playback speed. Source range = in … in + duration·speed. |
@@ -16,9 +17,10 @@ A video file on a visual track. Its audio plays unless muted.
 | `muted` | boolean | `false` |  |
 | `fadeIn` | number (0…) | `0` | Audio fade-in seconds. |
 | `fadeOut` | number (0…) | `0` | Audio fade-out seconds. |
-| `fit` | "cover" \| "contain" \| "fill" \| "none" | `"cover"` | How the source fits the frame before transform. none = natural pixel size. |
+| `fit` | "cover" \| "contain" \| "fill" \| "none" | `"cover"` | How the source fits the viewport (default: the whole frame) before transform. none = natural pixel size. |
 | `crop` | object |  | Fractions of the source to cut away on each side. |
 | `chromaKey` | object |  | Removes a solid background colour (green/blue screen, or cut-out provider output). |
+| `background` | object \| object |  | What fills the viewport behind the clip: a blurred copy of the clip covering it, or a colour. For landscape footage fitted into a vertical frame. |
 
 ## `audio`
 Audio-only clip (music, voice-over, SFX) on an audio track.
@@ -38,16 +40,19 @@ A still image (png, jpg, webp, svg, gif first frame).
 
 | field | type | default | description |
 |---|---|---|---|
+| `viewport` | object |  | Rectangle of the frame, in project pixels, that the clip is drawn into. fit and the default x/y use it instead of the whole frame; outside it nothing of the clip is drawn. |
 | `mediaId` | string | **required** |  |
-| `fit` | "cover" \| "contain" \| "fill" \| "none" | `"contain"` | How the source fits the frame before transform. none = natural pixel size. |
+| `fit` | "cover" \| "contain" \| "fill" \| "none" | `"contain"` | How the source fits the viewport (default: the whole frame) before transform. none = natural pixel size. |
 | `crop` | object |  | Fractions of the source to cut away on each side. |
 | `chromaKey` | object |  | Removes a solid background colour (green/blue screen, or cut-out provider output). |
+| `background` | object \| object |  | What fills the viewport behind the clip: a blurred copy of the clip covering it, or a colour. For landscape footage fitted into a vertical frame. |
 
 ## `text`
 Styled, animatable text.
 
 | field | type | default | description |
 |---|---|---|---|
+| `viewport` | object |  | Rectangle of the frame, in project pixels, that the clip is drawn into. fit and the default x/y use it instead of the whole frame; outside it nothing of the clip is drawn. |
 | `text` | string | **required** | Text; use \n for line breaks. |
 | `style` | object | `{}` |  |
 
@@ -56,6 +61,7 @@ Captions built from words. Generate with captions.generate; fix text with captio
 
 | field | type | default | description |
 |---|---|---|---|
+| `viewport` | object |  | Rectangle of the frame, in project pixels, that the clip is drawn into. fit and the default x/y use it instead of the whole frame; outside it nothing of the clip is drawn. |
 | `words` | object[] | `[]` |  |
 | `style` | object | `{}` |  |
 
@@ -64,6 +70,7 @@ Vector shape for small motion graphics.
 
 | field | type | default | description |
 |---|---|---|---|
+| `viewport` | object |  | Rectangle of the frame, in project pixels, that the clip is drawn into. fit and the default x/y use it instead of the whole frame; outside it nothing of the clip is drawn. |
 | `shape` | "rect" \| "ellipse" \| "line" \| "progress" | **required** | progress: a bar that fills left→right over the clip. |
 | `width` | number | `400` |  |
 | `height` | number | `400` |  |
@@ -77,6 +84,7 @@ A Three.js scene rendered as a full-frame transparent layer; a pure function of 
 
 | field | type | default | description |
 |---|---|---|---|
+| `viewport` | object |  | Rectangle of the frame, in project pixels, that the clip is drawn into. fit and the default x/y use it instead of the whole frame; outside it nothing of the clip is drawn. |
 | `scene` | string | **required** | "builtin:<name>" or a project path like "scenes/logo.js". |
 | `params` | object | `{}` |  |
 

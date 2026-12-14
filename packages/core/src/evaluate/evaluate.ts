@@ -12,7 +12,15 @@ function prop(clip: VisualClip, name: AnimatableProperty, lt: number, fallback: 
   return fallback;
 }
 
+/** Default centre x: the middle of the clip's viewport (the frame unless it has one). */
+export function defaultX(project: Project, clip: VisualClip): number {
+  if (clip.viewport) return clip.viewport.x + clip.viewport.width / 2;
+  return project.settings.width / 2;
+}
+
+/** Default centre y: the middle of the viewport; captions sit lower in a full frame. */
 export function defaultY(project: Project, clip: VisualClip): number {
+  if (clip.viewport) return clip.viewport.y + clip.viewport.height / 2;
   const { width, height } = project.settings;
   if (clip.type === 'captions') return height * (height >= width ? 0.7 : 0.84);
   return height / 2;
@@ -49,7 +57,7 @@ function baseNode(project: Project, clip: VisualClip, trackIndex: number, trackI
     trackIndex,
     trackId,
     localTime: lt,
-    x: prop(clip, 'x', lt, tr.x ?? width / 2) + mods.dx,
+    x: prop(clip, 'x', lt, tr.x ?? defaultX(project, clip)) + mods.dx,
     y: prop(clip, 'y', lt, tr.y ?? defaultY(project, clip)) + mods.dy,
     scaleX: scale * prop(clip, 'scaleX', lt, tr.scaleX),
     scaleY: scale * prop(clip, 'scaleY', lt, tr.scaleY),
@@ -67,6 +75,7 @@ function baseNode(project: Project, clip: VisualClip, trackIndex: number, trackI
     },
     blendMode: clip.blendMode ?? 'normal',
   };
+  if (clip.viewport) node.viewport = clip.viewport;
   if (mods.wipe) node.wipe = mods.wipe;
   if (mods.textReveal && clip.type === 'text') node.textReveal = mods.textReveal;
   if (clip.type === 'video') {
@@ -171,4 +180,15 @@ export function evaluateFrame(project: Project, t: number): RenderNode[] {
     }
   });
   return out;
+}
+
+/**
+ * One clip's evaluated state at timeline time t, as `evaluateFrame` draws it (transitions
+ * included). Clips on hidden tracks or outside their range get their own transform at t.
+ */
+export function evaluateClip(project: Project, clip: VisualClip, t: number): RenderNode {
+  const found = evaluateFrame(project, t).filter((n) => n.clip.id === clip.id && !n.solid);
+  if (found.length) return found[found.length - 1];
+  const ti = project.tracks.findIndex((tr) => tr.clips.some((c) => c.id === clip.id));
+  return baseNode(project, clip, ti, ti >= 0 ? project.tracks[ti].id : '', t);
 }

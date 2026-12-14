@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import {
   AnimationSchema, BlendModeSchema, ChromaKeySchema, ColorSchema, CropSchema, DurationSchema,
-  FiltersSchema, KeyframesSchema, TextStyleSchema, TimeSchema, TransformSchema, TransitionSchema,
+  BackgroundSchema, FiltersSchema, KeyframesSchema, TextStyleSchema, TimeSchema, TransformSchema, TransitionSchema,
+  ViewportSchema,
 } from './common.ts';
 
 const base = {
@@ -19,6 +20,7 @@ const visual = {
   filters: FiltersSchema.optional(),
   blendMode: BlendModeSchema.default('normal'),
   transitionIn: TransitionSchema.optional(),
+  viewport: ViewportSchema.optional(),
 };
 
 const mediaTiming = {
@@ -31,13 +33,14 @@ const mediaTiming = {
   fadeOut: z.number().min(0).default(0).describe('Audio fade-out seconds.'),
 };
 
-const fitSchema = z.enum(['cover', 'contain', 'fill', 'none']).describe('How the source fits the frame before transform. none = natural pixel size.');
+const fitSchema = z.enum(['cover', 'contain', 'fill', 'none']).describe('How the source fits the viewport (default: the whole frame) before transform. none = natural pixel size.');
 
 export const VideoClipSchema = z.object({
   type: z.literal('video'), ...base, ...visual, ...mediaTiming,
   fit: fitSchema.default('cover'),
   crop: CropSchema.optional(),
   chromaKey: ChromaKeySchema.optional(),
+  background: BackgroundSchema.optional(),
 }).describe('A video file on a visual track. Its audio plays unless muted.');
 
 export const AudioClipSchema = z.object({
@@ -50,6 +53,7 @@ export const ImageClipSchema = z.object({
   fit: fitSchema.default('contain'),
   crop: CropSchema.optional(),
   chromaKey: ChromaKeySchema.optional(),
+  background: BackgroundSchema.optional(),
 }).describe('A still image (png, jpg, webp, svg, gif first frame).');
 
 export const TextClipSchema = z.object({

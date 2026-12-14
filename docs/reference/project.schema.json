@@ -488,6 +488,32 @@
                       ],
                       "description": "Transition from the previous clip on the same track into this clip. Starts at this clip's start; the previous clip continues underneath for `duration` (held on its last frame if the source runs out)."
                     },
+                    "viewport": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "width": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "height": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y",
+                        "width",
+                        "height"
+                      ],
+                      "description": "Rectangle of the frame, in project pixels, that the clip is drawn into. fit and the default x/y use it instead of the whole frame; outside it nothing of the clip is drawn."
+                    },
                     "mediaId": {
                       "type": "string",
                       "minLength": 1
@@ -536,7 +562,7 @@
                         "fill",
                         "none"
                       ],
-                      "description": "How the source fits the frame before transform. none = natural pixel size."
+                      "description": "How the source fits the viewport (default: the whole frame) before transform. none = natural pixel size."
                     },
                     "crop": {
                       "type": "object",
@@ -597,6 +623,54 @@
                         }
                       },
                       "description": "Removes a solid background colour (green/blue screen, or cut-out provider output)."
+                    },
+                    "background": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "blur"
+                            },
+                            "amount": {
+                              "default": 40,
+                              "description": "Blur radius in project pixels.",
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "dim": {
+                              "default": 0.25,
+                              "description": "How much to darken it: 0 = not at all, 1 = black.",
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            }
+                          },
+                          "required": [
+                            "type"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "color"
+                            },
+                            "color": {
+                              "default": "#000000",
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                            }
+                          },
+                          "required": [
+                            "type"
+                          ]
+                        }
+                      ],
+                      "description": "What fills the viewport behind the clip: a blurred copy of the clip covering it, or a colour. For landscape footage fitted into a vertical frame."
                     }
                   },
                   "required": [
@@ -983,6 +1057,32 @@
                       ],
                       "description": "Transition from the previous clip on the same track into this clip. Starts at this clip's start; the previous clip continues underneath for `duration` (held on its last frame if the source runs out)."
                     },
+                    "viewport": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "width": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "height": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y",
+                        "width",
+                        "height"
+                      ],
+                      "description": "Rectangle of the frame, in project pixels, that the clip is drawn into. fit and the default x/y use it instead of the whole frame; outside it nothing of the clip is drawn."
+                    },
                     "mediaId": {
                       "type": "string",
                       "minLength": 1
@@ -996,7 +1096,7 @@
                         "fill",
                         "none"
                       ],
-                      "description": "How the source fits the frame before transform. none = natural pixel size."
+                      "description": "How the source fits the viewport (default: the whole frame) before transform. none = natural pixel size."
                     },
                     "crop": {
                       "type": "object",
@@ -1057,6 +1157,54 @@
                         }
                       },
                       "description": "Removes a solid background colour (green/blue screen, or cut-out provider output)."
+                    },
+                    "background": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "blur"
+                            },
+                            "amount": {
+                              "default": 40,
+                              "description": "Blur radius in project pixels.",
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "dim": {
+                              "default": 0.25,
+                              "description": "How much to darken it: 0 = not at all, 1 = black.",
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            }
+                          },
+                          "required": [
+                            "type"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "color"
+                            },
+                            "color": {
+                              "default": "#000000",
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                            }
+                          },
+                          "required": [
+                            "type"
+                          ]
+                        }
+                      ],
+                      "description": "What fills the viewport behind the clip: a blurred copy of the clip covering it, or a colour. For landscape footage fitted into a vertical frame."
                     }
                   },
                   "required": [
@@ -1368,6 +1516,32 @@
                         "type"
                       ],
                       "description": "Transition from the previous clip on the same track into this clip. Starts at this clip's start; the previous clip continues underneath for `duration` (held on its last frame if the source runs out)."
+                    },
+                    "viewport": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "width": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "height": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y",
+                        "width",
+                        "height"
+                      ],
+                      "description": "Rectangle of the frame, in project pixels, that the clip is drawn into. fit and the default x/y use it instead of the whole frame; outside it nothing of the clip is drawn."
                     },
                     "text": {
                       "type": "string",
@@ -1808,6 +1982,32 @@
                         "type"
                       ],
                       "description": "Transition from the previous clip on the same track into this clip. Starts at this clip's start; the previous clip continues underneath for `duration` (held on its last frame if the source runs out)."
+                    },
+                    "viewport": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "width": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "height": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y",
+                        "width",
+                        "height"
+                      ],
+                      "description": "Rectangle of the frame, in project pixels, that the clip is drawn into. fit and the default x/y use it instead of the whole frame; outside it nothing of the clip is drawn."
                     },
                     "words": {
                       "default": [],
@@ -2308,6 +2508,32 @@
                       ],
                       "description": "Transition from the previous clip on the same track into this clip. Starts at this clip's start; the previous clip continues underneath for `duration` (held on its last frame if the source runs out)."
                     },
+                    "viewport": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "width": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "height": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y",
+                        "width",
+                        "height"
+                      ],
+                      "description": "Rectangle of the frame, in project pixels, that the clip is drawn into. fit and the default x/y use it instead of the whole frame; outside it nothing of the clip is drawn."
+                    },
                     "shape": {
                       "type": "string",
                       "enum": [
@@ -2690,6 +2916,32 @@
                         "type"
                       ],
                       "description": "Transition from the previous clip on the same track into this clip. Starts at this clip's start; the previous clip continues underneath for `duration` (held on its last frame if the source runs out)."
+                    },
+                    "viewport": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "width": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "height": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y",
+                        "width",
+                        "height"
+                      ],
+                      "description": "Rectangle of the frame, in project pixels, that the clip is drawn into. fit and the default x/y use it instead of the whole frame; outside it nothing of the clip is drawn."
                     },
                     "scene": {
                       "type": "string",

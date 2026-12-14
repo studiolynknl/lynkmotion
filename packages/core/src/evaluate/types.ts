@@ -1,4 +1,4 @@
-import type { CaptionWord, VisualClip } from '../types.ts';
+import type { CaptionWord, Viewport, VisualClip } from '../types.ts';
 
 export type Direction = 'up' | 'down' | 'left' | 'right';
 
@@ -39,6 +39,8 @@ export interface RenderNode {
   captions?: { words: CaptionWord[]; activeIndex: number; localTime: number };
   /** progress shape fill 0..1 */
   progress?: number;
+  /** Rectangle of the frame the clip is clipped to (project pixels). */
+  viewport?: Viewport;
   /** Full-frame solid overlay (fade-through-colour transitions). */
   solid?: { color: string; alpha: number };
 }

@@ -2,8 +2,10 @@
  * End-to-end: drive the real studio UI in Chromium against a real studio server and project.
  * Needs the studio bundle (`pnpm --filter @lynkmotion/studio build`), like server.test.ts.
  */
+import { execFile } from 'node:child_process';
 import { existsSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
 import { clipBox, clipViewport, coverage, type Clip, type Project, type VisualClip } from '@lynkmotion/core';
@@ -699,5 +701,206 @@ describe('editor layout, 4:5 at 1280x800 (e2e)', () => {
     const row = await p45.evaluate(() => [...document.querySelectorAll('[data-testid=timeline] .tl-toolbar > *')]
       .filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className));
     expect(row).toEqual([]);
+  });
+});
+
+const LYNK = resolve(import.meta.dirname, '..', 'bin', 'lynk.mjs');
+const pexec = promisify(execFile);
+
+/** Run the real `lynk` CLI in its own process, as an agent would. */
+async function lynk(...args: string[]) {
+  await pexec(process.execPath, [LYNK, ...args]);
+}
+
+/** An empty project (no media, no clips) and a studio server on it. */
+async function emptyProject(name: string): Promise<{ dir: string; srv: Server }> {
+  const d = tempDir('lynk-e2e-journey-');
+  const store = await ProjectStore.init(d, { name });
+  store.close();
+  return { dir: d, srv: await startStudioServer({ dir: d, port: 0 }) };
+}
+
+const stageOf = (p: Page) => p.evaluate(() => document.querySelector('.app')?.getAttribute('data-stage') ?? null);
+
+/**
+ * Sample the journey every animation frame until the editor shows: the stages seen, the computed transform
+ * of the animated panels and the progress card, the stage's transform, and the web animations that ran.
+ */
+function sampleHandover(p: Page) {
+  return p.evaluate(() => new Promise<{
+    stages: string[]; transforms: Record<string, string[]>; stage: string[];
+    animations: { duration: number; delay: number; transform: boolean }[]; sameCanvas: boolean;
+  }>((resolve, reject) => {
+    const canvas = document.querySelector('[data-testid=viewer-canvas]');
+    const stages: string[] = [];
+    const transforms: Record<string, string[]> = {};
+    const stage: string[] = [];
+    const seen = new Set<Animation>();
+    const animations: { duration: number; delay: number; transform: boolean }[] = [];
+    const started = performance.now();
+    const tick = () => {
+      const s = document.querySelector('.app')?.getAttribute('data-stage') ?? 'none';
+      if (stages[stages.length - 1] !== s) stages.push(s);
+      if (s === 'handover') {
+        for (const el of document.querySelectorAll<HTMLElement>('[data-panel], [data-testid=progress-card]')) {
+          const key = el.getAttribute('data-panel') ?? 'card';
+          (transforms[key] ??= []).push(getComputedStyle(el).transform);
+        }
+        const st = document.querySelector('[data-testid=viewer-stage]');
+        if (st) stage.push(getComputedStyle(st).transform);
+        for (const a of document.getAnimations()) {
+          if (seen.has(a) || a.constructor.name !== 'Animation') continue;
+          seen.add(a);
+          const effect = a.effect as KeyframeEffect;
+          const t = effect.getTiming();
+          animations.push({ duration: Number(t.duration), delay: Number(t.delay ?? 0), transform: effect.getKeyframes().some((k) => 'transform' in k) });
+        }
+      }
+      const rail = document.querySelector('[data-testid=tool-rail]');
+      if (s === 'editing' && rail && getComputedStyle(rail).visibility === 'visible') {
+        resolve({ stages, transforms, stage, animations, sameCanvas: document.querySelector('[data-testid=viewer-canvas]') === canvas });
+        return;
+      }
+      if (performance.now() - started > 20_000) { reject(new Error(`no editor after 20 s; stages ${stages.join(' > ')}`)); return; }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }));
+}
+
+const STEPS = 'Beelden bekeken|Stiltes weggeknipt|Ondertitels toevoegen';
+
+describe('journey: waiting, working and handover (e2e)', () => {
+  let jp: { dir: string; srv: Server };
+  let pj: Page;
+
+  beforeAll(async () => {
+    jp = await emptyProject('Nieuwe video');
+    pj = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    await pj.goto(jp.srv.url);
+  });
+
+  afterAll(async () => {
+    await pj?.close();
+    await jp?.srv.close();
+  });
+
+  it('shows the waiting screen for an empty project', async () => {
+    await pj.locator('[data-testid=waiting-screen]').waitFor();
+    expect(await stageOf(pj)).toBe('waiting');
+    expect(await pj.textContent('[data-testid=waiting-screen] h1')).toBe('Klaar voor Claude');
+    const drop = (await pj.locator('[data-testid=drop-zone]').boundingBox())!;
+    expect([drop.width, drop.height]).toEqual([300, 533]);
+    expect(await pj.getByRole('button', { name: 'Bestanden kiezen' }).isVisible()).toBe(true);
+    expect(await pj.getByRole('button', { name: 'Claude koppelen' }).isVisible()).toBe(true);
+    expect(await pj.getByRole('button', { name: 'Zelf beginnen' }).isVisible()).toBe(true);
+    expect(await pj.locator('[data-testid=waiting-screen] input[type=file]').count()).toBe(1);
+    expect(await pj.textContent('[data-testid=activity]')).toContain('Nog niet begonnen');
+    expect(await pj.locator('[data-testid=tool-rail]').count()).toBe(0);
+    expect(await pj.locator('[data-testid=export-open]').count()).toBe(0);
+  });
+
+  it('shows the progress card when an agent reports progress', async () => {
+    await lynk('progress', jp.dir, '--steps', STEPS, '--current', '0', '--eta', '120');
+    const card = pj.locator('[data-testid=progress-card]');
+    await card.waitFor();
+    expect(await stageOf(pj)).toBe('working');
+    expect(await card.textContent()).toContain('Claude bewerkt je video');
+    expect(await card.textContent()).toContain('Stap 1 van 3');
+    expect(await card.textContent()).toContain('Nog ongeveer 2 minuten');
+    expect(await card.locator('[role=progressbar]').getAttribute('aria-valuenow')).toBe('0');
+    expect(await card.locator('li').count()).toBe(3);
+    expect(await card.locator('li[aria-current=step]').textContent()).toContain('Beelden bekeken');
+    expect((await card.boundingBox())!.width).toBe(380);
+    // her video, without the editor around it
+    expect(await pj.isVisible('[data-testid=viewer-canvas]')).toBe(true);
+    expect(await pj.isVisible('[data-testid=tool-rail]')).toBe(false);
+    expect(await pj.isVisible('[data-testid=inspector-column]')).toBe(false);
+    expect(await pj.isVisible('[data-testid=timeline]')).toBe(false);
+    expect(await pj.isVisible('[data-testid=export-open]')).toBe(false);
+    expect(await pj.textContent('[data-testid=activity]')).toContain('Claude is bezig');
+    expect(await pj.getByRole('button', { name: 'Toch zelf bewerken' }).isVisible()).toBe(true);
+    // the next step moves the bar
+    await lynk('progress', jp.dir, '--current', '1');
+    await expect.poll(() => card.textContent()).toContain('Stap 2 van 3');
+    expect(await card.locator('[role=progressbar]').getAttribute('aria-valuenow')).toBe('33');
+  });
+
+  it('hands over to the editor when progress is done', async () => {
+    const sampled = sampleHandover(pj);
+    await lynk('progress', jp.dir, '--current', '2', '--done');
+    const r = await sampled;
+    expect(r.stages).toEqual(['working', 'handover', 'editing']);
+    // the panels slide in and the video moves: transforms ran
+    expect(r.transforms.rail?.some((t) => t !== 'none')).toBe(true);
+    expect(r.transforms.timeline?.some((t) => t !== 'none')).toBe(true);
+    expect(new Set(r.stage).size).toBeGreaterThan(2);
+    // one preview: the video did not reload
+    expect(r.sameCanvas).toBe(true);
+    expect(await pj.locator('[data-testid=progress-card]').count()).toBe(0);
+    expect(await pj.isVisible('[data-testid=timeline]')).toBe(true);
+    expect(await pj.isVisible('[data-testid=export-open]')).toBe(true);
+    expect(await pj.evaluate(() => getComputedStyle(document.querySelector('[data-testid=viewer-stage]')!).transform)).toBe('none');
+  });
+
+  it('under reduced motion the handover only fades', async () => {
+    const rp = await emptyProject('Rustig');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+    try {
+      await p.goto(rp.srv.url);
+      await p.locator('[data-testid=waiting-screen]').waitFor();
+      await lynk('progress', rp.dir, '--steps', STEPS, '--current', '1');
+      await p.locator('[data-testid=progress-card]').waitFor();
+      const before = await p.evaluate(() => getComputedStyle(document.querySelector('[data-testid=viewer-stage]')!).transform);
+      const sampled = sampleHandover(p);
+      await lynk('progress', rp.dir, '--current', '2', '--done');
+      const r = await sampled;
+      expect(r.stages).toEqual(['working', 'handover', 'editing']);
+      for (const [panel, ts] of Object.entries(r.transforms)) {
+        expect(ts.length, panel).toBeGreaterThan(0);
+        expect(ts.every((t) => t === 'none'), `${panel}: ${[...new Set(ts)].join(', ')}`).toBe(true);
+      }
+      // the video does not slide: it is where it was, or already in the editor
+      expect([...new Set(r.stage)].every((t) => t === before || t === 'none'), [...new Set(r.stage)].join(', ')).toBe(true);
+      expect(r.animations.length).toBeGreaterThan(0);
+      for (const a of r.animations) {
+        expect(a.transform).toBe(false);
+        expect(a.duration).toBeLessThanOrEqual(300);
+      }
+    } finally {
+      await p.close();
+      await rp.srv.close();
+    }
+  });
+
+  it('skip link opens the editor while Claude keeps working', async () => {
+    const sp = await emptyProject('Zelf');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(sp.srv.url);
+      await lynk('progress', sp.dir, '--steps', STEPS, '--current', '0');
+      await p.locator('[data-testid=progress-card]').waitFor();
+      await p.getByRole('button', { name: 'Toch zelf bewerken' }).click();
+      await p.locator('[data-testid=tool-rail]').waitFor({ state: 'visible' });
+      expect(await stageOf(p)).toBe('editing');
+      expect(await p.locator('[data-testid=progress-card]').count()).toBe(0);
+      // Claude was not stopped: the plan goes on and the status line stays live
+      expect(sp.srv.store.progress?.done).toBe(false);
+      expect(await p.textContent('[data-testid=activity]')).toContain('Claude is bezig');
+      await lynk('progress', sp.dir, '--current', '1');
+      await p.waitForTimeout(300);
+      expect(await stageOf(p)).toBe('editing');
+      // later agent edits still arrive live
+      const r = await fetch(`${sp.srv.url}/api/ops`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ source: 'cli', ops: [{ op: 'clip.add', trackId: sp.srv.store.project.tracks[0].id, clip: { id: 'c_late', type: 'text', text: 'Hallo', start: 0, duration: 2 } }] }),
+      });
+      expect(r.ok).toBe(true);
+      await p.locator('[data-testid=clip-c_late]').waitFor();
+      expect(await stageOf(p)).toBe('editing');
+    } finally {
+      await p.close();
+      await sp.srv.close();
+    }
   });
 });

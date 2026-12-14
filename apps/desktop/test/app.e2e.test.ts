@@ -55,7 +55,8 @@ describe('desktop app', () => {
       expect(await first.page.locator('[data-testid=recent-item]').count()).toBe(0);
       expect(await first.page.textContent('#version')).toBe(`v${JSON.parse((await import('node:fs')).readFileSync(join(ROOT, 'package.json'), 'utf8')).version}`);
       await first.page.click('[data-testid=new-project]');
-      await first.page.waitForSelector('[data-testid=viewer-canvas]', { timeout: 30_000 });
+      // a new project is empty: it opens on "Klaar voor Claude"
+      await first.page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
       expect(existsSync(join(projectDir, 'project.json'))).toBe(true);
       expect(await first.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).toContain('Mijn eerste reel');
       expect(first.errors).toEqual([]);
@@ -70,7 +71,7 @@ describe('desktop app', () => {
       expect(await item.count()).toBe(1);
       expect(await item.textContent()).toContain('Mijn eerste reel');
       await item.click();
-      await second.page.waitForSelector('[data-testid=viewer-canvas]', { timeout: 30_000 });
+      await second.page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
     } finally {
       await second.app.close();
     }

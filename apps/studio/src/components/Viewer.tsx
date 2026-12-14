@@ -487,7 +487,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
       >
         <div className="frame" style={{ width: box.w, height: box.h, left: frameLeft, top: frameTop, visibility: measured ? undefined : 'hidden' }} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
           <canvas ref={canvasRef} data-testid="viewer-canvas" style={{ width: box.w, height: box.h }} onPointerDown={onCanvasPointerDown} />
-          <svg className="overlay" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+          <svg className="overlay" data-panel="tools" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
             {safe && vertical && (
               <rect className="safe" x={W * SAFE_ZONE.left} y={H * SAFE_ZONE.top} width={W * (1 - SAFE_ZONE.left - SAFE_ZONE.right)} height={H * (1 - SAFE_ZONE.top - SAFE_ZONE.bottom)} />
             )}
@@ -511,7 +511,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
           </svg>
         </div>
       </div>
-      <div className="stage-tools glass" role="group" aria-label={s.viewer.tools} data-testid="stage-tools">
+      <div className="stage-tools glass" role="group" aria-label={s.viewer.tools} data-testid="stage-tools" data-panel="tools">
         <button type="button" className="chip" aria-pressed={safe} onClick={() => setSafe(!safe)} title={s.viewer.safeZoneHint}>{s.viewer.safeZone}</button>
         <button
           type="button" className="chip" aria-pressed={cropping} data-testid="crop-mode" disabled={!canCrop}

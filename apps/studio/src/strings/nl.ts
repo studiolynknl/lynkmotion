@@ -126,6 +126,7 @@ export const nl: Strings = {
       step3Title: 'Kijk mee', step3Body: 'Je ziet hier live hoe je video vorm krijgt.',
       drop: "Sleep je video's hierheen", dropTypes: "MP4, MOV, foto's en muziek", choose: 'Bestanden kiezen',
       connect: 'Claude koppelen', selfStart: 'Zelf beginnen',
+      added: (n: number) => (n === 1 ? '1 bestand toegevoegd' : `${n} bestanden toegevoegd`),
     },
     working: {
       title: 'Claude bewerkt je video', doneTitle: 'Je video is klaar',
@@ -135,6 +136,8 @@ export const nl: Strings = {
       stopped: (n: number, total: number) => `Claude is gestopt bij stap ${n} van ${total}`,
       skip: 'Toch zelf bewerken',
       footer: 'Je kunt dit venster gewoon open laten staan. De editor verschijnt als Claude klaar is.',
+      allDone: (total: number) => `Alle ${total} stappen gedaan`,
+      progress: 'Voortgang', steps: 'Stappen',
     },
   },
   rail: {

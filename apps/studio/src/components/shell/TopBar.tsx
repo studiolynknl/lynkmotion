@@ -25,7 +25,7 @@ function UndoRedo() {
   );
 }
 
-function DefaultRight() {
+function DefaultRight({ editorControls }: { editorControls: boolean }) {
   const s = useStrings();
   const busy = useStudio((x) => x.busy);
   const set = useStudio((x) => x.set);
@@ -34,13 +34,17 @@ function DefaultRight() {
       {busy && <span className="topbar-busy"><span className="spinner" />{busy}</span>}
       <StatusLine />
       <button className="topbar-icon-btn" disabled aria-label={s.common.settings} title={s.common.settings}><Icon name="settings" size={20} /></button>
-      <button className="topbar-export" onClick={() => set({ exportOpen: true })} data-testid="export-open">{s.common.export}</button>
+      {editorControls && <button className="topbar-export" onClick={() => set({ exportOpen: true })} data-testid="export-open" data-panel="topbar">{s.common.export}</button>}
     </>
   );
 }
 
-/** The window chrome: logo and wordmark, project name, undo and redo, status, settings and Export. */
-export function TopBar({ center, right, showProject = true, solid = false }: { center?: ReactNode; right?: ReactNode; showProject?: boolean; solid?: boolean }) {
+/**
+ * The window chrome: logo and wordmark, project name, undo and redo, status, settings and Export.
+ * Without `editorControls` (the waiting screen) there is no undo, redo or Export. Undo, redo and Export
+ * carry `data-panel="topbar"`: hidden while Claude works, they come in with the handover.
+ */
+export function TopBar({ center, right, showProject = true, solid = false, editorControls = true }: { center?: ReactNode; right?: ReactNode; showProject?: boolean; solid?: boolean; editorControls?: boolean }) {
   const project = useStudio((x) => x.project);
   const platform = desktopPlatform();
   // room for the native window controls: Windows and Linux overlay on the right, macOS traffic lights on the left
@@ -60,8 +64,8 @@ export function TopBar({ center, right, showProject = true, solid = false }: { c
           </>
         )}
       </div>
-      <div className="topbar-center">{center ?? <UndoRedo />}</div>
-      <div className="topbar-right">{right ?? <DefaultRight />}</div>
+      <div className="topbar-center" data-panel={center === undefined && editorControls ? 'topbar' : undefined}>{center ?? (editorControls && <UndoRedo />)}</div>
+      <div className="topbar-right">{right ?? <DefaultRight editorControls={editorControls} />}</div>
     </header>
   );
 }

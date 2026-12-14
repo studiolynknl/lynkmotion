@@ -5,6 +5,7 @@ import {
 } from '@lynkmotion/core';
 import { api } from '../lib/api.ts';
 import { snapToFrame, useStudio, type RailTool } from '../lib/store.ts';
+import { AUDIO_ACCEPT, draggingFiles, MEDIA_ACCEPT, useMediaUpload } from '../lib/upload.ts';
 import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
 
@@ -85,20 +86,17 @@ function MediaItem({ m }: { m: MediaAsset }) {
 function MediaTab({ audioOnly = false }: { audioOnly?: boolean }) {
   const s = useStrings();
   const project = useStudio((s) => s.project)!;
-  const run = useStudio((s) => s.run);
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   const media = audioOnly ? project.media.filter((m) => m.kind === 'audio') : project.media;
-  const upload = (files: FileList | File[]) => run(s.media.importing, async () => {
-    for (const f of Array.from(files)) await api.upload(f);
-  });
+  const upload = useMediaUpload();
   return (
     <div className={`media-tab ${over ? 'over' : ''}`}
-      onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }}
+      onDragOver={(e) => { if (draggingFiles(e)) { e.preventDefault(); setOver(true); } }}
       onDragLeave={() => setOver(false)}
       onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setOver(false); void upload(e.dataTransfer.files); } }}>
       <button className="btn wide" onClick={() => input.current?.click()}><Icon name="upload" size={18} /> {s.media.import}</button>
-      <input ref={input} type="file" multiple hidden accept={audioOnly ? 'audio/*' : 'video/*,audio/*,image/*'} data-testid="file-input" onChange={(e) => { if (e.target.files) void upload(e.target.files); e.target.value = ''; }} />
+      <input ref={input} type="file" multiple hidden accept={audioOnly ? AUDIO_ACCEPT : MEDIA_ACCEPT} data-testid="file-input" onChange={(e) => { if (e.target.files) void upload(e.target.files); e.target.value = ''; }} />
       <p className="hint center">{s.media.drop}</p>
       {media.length === 0 ? <p className="panel-empty">{audioOnly ? s.rail.musicEmpty : s.media.empty}</p> : (
         <ul className="media-list">{media.map((m) => <MediaItem key={m.id} m={m} />)}</ul>

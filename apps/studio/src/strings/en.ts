@@ -126,6 +126,7 @@ export const en = {
       step3Title: 'Watch along', step3Body: 'You see live here how your video takes shape.',
       drop: 'Drop your videos here', dropTypes: 'MP4, MOV, photos and music', choose: 'Choose files',
       connect: 'Connect Claude', selfStart: 'Start myself',
+      added: (n: number) => (n === 1 ? '1 file added' : `${n} files added`),
     },
     working: {
       title: 'Claude is editing your video', doneTitle: 'Your video is ready',
@@ -135,6 +136,8 @@ export const en = {
       stopped: (n: number, total: number) => `Claude stopped at step ${n} of ${total}`,
       skip: 'Edit it myself',
       footer: 'You can just leave this window open. The editor appears when Claude is done.',
+      allDone: (total: number) => `All ${total} steps done`,
+      progress: 'Progress', steps: 'Steps',
     },
   },
   rail: {

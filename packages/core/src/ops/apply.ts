@@ -16,8 +16,9 @@ import {
 import { fail, OpFailure, type OpError } from './errors.ts';
 import { OP_DEFS, OP_NAMES, type Op, type OpInput, type OpName, type OpOf } from './schema.ts';
 import { expandTemplate, TEMPLATES } from './templates.ts';
-import { alignTransform, focusTransform, placeTransform, transformValueAt, type TransformProp, type TransformValues } from './placement.ts';
+import { alignTransform, focusTransform, framingCentre, placeTransform, transformValueAt, type TransformProp, type TransformValues } from './placement.ts';
 import { clipBox } from '../geometry.ts';
+import { followPath, nearestFace, reduceKeyframes } from '../faces.ts';
 
 export interface ApplyContext {
   transcripts?: Record<string, Transcript>;
@@ -425,10 +426,42 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
       fail('ROTATED', `Clip ${clip.id} is rotated; reframing assumes an upright clip.`, `Set rotation to 0 first: {"op":"clip.update","id":"${clip.id}","set":{"transform":{"rotation":0}}}.`);
     }
     const focus = op.focus;
-    if (focus === undefined || focus === 'face') {
-      fail('NO_FACES', `No face data for media ${media.id}.`, `Run \`lynk analyze ${media.id} --faces\` first.`);
+    if (focus !== undefined && focus !== 'face') {
+      writeTransform(st, clip, focusTransform(st.p, clip, media, focus, op.zoom), at);
+      return;
     }
-    writeTransform(st, clip, focusTransform(st.p, clip, media, focus, op.zoom), at);
+    const faces = st.analysis[media.id]?.faces;
+    if (!faces?.frames.length) fail('NO_FACES', `No face data for media ${media.id}.`, `Run \`lynk analyze ${media.id} --faces\` first.`);
+    const speed = clip.type === 'video' ? clip.speed : 1;
+    const srcIn = clip.type === 'video' ? clip.in : 0;
+    if (focus === 'face') {
+      const lt = at ?? 0;
+      const ts = srcIn + lt * speed;
+      const frame = faces.frames.reduce((a, b) => (Math.abs(b.t - ts) < Math.abs(a.t - ts) ? b : a));
+      const face = Math.abs(frame.t - ts) <= 1 ? nearestFace(frame, framingCentre(st.p, clip, media, lt)) : undefined;
+      if (!face) fail('NO_FACES', `No face detected near ${ts.toFixed(2)}s of media ${media.id}.`, 'Pick another moment with `at`, or give focus: { x, y } in source pixels.', 'at');
+      writeTransform(st, clip, focusTransform(st.p, clip, media, { x: face.x + face.w / 2, y: face.y + face.h / 2 }, op.zoom), at);
+      return;
+    }
+    if (at !== undefined) fail('INVALID', 'follow covers the whole clip, so it takes no `at`.', 'Drop `at`, or use focus: "face" with `at` for one moment.', 'at');
+    if (clip.type !== 'video') fail('UNSUPPORTED_CLIP', `follow needs a video clip; ${clip.id} is ${clip.type}.`, 'Use focus: "face" for a still image.');
+    const path = followPath(st.analysis[media.id], { in: srcIn, out: srcIn + clip.duration * speed }, framingCentre(st.p, clip, media, 0), { pick: op.pick, smooth: op.smooth });
+    const kfs = clip.keyframes as Record<string, Keyframe[]>;
+    for (const k of ['x', 'y', 'scale'] as const) delete kfs[k];
+    clip.transform.scale = op.zoom;
+    const pts = path.map((p) => ({ t: snap((p.t - srcIn) / speed, st.fps), cut: p.cut, ...focusTransform(st.p, clip, media, p, op.zoom) }));
+    for (const axis of ['x', 'y'] as const) {
+      const values = pts.map((p) => p[axis]);
+      if (!values.length || Math.max(...values) - Math.min(...values) <= 4) {
+        if (values.length) clip.transform[axis] = values.reduce((a, b) => a + b, 0) / values.length;
+        continue;
+      }
+      const reduced = reduceKeyframes(pts.map((p) => ({ t: p.t, value: p[axis], cut: p.cut })), 4);
+      reduced.forEach((p, i) => {
+        if (p.cut && i > 0) setKeyframe(st, clip, axis, Math.max(reduced[i - 1].t, p.t - 1 / st.fps), reduced[i - 1].value, 'linear');
+        setKeyframe(st, clip, axis, p.t, p.value, 'linear');
+      });
+    }
   },
 
   'clip.move': (st, op) => {

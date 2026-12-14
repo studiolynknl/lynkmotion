@@ -12,3 +12,4 @@ export * from './context.ts';
 export * from './reference.ts';
 export * from './evaluate/index.ts';
 export * from './geometry.ts';
+export * from './faces.ts';

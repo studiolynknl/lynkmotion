@@ -79,6 +79,16 @@ export const TranscriptSchema = z.object({
   words: z.array(TranscriptWordSchema),
 });
 
+export const FaceBoxSchema = z.object({
+  x: z.number(), y: z.number(), w: z.number(), h: z.number(), score: z.number(),
+}).describe('A detected face: top-left corner and size in source display pixels, and the detector confidence.');
+
+export const FacesSchema = z.object({
+  model: z.string().describe('Which detector model produced this.'),
+  sampleRate: z.number().positive().describe('Detection frames per second of source.'),
+  frames: z.array(z.object({ t: z.number().describe('Source seconds.'), faces: z.array(FaceBoxSchema) })),
+}).describe('Face detection over the source, sampled at sampleRate.');
+
 export const AnalysisSchema = z.object({
   format: z.literal('lynkmotion.analysis').default('lynkmotion.analysis'),
   version: z.literal(1).default(1),
@@ -87,4 +97,5 @@ export const AnalysisSchema = z.object({
   silences: z.array(z.object({ start: z.number(), end: z.number() })).default([]),
   scenes: z.array(z.number()).default([]).describe('Source times of detected shot changes.'),
   loudness: z.object({ integrated: z.number(), truePeak: z.number().optional(), lra: z.number().optional() }).optional(),
+  faces: FacesSchema.optional(),
 });

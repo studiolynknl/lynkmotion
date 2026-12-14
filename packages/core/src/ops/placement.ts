@@ -119,3 +119,16 @@ export function focusTransform(project: Project, clip: VideoClip | ImageClip, me
   const y = clamp(vp.y + vp.height / 2 - (v - tr.anchorY * h) * sy, vp.y + vp.height - (1 - tr.anchorY) * h * sy, vp.y + tr.anchorY * h * sy);
   return { x: round(x, 0.01), y: round(y, 0.01), scale: zoom };
 }
+
+/** The source point (display pixels) at the centre of the clip's viewport at clip-local time `lt`. */
+export function framingCentre(project: Project, clip: VideoClip | ImageClip, media: MediaAsset, lt: number): Point {
+  const vp = clipViewport(project, clip);
+  const { w, h, crop } = mediaSize(project, clip, media);
+  const tr = clip.transform;
+  const scale = transformValueAt(project, clip, 'scale', lt);
+  const sx = scale * transformValueAt(project, clip, 'scaleX', lt);
+  const sy = scale * transformValueAt(project, clip, 'scaleY', lt);
+  const u = (vp.x + vp.width / 2 - transformValueAt(project, clip, 'x', lt)) / sx + tr.anchorX * w;
+  const v = (vp.y + vp.height / 2 - transformValueAt(project, clip, 'y', lt)) / sy + tr.anchorY * h;
+  return { x: crop.sx + (u * crop.sw) / w, y: crop.sy + (v * crop.sh) / h };
+}

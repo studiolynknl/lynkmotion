@@ -21,6 +21,8 @@ export function projectPaths(dir: string) {
     filmstrip: (id: string) => join(dir, '.cache', 'filmstrips', `${id}.jpg`),
     filmstripMeta: (id: string) => join(dir, '.cache', 'filmstrips', `${id}.json`),
     tmp: join(dir, '.cache', 'tmp'),
+    /** Undo/redo snapshots shared by every process that edits the project (CLI, MCP, studio). */
+    undo: join(dir, '.cache', 'undo.json'),
   };
 }
 

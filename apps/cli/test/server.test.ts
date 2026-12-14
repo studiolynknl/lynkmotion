@@ -1,0 +1,105 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
+import { tempDir } from '../../../packages/engine/test/fixtures.ts';
+import { startStudioServer } from '../src/server.ts';
+
+afterAll(async () => { await closeRenderers(); });
+
+function nextMessage(ws: WebSocket, pred: (m: Record<string, unknown>) => boolean, ms = 5000): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('timeout waiting for ws message')), ms);
+    const on = (data: WebSocket.RawData) => {
+      const m = JSON.parse(String(data));
+      if (pred(m)) { clearTimeout(t); ws.off('message', on); resolve(m); }
+    };
+    ws.on('message', on);
+  });
+}
+
+describe('studio server', () => {
+  it('serves state, applies ops, undoes, and broadcasts external edits', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Server' });
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const state = await (await fetch(`${srv.url}/api/state`)).json();
+      expect(state.project.name).toBe('Server');
+      expect(state.canUndo).toBe(false);
+
+      const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      const hello = await nextMessage(ws, (m) => m.type === 'hello');
+      expect((hello.project as { name: string }).name).toBe('Server');
+
+      const r = await (await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops: [{ op: 'project.update', name: 'From UI' }] }) })).json();
+      expect(r.ok).toBe(true);
+      expect(r.revision).toBe(1);
+
+      const bad = await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops: [{ op: 'clip.remove', id: 'nope' }] }) });
+      expect(bad.status).toBe(422);
+      expect((await bad.json()).error.code).toBe('NOT_FOUND');
+
+      // an agent edits the same project from another process
+      const changed = nextMessage(ws, (m) => m.type === 'change' && (m.project as { name: string }).name === 'From agent');
+      const agent = await ProjectStore.open(dir);
+      await agent.apply([{ op: 'project.update', name: 'From agent' }], { source: 'mcp' });
+      agent.close();
+      await changed;
+
+      // …and the UI can undo the agent's edit
+      const u = await (await fetch(`${srv.url}/api/undo`, { method: 'POST' })).json();
+      expect(u.ok).toBe(true);
+      expect(u.project.name).toBe('From UI');
+      ws.close();
+
+      const html = await fetch(`${srv.url}/`);
+      expect(html.status).toBe(200);
+      expect(await html.text()).toContain('<div id="root"');
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('refuses requests from other websites', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, {});
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const r = await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { origin: 'https://evil.example', 'content-type': 'application/json' }, body: JSON.stringify({ ops: [{ op: 'project.update', name: 'pwned' }] }) });
+      expect(r.status).toBe(403);
+      const ok = await fetch(`${srv.url}/api/state`, { headers: { origin: srv.url } });
+      expect(ok.status).toBe(200);
+      expect((await ok.json()).project.name).not.toBe('pwned');
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('runs an export job and streams its progress', async () => {
+    const dir = tempDir();
+    const st = await ProjectStore.init(dir, { width: 360, height: 640 });
+    await st.apply([{ op: 'clip.add', trackId: st.project.tracks[1].id, clip: { type: 'text', text: 'Server export', start: 0, duration: 1 } }]);
+    st.close();
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      await nextMessage(ws, (m) => m.type === 'hello');
+      const done = nextMessage(ws, (m) => m.type === 'export' && (m.status === 'done' || m.status === 'error'), 60_000);
+      const r = await fetch(`${srv.url}/api/export`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ preset: 'tiktok', quality: 'small' }) });
+      expect(r.status).toBe(202);
+      const job = await r.json();
+      const fin = await done;
+      expect(fin.error).toBeUndefined();
+      expect(fin.status).toBe('done');
+      expect(fin.id).toBe(job.id);
+      const file = (fin.result as { file: string }).file;
+      const rel = file.slice(dir.length + 1);
+      const dl = await fetch(`${srv.url}/project-files/${rel}`);
+      expect(dl.status).toBe(200);
+      expect(dl.headers.get('content-type')).toBe('video/mp4');
+      ws.close();
+    } finally {
+      await srv.close();
+    }
+  });
+});

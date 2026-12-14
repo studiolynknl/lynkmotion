@@ -28,6 +28,51 @@ describe('ProjectStore', () => {
     expect(s.project.name).toBe('A');
   });
 
+  it('keeps undo history across processes (CLI undo after CLI ops)', async () => {
+    const dir = tempDir();
+    const a = await ProjectStore.init(dir, { name: 'Start' });
+    await a.apply([{ op: 'project.update', name: 'One' }], { source: 'cli' });
+    a.close();
+    const b = await ProjectStore.open(dir);
+    await b.apply([{ op: 'project.update', name: 'Two' }], { source: 'cli' });
+    b.close();
+    const c = await ProjectStore.open(dir);
+    expect(c.canUndo).toBe(true);
+    expect(await c.undo('cli')).toBe(true);
+    expect(c.project.name).toBe('One');
+    c.close();
+    const d = await ProjectStore.open(dir);
+    expect(await d.undo('cli')).toBe(true);
+    expect(d.project.name).toBe('Start');
+    expect(await d.redo('cli')).toBe(true);
+    expect(d.project.name).toBe('One');
+  });
+
+  it('a long-running store (studio) can undo an edit another process made', async () => {
+    const dir = tempDir();
+    const studio = await ProjectStore.open((await ProjectStore.init(dir, { name: 'Start' })).dir);
+    const agent = await ProjectStore.open(dir);
+    await agent.apply([{ op: 'project.update', name: 'Agent edit' }], { source: 'mcp' });
+    await studio.apply([{ op: 'project.update', name: 'Studio edit' }], { source: 'studio' });
+    expect(studio.project.name).toBe('Studio edit');
+    await studio.undo('studio');
+    expect(studio.project.name).toBe('Agent edit');
+    await studio.undo('studio');
+    expect(studio.project.name).toBe('Start');
+  });
+
+  it('ignores a stale undo history when project.json was edited by hand', async () => {
+    const dir = tempDir();
+    const a = await ProjectStore.init(dir, { name: 'Start' });
+    await a.apply([{ op: 'project.update', name: 'One' }], { source: 'cli' });
+    a.close();
+    const raw = JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8'));
+    writeFileSync(join(dir, 'project.json'), JSON.stringify({ ...raw, name: 'Hand edit', revision: raw.revision + 1 }));
+    const b = await ProjectStore.open(dir);
+    expect(b.project.name).toBe('Hand edit');
+    expect(b.canUndo).toBe(false);
+  });
+
   it('does not write anything when a batch fails', async () => {
     const dir = tempDir();
     const s = await ProjectStore.init(dir, {});

@@ -28,6 +28,8 @@ async function writeAtomic(path: string, data: string) {
   await rename(tmp, path);
 }
 
+const UNDO_LIMIT = 100;
+
 async function sleep(ms: number) {
   await new Promise((r) => setTimeout(r, ms));
 }
@@ -40,6 +42,8 @@ export class ProjectStore extends EventEmitter {
   analysis: Record<string, Analysis> = {};
   private undoStack: Snapshot[] = [];
   private redoStack: Snapshot[] = [];
+  /** Revision the in-memory undo/redo stacks belong to. */
+  private undoAt = -1;
   private watcher: FSWatcher | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private lastWrittenRevision = -1;
@@ -60,6 +64,7 @@ export class ProjectStore extends EventEmitter {
     await writeFile(join(abs, 'README.md'), PROJECT_README);
     await writeFile(join(abs, '.gitignore'), '.cache/\nexports/\n.lynk.lock\n');
     s.lastWrittenRevision = s.project.revision;
+    s.undoAt = s.project.revision;
     return s;
   }
 
@@ -68,6 +73,7 @@ export class ProjectStore extends EventEmitter {
     if (!existsSync(join(abs, 'project.json'))) throw new Error(`No project.json in ${abs}. Create one with \`lynk init ${dir}\`.`);
     const s = new ProjectStore(abs);
     await s.loadAll();
+    await s.loadUndoState();
     return s;
   }
 
@@ -142,11 +148,47 @@ export class ProjectStore extends EventEmitter {
       return false;
     }
     if (disk.revision === this.project.revision && JSON.stringify(disk) === JSON.stringify(this.project)) return false;
-    this.undoStack.push(this.snapshot());
-    this.redoStack = [];
+    const before = this.snapshot();
     await this.loadAll();
+    if (!(await this.loadUndoState())) {
+      // Edited outside lynk (text editor, git checkout): make the change itself undoable here.
+      this.undoStack.push(before);
+      this.redoStack = [];
+      this.undoAt = this.project.revision;
+    }
     this.emitChange('reload', 'disk', []);
     return true;
+  }
+
+  /**
+   * Adopt the shared undo history when it belongs to the current revision.
+   * Returns true when the on-disk history was adopted.
+   */
+  private async loadUndoState(): Promise<boolean> {
+    try {
+      const raw = JSON.parse(await readFile(this.paths.undo, 'utf8')) as { at: number; undo: Snapshot[]; redo: Snapshot[] };
+      if (raw.at === this.project.revision && Array.isArray(raw.undo) && Array.isArray(raw.redo)) {
+        this.undoStack = raw.undo;
+        this.redoStack = raw.redo;
+        this.undoAt = raw.at;
+        return true;
+      }
+    } catch { /* no shared history yet */ }
+    if (this.undoAt !== this.project.revision) {
+      // Our history belongs to another state of the file: it would undo the wrong thing.
+      this.undoStack = [];
+      this.redoStack = [];
+      this.undoAt = this.project.revision;
+    }
+    return false;
+  }
+
+  private async saveUndoState() {
+    while (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
+    while (this.redoStack.length > UNDO_LIMIT) this.redoStack.shift();
+    this.undoAt = this.project.revision;
+    await mkdir(this.paths.cache, { recursive: true });
+    await writeAtomic(this.paths.undo, JSON.stringify({ at: this.undoAt, undo: this.undoStack, redo: this.redoStack }));
   }
 
   private snapshot(): Snapshot {
@@ -172,6 +214,7 @@ export class ProjectStore extends EventEmitter {
   apply(ops: readonly (Op | OpInput)[], meta: { source: string } = { source: 'api' }): Promise<ApplyResult> {
     return this.serial(() => this.withLock(async () => {
       await this.syncFromDiskIfNewer();
+      await this.loadUndoState();
       const before = this.snapshot();
       const r = applyOps(this.project, ops, { transcripts: this.transcripts, analysis: this.analysis });
       if (!r.ok) return r;
@@ -179,8 +222,8 @@ export class ProjectStore extends EventEmitter {
       this.transcripts = r.transcripts;
       await this.persist(r.changedTranscripts);
       this.undoStack.push(before);
-      if (this.undoStack.length > 200) this.undoStack.shift();
       this.redoStack = [];
+      await this.saveUndoState();
       await appendFile(this.paths.history, JSON.stringify({ ts: new Date().toISOString(), source: meta.source, revision: this.project.revision, ops }) + '\n');
       this.emitChange('ops', meta.source, r.changedTranscripts);
       return r;
@@ -196,6 +239,8 @@ export class ProjectStore extends EventEmitter {
 
   private restore(kind: 'undo' | 'redo', source: string): Promise<boolean> {
     return this.serial(() => this.withLock(async () => {
+      await this.syncFromDiskIfNewer();
+      await this.loadUndoState();
       const from = kind === 'undo' ? this.undoStack : this.redoStack;
       const to = kind === 'undo' ? this.redoStack : this.undoStack;
       const snap = from.pop();
@@ -205,6 +250,7 @@ export class ProjectStore extends EventEmitter {
       this.project = { ...snap.project, revision: this.project.revision + 1 };
       this.transcripts = snap.transcripts;
       await this.persist([...changed]);
+      await this.saveUndoState();
       await appendFile(this.paths.history, JSON.stringify({ ts: new Date().toISOString(), source, revision: this.project.revision, [kind]: true }) + '\n');
       this.emitChange(kind, source, [...changed]);
       return true;

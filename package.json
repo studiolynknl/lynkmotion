@@ -16,7 +16,8 @@
     "build": "pnpm --filter @lynkmotion/studio build",
     "dev": "pnpm --filter @lynkmotion/studio dev",
     "lynk": "node apps/cli/bin/lynk.mjs",
-    "docs:reference": "node apps/cli/bin/lynk.mjs reference --write docs/reference"
+    "docs:reference": "node apps/cli/bin/lynk.mjs reference --write docs/reference",
+    "setup:browser": "pnpm --filter @lynkmotion/engine exec playwright-core install chromium"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

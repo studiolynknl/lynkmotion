@@ -76,7 +76,7 @@ export function Inspector() {
       : update({ style }));
     return (
       <Section title={S.style}>
-        <Row label="Preset" wide>
+        <Row label={S.preset} wide>
           <Select value={(c.style.preset as string) ?? ''} options={Object.keys(presets)} testId="style-preset"
             onChange={(v) => void (kind === 'captions' ? apply([{ op: 'captions.setStyle', clipId: c.id, preset: v }]) : update({ style: { preset: v } }))} />
         </Row>
@@ -87,9 +87,9 @@ export function Inspector() {
         <Row label={S.align}><Select value={r.align} options={['left', 'center', 'right'] as const} onChange={(v) => setStyle({ align: v })} /></Row>
         <Row label={S.uppercase}><Toggle value={r.uppercase} onChange={(v) => setStyle({ uppercase: v })} /></Row>
         <Row label={S.stroke}><Toggle value={!!r.stroke && r.stroke.width > 0} onChange={(v) => setStyle({ stroke: v ? { color: '#000000', width: 6 } : null })} /></Row>
-        {r.stroke && r.stroke.width > 0 && <Row label="Outline width"><NumberField value={r.stroke.width} min={0} step={1} precision={0} onCommit={(v) => setStyle({ stroke: { ...r.stroke, width: v } })} /></Row>}
+        {r.stroke && r.stroke.width > 0 && <Row label={S.outlineWidth}><NumberField value={r.stroke.width} min={0} step={1} precision={0} onCommit={(v) => setStyle({ stroke: { ...r.stroke, width: v } })} /></Row>}
         <Row label={S.background}><Toggle value={!!r.background} onChange={(v) => setStyle({ background: v ? { color: 'rgba(0,0,0,0.6)', padding: 16, radius: 12, mode: 'box' } : null })} /></Row>
-        {r.background && <Row label="Box colour" wide><ColorField value={r.background.color} onChange={(v) => setStyle({ background: { ...r.background, color: v } })} /></Row>}
+        {r.background && <Row label={S.boxColour} wide><ColorField value={r.background.color} onChange={(v) => setStyle({ background: { ...r.background, color: v } })} /></Row>}
         {kind === 'captions' && (
           <>
             <Row label={S.captionMode}><Select value={r.mode} options={['subtitle', 'karaoke', 'wordPop', 'highlight', 'oneWord'] as const} onChange={(v) => setStyle({ mode: v })} /></Row>
@@ -106,7 +106,7 @@ export function Inspector() {
       <div className="insp-title">
         <span className={`type-dot type-${clip.type}`} />
         <span className="insp-name">{clipLabel(project, clip)}</span>
-        <span className="mono dim id" title="Clip id (use it in ops)">{clip.id}</span>
+        <span className="mono dim id" title={S.clipId}>{clip.id}</span>
       </div>
 
       <Section title={S.timing}>
@@ -124,7 +124,7 @@ export function Inspector() {
       {clip.type === 'captions' && <CaptionWords clipId={clip.id} />}
 
       {'transform' in clip && (
-        <Section title={S.transform} right={!inside ? <span className="hint">Move the playhead over the clip to keyframe</span> : undefined}>
+        <Section title={S.transform} right={!inside ? <span className="hint">{S.keyframeHint}</span> : undefined}>
           <Row label={S.x}>{kfProp('x', clip.transform.x ?? W / 2, { step: 1, precision: 0 })}</Row>
           <Row label={S.y}>{kfProp('y', clip.transform.y ?? H / 2, { step: 1, precision: 0 })}</Row>
           <Row label={S.scale}>{kfProp('scale', clip.transform.scale, { step: 0.01, min: 0, precision: 2 })}</Row>
@@ -165,7 +165,7 @@ export function Inspector() {
         <Section title={S.fit}>
           <Row label={S.fit}><Select value={clip.fit} options={['cover', 'contain', 'fill', 'none'] as const} onChange={(v) => void update({ fit: v })} /></Row>
           <Row label={S.chroma}><Toggle value={!!clip.chromaKey} onChange={(v) => void update({ chromaKey: v ? { color: '#00ff00' } : null })} /></Row>
-          {clip.chromaKey && <Row label="Key colour" wide><ColorField value={clip.chromaKey.color} onChange={(v) => void update({ chromaKey: { color: v } })} /></Row>}
+          {clip.chromaKey && <Row label={S.keyColour} wide><ColorField value={clip.chromaKey.color} onChange={(v) => void update({ chromaKey: { color: v } })} /></Row>}
         </Section>
       )}
 
@@ -190,7 +190,7 @@ export function Inspector() {
 
       {'transitionIn' in clip && (
         <Section title={S.transition}>
-          <Row label="Type"><Select value={clip.transitionIn?.type ?? 'none'} options={['none', ...TRANSITION_TYPES]} testId="transition"
+          <Row label={S.transitionType}><Select value={clip.transitionIn?.type ?? 'none'} options={['none', ...TRANSITION_TYPES]} testId="transition"
             onChange={(v) => void apply([{ op: 'transition.set', clipId: clip.id, transition: v === 'none' ? null : { type: v, duration: clip.transitionIn?.duration ?? 0.5 } }])} /></Row>
           {clip.transitionIn && <Row label={S.duration}><NumberField value={clip.transitionIn.duration} min={0.05} max={3} step={0.05} precision={2} suffix="s" onCommit={(v) => void apply([{ op: 'transition.set', clipId: clip.id, transition: { ...clip.transitionIn!, duration: v } }])} /></Row>}
         </Section>

@@ -3,6 +3,7 @@ import { projectDuration, toTimecode, type Project } from '@lynkmotion/core';
 import { PreviewEngine } from '../preview/engine.ts';
 import { selectedClip, snapToFrame, useStudio } from '../lib/store.ts';
 import { Icon } from './Icon.tsx';
+import { strings } from '../strings.ts';
 
 /** Platform UI covers these parts of a 9:16 frame (caption bar, buttons, profile row). */
 const SAFE_ZONE = { left: 0.06, right: 0.14, top: 0.08, bottom: 0.22 };
@@ -167,14 +168,14 @@ export function Viewer() {
       </div>
       <div className="transport">
         <div className="transport-left">
-          <button className={`chip ${safe ? 'on' : ''}`} onClick={() => setSafe(!safe)} title="Show where platform UI covers the video">Safe zone</button>
+          <button className={`chip ${safe ? 'on' : ''}`} onClick={() => setSafe(!safe)} title={strings.viewer.safeZoneHint}>{strings.viewer.safeZone}</button>
         </div>
         <div className="transport-buttons">
-          <button className="icon-btn" title="Go to start (Home)" onClick={() => useStudio.getState().setTime(0)}><Icon name="start" /></button>
-          <button className="icon-btn" title="Previous frame (←)" onClick={() => useStudio.getState().setTime(snapToFrame(time - 1 / fps))}><Icon name="stepBack" /></button>
-          <button className="icon-btn play" title="Play/pause (Space)" data-testid="play" onClick={() => useStudio.getState().togglePlay()}><Icon name={playing ? 'pause' : 'play'} /></button>
-          <button className="icon-btn" title="Next frame (→)" onClick={() => useStudio.getState().setTime(snapToFrame(time + 1 / fps))}><Icon name="stepFwd" /></button>
-          <button className="icon-btn" title="Go to end (End)" onClick={() => useStudio.getState().setTime(duration)}><Icon name="end" /></button>
+          <button className="icon-btn" title={strings.viewer.toStart} onClick={() => useStudio.getState().setTime(0)}><Icon name="start" /></button>
+          <button className="icon-btn" title={strings.viewer.prevFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time - 1 / fps))}><Icon name="stepBack" /></button>
+          <button className="icon-btn play" title={strings.viewer.play} data-testid="play" onClick={() => useStudio.getState().togglePlay()}><Icon name={playing ? 'pause' : 'play'} /></button>
+          <button className="icon-btn" title={strings.viewer.nextFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time + 1 / fps))}><Icon name="stepFwd" /></button>
+          <button className="icon-btn" title={strings.viewer.toEnd} onClick={() => useStudio.getState().setTime(duration)}><Icon name="end" /></button>
         </div>
         <div className="timecode mono" data-testid="timecode">
           <span className="now">{toTimecode(time, fps)}</span>

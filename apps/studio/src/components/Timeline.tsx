@@ -277,7 +277,7 @@ export function Timeline() {
         <button className={`chip ${ripple ? 'on' : ''}`} onClick={() => useStudio.setState({ ripple: !ripple })} title={strings.timeline.rippleHint}><Icon name="ripple" size={14} /> {strings.timeline.ripple}</button>
         <span className="tl-sep" />
         <button className="icon-btn" title={strings.timeline.zoomOut} onClick={() => useStudio.getState().setZoom(zoom / 1.4)}><Icon name="zoomOut" /></button>
-        <input className="zoom" type="range" min={4} max={600} value={zoom} onChange={(e) => useStudio.getState().setZoom(Number(e.target.value))} aria-label="Zoom" />
+        <input className="zoom" type="range" min={4} max={600} value={zoom} onChange={(e) => useStudio.getState().setZoom(Number(e.target.value))} aria-label={strings.common.zoom} />
         <button className="icon-btn" title={strings.timeline.zoomIn} onClick={() => useStudio.getState().setZoom(zoom * 1.4)}><Icon name="zoomIn" /></button>
         <span className="tl-sep" />
         <button className="btn ghost small" onClick={() => void apply([{ op: 'timeline.removeSilences', minDuration: 0.5, padding: 0.12 }])} disabled={!Object.values(analysis).some((a) => a.silences.length)} data-testid="remove-silences">

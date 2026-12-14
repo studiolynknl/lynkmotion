@@ -1,0 +1,74 @@
+# AGENTS.md
+
+Instructions for AI agents. There are two kinds of work in this repository: editing a video project with Lynk Motion, and changing Lynk Motion's own code. The first part is for editing; [Working on the code](#working-on-the-code) is for the second.
+
+## Editing a video
+
+A project is a folder. `project.json` holds the whole edit: settings, media, tracks of clips, markers. You change it only through **ops**, small JSON operations that are validated and applied atomically. You never need to watch the video: the context gives you the transcript with timecodes, the silences and scene changes, and you can render any frame to look at the result.
+
+### The loop
+
+1. **Read.** `get_context` (CLI: `lynk context <dir>`) returns a compact Markdown view: media, tracks and clips with ids and times, the spoken text as sentences with word-id ranges, silences, and the catalogue of presets, templates, fonts and scenes. Pass `words: true` (`--words`) when you need every word id for word-level cuts or caption fixes.
+2. **Plan** the edit against the brief. The [editing playbook](docs/agents/editing-playbook.md) describes what makes a short social video work and gives worked op batches.
+3. **Apply** a batch with `apply_ops` (`lynk ops <dir> '<json>'`). A batch is all or nothing and is one undo step. On failure nothing changes, and the error tells you which op failed (`opIndex`), why (`code`), where (`path`) and how to fix it (`hint`). Read the hint, fix that op, and send the batch again.
+4. **Look.** `render_frame` (`lynk frame`) returns a PNG of one moment, drawn by the same renderer as the export. `render_contact_sheet` (`lynk sheet`) shows the whole edit as a grid of frames with timecodes. Check text placement, safe zones and timing before you export.
+5. **Export** with `export` (`lynk export --preset tiktok`). The result reports size, bitrate and warnings, for example an aspect ratio that does not match the platform.
+
+If the person has the studio open, your edits show up there live, and they can undo them.
+
+### MCP tools
+
+| tool | CLI | use it to |
+|---|---|---|
+| `create_project` | `lynk init` | make a new project folder |
+| `get_context` | `lynk context` | read the project as compact Markdown |
+| `get_project` | `lynk project` | read the full `project.json` |
+| `get_reference` | `lynk reference` | look up the schema, every op and its fields, the presets |
+| `apply_ops` | `lynk ops` | change the edit |
+| `undo` / `redo` | `lynk undo` / `lynk redo` | step back or forward one batch |
+| `import_media` | `lynk import` | add video, audio or images (analysed on import) |
+| `transcribe` | `lynk transcribe` | get a word-level transcript, or import SRT/VTT/JSON |
+| `render_frame` | `lynk frame` | see one frame |
+| `render_contact_sheet` | `lynk sheet` | see the whole edit at a glance |
+| `export` | `lynk export` | render and encode the MP4 |
+| `list_presets` | `lynk presets`, `lynk providers` | see platforms, quality levels and configured providers |
+| `cutout` | `lynk cutout` | cut a person or product out of an image or video |
+
+Tools that work on a project take an optional `project` folder. Without it, the tools use the folder passed to `lynk mcp <dir>`, or the last project you created.
+
+### Rules of the format
+
+- Times are seconds on the timeline. They are snapped to the frame grid. Ops also accept `"1.5s"`, `"00:00:01:15"` (hh:mm:ss:frames) and `"m:ss.s"`.
+- Keyframe times, animation timing and caption word times are relative to the start of their clip.
+- Track index 0 is the bottom layer. Higher tracks draw on top.
+- Clips on one track never overlap. `clip.add` and `clip.move` fail with `CLIP_OVERLAP` and suggest a free track, unless you pass `mode: "overwrite"` or `mode: "ripple"`.
+- A video clip plays source time `in` to `in + duration × speed`. Asking for more source than exists fails with `SOURCE_RANGE` and tells you the longest duration that fits.
+- Audio clips go on audio tracks; everything else, including video with sound, goes on visual tracks.
+- Ids have a prefix (`m_` media, `t_` track, `c_` clip, `w_` word, `mk_` marker). Use the ids from the context; you may also give new clips your own id in `clip.add` so later ops in the same batch can refer to it.
+- `timeline.removeRange`, `timeline.removeSilences` and `timeline.removeWords` cut every unlocked track and close the gap. Lock a music track with `track.update` first if it should keep playing under the cuts.
+- Captions hold their own words, so you can fix them with `captions.editWord` without touching the transcript. Cuts keep them in sync. If you change the transcript itself, run `captions.generate` again.
+- Unknown preset, template or scene names are errors, not silent defaults. The hint lists the valid names.
+
+### Reference
+
+- [docs/reference/ops.md](docs/reference/ops.md): every op and its fields, and the error codes.
+- [docs/reference/clips.md](docs/reference/clips.md): the clip types and their fields.
+- [docs/reference/project.md](docs/reference/project.md): `project.json`, transforms, animations, transitions, filters, text styles.
+- [docs/reference/presets.md](docs/reference/presets.md): animation presets, text and caption styles, templates, 3D scenes, fonts.
+- [docs/reference/project.schema.json](docs/reference/project.schema.json): JSON Schema for `project.json`.
+- [docs/agents/editing-playbook.md](docs/agents/editing-playbook.md): how to make a good edit, with worked examples.
+
+The reference is generated from the code (`pnpm docs:reference`), so it matches the version you are running. `get_reference` returns the same text.
+
+## Working on the code
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The short version:
+
+- `pnpm install`, `pnpm setup:browser`, `pnpm build`, then `pnpm test` and `pnpm typecheck`. Tests need FFmpeg on the `PATH` and the built studio.
+- `packages/core` is pure TypeScript with no Node or DOM APIs: schema, ops, captions, transcript mapping, context and reference. Every op lives in `packages/core/src/ops/` and must have tests in `packages/core/test/ops.test.ts`.
+- `packages/renderer` draws frames. Preview and export use the same code, so a change shows up in both.
+- `packages/engine` is the Node side: project store, FFmpeg, analysis, providers, frame server, export.
+- `apps/cli` has the CLI, the studio server and the MCP server. All three call the shared actions in `apps/cli/src/actions.ts`; add a capability there and expose it in all three.
+- `apps/studio` is the React editor. UI strings live in `apps/studio/src/strings.ts`.
+- After changing the schema, an op or a preset, run `pnpm docs:reference` and commit the result. A test fails when the reference is out of date, when README misses a CLI command, or when this file misses an MCP tool.
+- Write the failing test first. Errors that agents can hit need a `code`, a `path` where it helps, and a `hint` that says how to fix it.

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './Icon.tsx';
+import { strings } from '../strings.ts';
 
 export function Section({ title, children, right }: { title: string; children: ReactNode; right?: ReactNode }) {
   return (
@@ -53,7 +54,7 @@ export function NumberField({ value, onCommit, step = 1, min, max, precision = 2
   };
   return (
     <span className="num">
-      <span className="scrub" onPointerDown={scrub} title="Drag to change" />
+      <span className="scrub" onPointerDown={scrub} title={strings.fields.scrub} />
       <input value={text} inputMode="decimal" data-testid={testId}
         onFocus={() => { focused.current = true; }}
         onBlur={() => { focused.current = false; commit(); }}

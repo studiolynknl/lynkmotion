@@ -24,7 +24,7 @@ function ErrorToast() {
       <div><strong>{'code' in error && error.code ? `${strings.errors.op}: ${error.code}` : strings.errors.op}</strong></div>
       <div>{error.message}</div>
       {'hint' in error && error.hint && <div className="hint">{error.hint}</div>}
-      <button className="icon-btn" onClick={() => useStudio.setState({ error: null })} aria-label="Dismiss"><Icon name="close" size={14} /></button>
+      <button className="icon-btn" onClick={() => useStudio.setState({ error: null })} aria-label={strings.common.dismiss}><Icon name="close" size={14} /></button>
     </div>
   );
 }

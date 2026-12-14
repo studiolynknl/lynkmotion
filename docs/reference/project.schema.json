@@ -1,0 +1,2764 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "format": {
+      "type": "string",
+      "const": "lynkmotion.project"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "revision": {
+      "default": 0,
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "name": {
+      "default": "Untitled",
+      "type": "string"
+    },
+    "settings": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 7680
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 7680
+        },
+        "fps": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 120
+        },
+        "background": {
+          "default": "#000000",
+          "type": "string",
+          "minLength": 1,
+          "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "fps"
+      ]
+    },
+    "media": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "video",
+              "audio",
+              "image"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Relative to the project folder (or absolute)."
+          },
+          "name": {
+            "type": "string"
+          },
+          "probe": {
+            "type": "object",
+            "properties": {
+              "duration": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Seconds; 0 for still images."
+              },
+              "width": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "height": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "fps": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "hasVideo": {
+                "default": false,
+                "type": "boolean"
+              },
+              "hasAudio": {
+                "default": false,
+                "type": "boolean"
+              },
+              "rotation": {
+                "default": 0,
+                "description": "Display rotation already applied to width/height.",
+                "type": "number"
+              },
+              "videoCodec": {
+                "type": "string"
+              },
+              "audioCodec": {
+                "type": "string"
+              },
+              "sampleRate": {
+                "type": "number"
+              },
+              "alpha": {
+                "type": "boolean"
+              },
+              "size": {
+                "description": "Bytes.",
+                "type": "number"
+              }
+            },
+            "required": [
+              "duration"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "path",
+          "name",
+          "probe"
+        ]
+      }
+    },
+    "tracks": {
+      "default": [],
+      "description": "Index 0 is the bottom layer.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "visual",
+              "audio"
+            ],
+            "description": "visual tracks hold video/image/text/captions/shape/three clips; audio tracks hold audio clips."
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "muted": {
+            "default": false,
+            "type": "boolean"
+          },
+          "hidden": {
+            "default": false,
+            "type": "boolean"
+          },
+          "locked": {
+            "default": false,
+            "type": "boolean"
+          },
+          "clips": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "video"
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "description": "Optional label shown on the timeline.",
+                      "type": "string"
+                    },
+                    "start": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "Timeline start in seconds."
+                    },
+                    "duration": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "description": "Length on the timeline in seconds."
+                    },
+                    "transform": {
+                      "default": {},
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "description": "Centre x in project pixels. Default: frame centre.",
+                          "type": "number"
+                        },
+                        "y": {
+                          "description": "Centre y in project pixels. Default: frame centre (captions: 70% of height).",
+                          "type": "number"
+                        },
+                        "scale": {
+                          "default": 1,
+                          "type": "number"
+                        },
+                        "scaleX": {
+                          "default": 1,
+                          "description": "Multiplied with scale.",
+                          "type": "number"
+                        },
+                        "scaleY": {
+                          "default": 1,
+                          "description": "Multiplied with scale.",
+                          "type": "number"
+                        },
+                        "rotation": {
+                          "default": 0,
+                          "description": "Degrees, clockwise.",
+                          "type": "number"
+                        },
+                        "anchorX": {
+                          "default": 0.5,
+                          "description": "Which point of the element sits at x: 0 = left edge, 0.5 = centre, 1 = right edge.",
+                          "type": "number"
+                        },
+                        "anchorY": {
+                          "default": 0.5,
+                          "description": "Which point of the element sits at y: 0 = top, 0.5 = centre, 1 = bottom.",
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "opacity": {
+                      "default": 1,
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "keyframes": {
+                      "default": {},
+                      "description": "Keyframes per property, clip-relative. Overrides the static value of that property.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "enum": [
+                          "x",
+                          "y",
+                          "scale",
+                          "scaleX",
+                          "scaleY",
+                          "rotation",
+                          "opacity",
+                          "blur",
+                          "brightness",
+                          "contrast",
+                          "saturate",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "t": {
+                              "type": "number",
+                              "minimum": 0,
+                              "description": "Clip-relative time in seconds."
+                            },
+                            "value": {
+                              "type": "number"
+                            },
+                            "easing": {
+                              "default": "easeInOut",
+                              "description": "Easing from this keyframe to the next.",
+                              "type": "string",
+                              "enum": [
+                                "linear",
+                                "easeIn",
+                                "easeOut",
+                                "easeInOut",
+                                "easeOutBack",
+                                "easeInBack",
+                                "easeOutElastic",
+                                "easeOutBounce",
+                                "hold"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "t",
+                            "value"
+                          ]
+                        }
+                      }
+                    },
+                    "animations": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "preset": {
+                            "type": "string",
+                            "enum": [
+                              "fadeIn",
+                              "slideIn",
+                              "popIn",
+                              "zoomIn",
+                              "blurIn",
+                              "riseIn",
+                              "dropIn",
+                              "spinIn",
+                              "wipeIn",
+                              "fadeOut",
+                              "slideOut",
+                              "popOut",
+                              "zoomOut",
+                              "blurOut",
+                              "wipeOut",
+                              "kenBurns",
+                              "float",
+                              "pulse",
+                              "wiggle",
+                              "spin",
+                              "shake",
+                              "typewriter",
+                              "wordByWord",
+                              "wordPop",
+                              "wordRise"
+                            ]
+                          },
+                          "duration": {
+                            "description": "Seconds. Default depends on the preset; loop presets ignore it.",
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "delay": {
+                            "default": 0,
+                            "description": "In-presets: offset after clip start. Out-presets: offset before clip end.",
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "easing": {
+                            "type": "string",
+                            "enum": [
+                              "linear",
+                              "easeIn",
+                              "easeOut",
+                              "easeInOut",
+                              "easeOutBack",
+                              "easeInBack",
+                              "easeOutElastic",
+                              "easeOutBounce",
+                              "hold"
+                            ],
+                            "description": "Easing curve."
+                          },
+                          "direction": {
+                            "type": "string",
+                            "enum": [
+                              "up",
+                              "down",
+                              "left",
+                              "right"
+                            ]
+                          },
+                          "intensity": {
+                            "default": 1,
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "preset"
+                        ]
+                      }
+                    },
+                    "filters": {
+                      "type": "object",
+                      "properties": {
+                        "brightness": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "contrast": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "saturate": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "blur": {
+                          "default": 0,
+                          "description": "Pixels.",
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "grayscale": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "hueRotate": {
+                          "default": 0,
+                          "description": "Degrees.",
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "blendMode": {
+                      "default": "normal",
+                      "type": "string",
+                      "enum": [
+                        "normal",
+                        "multiply",
+                        "screen",
+                        "overlay",
+                        "lighten",
+                        "darken",
+                        "add"
+                      ]
+                    },
+                    "transitionIn": {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "crossfade",
+                            "fadeBlack",
+                            "fadeWhite",
+                            "slide",
+                            "push",
+                            "wipe",
+                            "zoom"
+                          ]
+                        },
+                        "duration": {
+                          "default": 0.5,
+                          "type": "number",
+                          "exclusiveMinimum": 0,
+                          "maximum": 3
+                        },
+                        "direction": {
+                          "type": "string",
+                          "enum": [
+                            "up",
+                            "down",
+                            "left",
+                            "right"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "description": "Transition from the previous clip on the same track into this clip. Starts at this clip's start; the previous clip continues underneath for `duration` (held on its last frame if the source runs out)."
+                    },
+                    "mediaId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "in": {
+                      "default": 0,
+                      "description": "Source time (seconds) of the clip's first frame.",
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "speed": {
+                      "default": 1,
+                      "description": "Playback speed. Source range = in … in + duration·speed.",
+                      "type": "number",
+                      "minimum": 0.1,
+                      "maximum": 10
+                    },
+                    "volume": {
+                      "default": 1,
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 4
+                    },
+                    "muted": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "fadeIn": {
+                      "default": 0,
+                      "description": "Audio fade-in seconds.",
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "fadeOut": {
+                      "default": 0,
+                      "description": "Audio fade-out seconds.",
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "fit": {
+                      "default": "cover",
+                      "type": "string",
+                      "enum": [
+                        "cover",
+                        "contain",
+                        "fill",
+                        "none"
+                      ],
+                      "description": "How the source fits the frame before transform. none = natural pixel size."
+                    },
+                    "crop": {
+                      "type": "object",
+                      "properties": {
+                        "top": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "right": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "bottom": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "left": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      },
+                      "description": "Fractions of the source to cut away on each side."
+                    },
+                    "chromaKey": {
+                      "type": "object",
+                      "properties": {
+                        "color": {
+                          "default": "#00ff00",
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                        },
+                        "similarity": {
+                          "default": 0.35,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "smoothness": {
+                          "default": 0.08,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "spill": {
+                          "default": 0.15,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      },
+                      "description": "Removes a solid background colour (green/blue screen, or cut-out provider output)."
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "id",
+                    "start",
+                    "duration",
+                    "mediaId"
+                  ],
+                  "description": "A video file on a visual track. Its audio plays unless muted."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "audio"
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "description": "Optional label shown on the timeline.",
+                      "type": "string"
+                    },
+                    "start": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "Timeline start in seconds."
+                    },
+                    "duration": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "description": "Length on the timeline in seconds."
+                    },
+                    "mediaId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "in": {
+                      "default": 0,
+                      "description": "Source time (seconds) of the clip's first frame.",
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "speed": {
+                      "default": 1,
+                      "description": "Playback speed. Source range = in … in + duration·speed.",
+                      "type": "number",
+                      "minimum": 0.1,
+                      "maximum": 10
+                    },
+                    "volume": {
+                      "default": 1,
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 4
+                    },
+                    "muted": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "fadeIn": {
+                      "default": 0,
+                      "description": "Audio fade-in seconds.",
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "fadeOut": {
+                      "default": 0,
+                      "description": "Audio fade-out seconds.",
+                      "type": "number",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "id",
+                    "start",
+                    "duration",
+                    "mediaId"
+                  ],
+                  "description": "Audio-only clip (music, voice-over, SFX) on an audio track."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "image"
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "description": "Optional label shown on the timeline.",
+                      "type": "string"
+                    },
+                    "start": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "Timeline start in seconds."
+                    },
+                    "duration": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "description": "Length on the timeline in seconds."
+                    },
+                    "transform": {
+                      "default": {},
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "description": "Centre x in project pixels. Default: frame centre.",
+                          "type": "number"
+                        },
+                        "y": {
+                          "description": "Centre y in project pixels. Default: frame centre (captions: 70% of height).",
+                          "type": "number"
+                        },
+                        "scale": {
+                          "default": 1,
+                          "type": "number"
+                        },
+                        "scaleX": {
+                          "default": 1,
+                          "description": "Multiplied with scale.",
+                          "type": "number"
+                        },
+                        "scaleY": {
+                          "default": 1,
+                          "description": "Multiplied with scale.",
+                          "type": "number"
+                        },
+                        "rotation": {
+                          "default": 0,
+                          "description": "Degrees, clockwise.",
+                          "type": "number"
+                        },
+                        "anchorX": {
+                          "default": 0.5,
+                          "description": "Which point of the element sits at x: 0 = left edge, 0.5 = centre, 1 = right edge.",
+                          "type": "number"
+                        },
+                        "anchorY": {
+                          "default": 0.5,
+                          "description": "Which point of the element sits at y: 0 = top, 0.5 = centre, 1 = bottom.",
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "opacity": {
+                      "default": 1,
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "keyframes": {
+                      "default": {},
+                      "description": "Keyframes per property, clip-relative. Overrides the static value of that property.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "enum": [
+                          "x",
+                          "y",
+                          "scale",
+                          "scaleX",
+                          "scaleY",
+                          "rotation",
+                          "opacity",
+                          "blur",
+                          "brightness",
+                          "contrast",
+                          "saturate",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "t": {
+                              "type": "number",
+                              "minimum": 0,
+                              "description": "Clip-relative time in seconds."
+                            },
+                            "value": {
+                              "type": "number"
+                            },
+                            "easing": {
+                              "default": "easeInOut",
+                              "description": "Easing from this keyframe to the next.",
+                              "type": "string",
+                              "enum": [
+                                "linear",
+                                "easeIn",
+                                "easeOut",
+                                "easeInOut",
+                                "easeOutBack",
+                                "easeInBack",
+                                "easeOutElastic",
+                                "easeOutBounce",
+                                "hold"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "t",
+                            "value"
+                          ]
+                        }
+                      }
+                    },
+                    "animations": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "preset": {
+                            "type": "string",
+                            "enum": [
+                              "fadeIn",
+                              "slideIn",
+                              "popIn",
+                              "zoomIn",
+                              "blurIn",
+                              "riseIn",
+                              "dropIn",
+                              "spinIn",
+                              "wipeIn",
+                              "fadeOut",
+                              "slideOut",
+                              "popOut",
+                              "zoomOut",
+                              "blurOut",
+                              "wipeOut",
+                              "kenBurns",
+                              "float",
+                              "pulse",
+                              "wiggle",
+                              "spin",
+                              "shake",
+                              "typewriter",
+                              "wordByWord",
+                              "wordPop",
+                              "wordRise"
+                            ]
+                          },
+                          "duration": {
+                            "description": "Seconds. Default depends on the preset; loop presets ignore it.",
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "delay": {
+                            "default": 0,
+                            "description": "In-presets: offset after clip start. Out-presets: offset before clip end.",
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "easing": {
+                            "type": "string",
+                            "enum": [
+                              "linear",
+                              "easeIn",
+                              "easeOut",
+                              "easeInOut",
+                              "easeOutBack",
+                              "easeInBack",
+                              "easeOutElastic",
+                              "easeOutBounce",
+                              "hold"
+                            ],
+                            "description": "Easing curve."
+                          },
+                          "direction": {
+                            "type": "string",
+                            "enum": [
+                              "up",
+                              "down",
+                              "left",
+                              "right"
+                            ]
+                          },
+                          "intensity": {
+                            "default": 1,
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "preset"
+                        ]
+                      }
+                    },
+                    "filters": {
+                      "type": "object",
+                      "properties": {
+                        "brightness": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "contrast": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "saturate": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "blur": {
+                          "default": 0,
+                          "description": "Pixels.",
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "grayscale": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "hueRotate": {
+                          "default": 0,
+                          "description": "Degrees.",
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "blendMode": {
+                      "default": "normal",
+                      "type": "string",
+                      "enum": [
+                        "normal",
+                        "multiply",
+                        "screen",
+                        "overlay",
+                        "lighten",
+                        "darken",
+                        "add"
+                      ]
+                    },
+                    "transitionIn": {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "crossfade",
+                            "fadeBlack",
+                            "fadeWhite",
+                            "slide",
+                            "push",
+                            "wipe",
+                            "zoom"
+                          ]
+                        },
+                        "duration": {
+                          "default": 0.5,
+                          "type": "number",
+                          "exclusiveMinimum": 0,
+                          "maximum": 3
+                        },
+                        "direction": {
+                          "type": "string",
+                          "enum": [
+                            "up",
+                            "down",
+                            "left",
+                            "right"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "description": "Transition from the previous clip on the same track into this clip. Starts at this clip's start; the previous clip continues underneath for `duration` (held on its last frame if the source runs out)."
+                    },
+                    "mediaId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "fit": {
+                      "default": "contain",
+                      "type": "string",
+                      "enum": [
+                        "cover",
+                        "contain",
+                        "fill",
+                        "none"
+                      ],
+                      "description": "How the source fits the frame before transform. none = natural pixel size."
+                    },
+                    "crop": {
+                      "type": "object",
+                      "properties": {
+                        "top": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "right": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "bottom": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "left": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      },
+                      "description": "Fractions of the source to cut away on each side."
+                    },
+                    "chromaKey": {
+                      "type": "object",
+                      "properties": {
+                        "color": {
+                          "default": "#00ff00",
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                        },
+                        "similarity": {
+                          "default": 0.35,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "smoothness": {
+                          "default": 0.08,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "spill": {
+                          "default": 0.15,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      },
+                      "description": "Removes a solid background colour (green/blue screen, or cut-out provider output)."
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "id",
+                    "start",
+                    "duration",
+                    "mediaId"
+                  ],
+                  "description": "A still image (png, jpg, webp, svg, gif first frame)."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "text"
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "description": "Optional label shown on the timeline.",
+                      "type": "string"
+                    },
+                    "start": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "Timeline start in seconds."
+                    },
+                    "duration": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "description": "Length on the timeline in seconds."
+                    },
+                    "transform": {
+                      "default": {},
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "description": "Centre x in project pixels. Default: frame centre.",
+                          "type": "number"
+                        },
+                        "y": {
+                          "description": "Centre y in project pixels. Default: frame centre (captions: 70% of height).",
+                          "type": "number"
+                        },
+                        "scale": {
+                          "default": 1,
+                          "type": "number"
+                        },
+                        "scaleX": {
+                          "default": 1,
+                          "description": "Multiplied with scale.",
+                          "type": "number"
+                        },
+                        "scaleY": {
+                          "default": 1,
+                          "description": "Multiplied with scale.",
+                          "type": "number"
+                        },
+                        "rotation": {
+                          "default": 0,
+                          "description": "Degrees, clockwise.",
+                          "type": "number"
+                        },
+                        "anchorX": {
+                          "default": 0.5,
+                          "description": "Which point of the element sits at x: 0 = left edge, 0.5 = centre, 1 = right edge.",
+                          "type": "number"
+                        },
+                        "anchorY": {
+                          "default": 0.5,
+                          "description": "Which point of the element sits at y: 0 = top, 0.5 = centre, 1 = bottom.",
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "opacity": {
+                      "default": 1,
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "keyframes": {
+                      "default": {},
+                      "description": "Keyframes per property, clip-relative. Overrides the static value of that property.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "enum": [
+                          "x",
+                          "y",
+                          "scale",
+                          "scaleX",
+                          "scaleY",
+                          "rotation",
+                          "opacity",
+                          "blur",
+                          "brightness",
+                          "contrast",
+                          "saturate",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "t": {
+                              "type": "number",
+                              "minimum": 0,
+                              "description": "Clip-relative time in seconds."
+                            },
+                            "value": {
+                              "type": "number"
+                            },
+                            "easing": {
+                              "default": "easeInOut",
+                              "description": "Easing from this keyframe to the next.",
+                              "type": "string",
+                              "enum": [
+                                "linear",
+                                "easeIn",
+                                "easeOut",
+                                "easeInOut",
+                                "easeOutBack",
+                                "easeInBack",
+                                "easeOutElastic",
+                                "easeOutBounce",
+                                "hold"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "t",
+                            "value"
+                          ]
+                        }
+                      }
+                    },
+                    "animations": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "preset": {
+                            "type": "string",
+                            "enum": [
+                              "fadeIn",
+                              "slideIn",
+                              "popIn",
+                              "zoomIn",
+                              "blurIn",
+                              "riseIn",
+                              "dropIn",
+                              "spinIn",
+                              "wipeIn",
+                              "fadeOut",
+                              "slideOut",
+                              "popOut",
+                              "zoomOut",
+                              "blurOut",
+                              "wipeOut",
+                              "kenBurns",
+                              "float",
+                              "pulse",
+                              "wiggle",
+                              "spin",
+                              "shake",
+                              "typewriter",
+                              "wordByWord",
+                              "wordPop",
+                              "wordRise"
+                            ]
+                          },
+                          "duration": {
+                            "description": "Seconds. Default depends on the preset; loop presets ignore it.",
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "delay": {
+                            "default": 0,
+                            "description": "In-presets: offset after clip start. Out-presets: offset before clip end.",
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "easing": {
+                            "type": "string",
+                            "enum": [
+                              "linear",
+                              "easeIn",
+                              "easeOut",
+                              "easeInOut",
+                              "easeOutBack",
+                              "easeInBack",
+                              "easeOutElastic",
+                              "easeOutBounce",
+                              "hold"
+                            ],
+                            "description": "Easing curve."
+                          },
+                          "direction": {
+                            "type": "string",
+                            "enum": [
+                              "up",
+                              "down",
+                              "left",
+                              "right"
+                            ]
+                          },
+                          "intensity": {
+                            "default": 1,
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "preset"
+                        ]
+                      }
+                    },
+                    "filters": {
+                      "type": "object",
+                      "properties": {
+                        "brightness": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "contrast": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "saturate": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "blur": {
+                          "default": 0,
+                          "description": "Pixels.",
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "grayscale": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "hueRotate": {
+                          "default": 0,
+                          "description": "Degrees.",
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "blendMode": {
+                      "default": "normal",
+                      "type": "string",
+                      "enum": [
+                        "normal",
+                        "multiply",
+                        "screen",
+                        "overlay",
+                        "lighten",
+                        "darken",
+                        "add"
+                      ]
+                    },
+                    "transitionIn": {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "crossfade",
+                            "fadeBlack",
+                            "fadeWhite",
+                            "slide",
+                            "push",
+                            "wipe",
+                            "zoom"
+                          ]
+                        },
+                        "duration": {
+                          "default": 0.5,
+                          "type": "number",
+                          "exclusiveMinimum": 0,
+                          "maximum": 3
+                        },
+                        "direction": {
+                          "type": "string",
+                          "enum": [
+                            "up",
+                            "down",
+                            "left",
+                            "right"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "description": "Transition from the previous clip on the same track into this clip. Starts at this clip's start; the previous clip continues underneath for `duration` (held on its last frame if the source runs out)."
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "Text; use \\n for line breaks."
+                    },
+                    "style": {
+                      "default": {},
+                      "type": "object",
+                      "properties": {
+                        "preset": {
+                          "description": "Name of a text style preset; its values apply under the fields set here.",
+                          "type": "string"
+                        },
+                        "fontFamily": {
+                          "type": "string"
+                        },
+                        "fontWeight": {
+                          "type": "integer",
+                          "minimum": 100,
+                          "maximum": 900
+                        },
+                        "fontSize": {
+                          "description": "Project pixels.",
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "color": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                        },
+                        "align": {
+                          "type": "string",
+                          "enum": [
+                            "left",
+                            "center",
+                            "right"
+                          ]
+                        },
+                        "lineHeight": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "letterSpacing": {
+                          "description": "Extra pixels between characters.",
+                          "type": "number"
+                        },
+                        "uppercase": {
+                          "type": "boolean"
+                        },
+                        "italic": {
+                          "type": "boolean"
+                        },
+                        "maxWidth": {
+                          "description": "Wrap width in pixels. Default 88% of frame width.",
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "stroke": {
+                          "type": "object",
+                          "properties": {
+                            "color": {
+                              "default": "#000000",
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                            },
+                            "width": {
+                              "default": 6,
+                              "type": "number",
+                              "minimum": 0
+                            }
+                          }
+                        },
+                        "shadow": {
+                          "type": "object",
+                          "properties": {
+                            "color": {
+                              "default": "rgba(0,0,0,0.5)",
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                            },
+                            "blur": {
+                              "default": 10,
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "x": {
+                              "default": 0,
+                              "type": "number"
+                            },
+                            "y": {
+                              "default": 4,
+                              "type": "number"
+                            }
+                          }
+                        },
+                        "background": {
+                          "type": "object",
+                          "properties": {
+                            "color": {
+                              "default": "rgba(0,0,0,0.6)",
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                            },
+                            "padding": {
+                              "default": 16,
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "radius": {
+                              "default": 12,
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "mode": {
+                              "default": "box",
+                              "description": "box: one box around all lines; lines: a pill per line.",
+                              "type": "string",
+                              "enum": [
+                                "box",
+                                "lines"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "id",
+                    "start",
+                    "duration",
+                    "text"
+                  ],
+                  "description": "Styled, animatable text."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "captions"
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "description": "Optional label shown on the timeline.",
+                      "type": "string"
+                    },
+                    "start": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "Timeline start in seconds."
+                    },
+                    "duration": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "description": "Length on the timeline in seconds."
+                    },
+                    "transform": {
+                      "default": {},
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "description": "Centre x in project pixels. Default: frame centre.",
+                          "type": "number"
+                        },
+                        "y": {
+                          "description": "Centre y in project pixels. Default: frame centre (captions: 70% of height).",
+                          "type": "number"
+                        },
+                        "scale": {
+                          "default": 1,
+                          "type": "number"
+                        },
+                        "scaleX": {
+                          "default": 1,
+                          "description": "Multiplied with scale.",
+                          "type": "number"
+                        },
+                        "scaleY": {
+                          "default": 1,
+                          "description": "Multiplied with scale.",
+                          "type": "number"
+                        },
+                        "rotation": {
+                          "default": 0,
+                          "description": "Degrees, clockwise.",
+                          "type": "number"
+                        },
+                        "anchorX": {
+                          "default": 0.5,
+                          "description": "Which point of the element sits at x: 0 = left edge, 0.5 = centre, 1 = right edge.",
+                          "type": "number"
+                        },
+                        "anchorY": {
+                          "default": 0.5,
+                          "description": "Which point of the element sits at y: 0 = top, 0.5 = centre, 1 = bottom.",
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "opacity": {
+                      "default": 1,
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "keyframes": {
+                      "default": {},
+                      "description": "Keyframes per property, clip-relative. Overrides the static value of that property.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "enum": [
+                          "x",
+                          "y",
+                          "scale",
+                          "scaleX",
+                          "scaleY",
+                          "rotation",
+                          "opacity",
+                          "blur",
+                          "brightness",
+                          "contrast",
+                          "saturate",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "t": {
+                              "type": "number",
+                              "minimum": 0,
+                              "description": "Clip-relative time in seconds."
+                            },
+                            "value": {
+                              "type": "number"
+                            },
+                            "easing": {
+                              "default": "easeInOut",
+                              "description": "Easing from this keyframe to the next.",
+                              "type": "string",
+                              "enum": [
+                                "linear",
+                                "easeIn",
+                                "easeOut",
+                                "easeInOut",
+                                "easeOutBack",
+                                "easeInBack",
+                                "easeOutElastic",
+                                "easeOutBounce",
+                                "hold"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "t",
+                            "value"
+                          ]
+                        }
+                      }
+                    },
+                    "animations": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "preset": {
+                            "type": "string",
+                            "enum": [
+                              "fadeIn",
+                              "slideIn",
+                              "popIn",
+                              "zoomIn",
+                              "blurIn",
+                              "riseIn",
+                              "dropIn",
+                              "spinIn",
+                              "wipeIn",
+                              "fadeOut",
+                              "slideOut",
+                              "popOut",
+                              "zoomOut",
+                              "blurOut",
+                              "wipeOut",
+                              "kenBurns",
+                              "float",
+                              "pulse",
+                              "wiggle",
+                              "spin",
+                              "shake",
+                              "typewriter",
+                              "wordByWord",
+                              "wordPop",
+                              "wordRise"
+                            ]
+                          },
+                          "duration": {
+                            "description": "Seconds. Default depends on the preset; loop presets ignore it.",
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "delay": {
+                            "default": 0,
+                            "description": "In-presets: offset after clip start. Out-presets: offset before clip end.",
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "easing": {
+                            "type": "string",
+                            "enum": [
+                              "linear",
+                              "easeIn",
+                              "easeOut",
+                              "easeInOut",
+                              "easeOutBack",
+                              "easeInBack",
+                              "easeOutElastic",
+                              "easeOutBounce",
+                              "hold"
+                            ],
+                            "description": "Easing curve."
+                          },
+                          "direction": {
+                            "type": "string",
+                            "enum": [
+                              "up",
+                              "down",
+                              "left",
+                              "right"
+                            ]
+                          },
+                          "intensity": {
+                            "default": 1,
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "preset"
+                        ]
+                      }
+                    },
+                    "filters": {
+                      "type": "object",
+                      "properties": {
+                        "brightness": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "contrast": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "saturate": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "blur": {
+                          "default": 0,
+                          "description": "Pixels.",
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "grayscale": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "hueRotate": {
+                          "default": 0,
+                          "description": "Degrees.",
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "blendMode": {
+                      "default": "normal",
+                      "type": "string",
+                      "enum": [
+                        "normal",
+                        "multiply",
+                        "screen",
+                        "overlay",
+                        "lighten",
+                        "darken",
+                        "add"
+                      ]
+                    },
+                    "transitionIn": {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "crossfade",
+                            "fadeBlack",
+                            "fadeWhite",
+                            "slide",
+                            "push",
+                            "wipe",
+                            "zoom"
+                          ]
+                        },
+                        "duration": {
+                          "default": 0.5,
+                          "type": "number",
+                          "exclusiveMinimum": 0,
+                          "maximum": 3
+                        },
+                        "direction": {
+                          "type": "string",
+                          "enum": [
+                            "up",
+                            "down",
+                            "left",
+                            "right"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "description": "Transition from the previous clip on the same track into this clip. Starts at this clip's start; the previous clip continues underneath for `duration` (held on its last frame if the source runs out)."
+                    },
+                    "words": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "text": {
+                            "type": "string"
+                          },
+                          "start": {
+                            "type": "number",
+                            "minimum": 0,
+                            "description": "Clip-relative seconds."
+                          },
+                          "end": {
+                            "type": "number",
+                            "minimum": 0,
+                            "description": "Clip-relative seconds."
+                          },
+                          "page": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991,
+                            "description": "Words with the same page are shown together."
+                          },
+                          "sourceWordId": {
+                            "description": "Transcript word this came from.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text",
+                          "start",
+                          "end",
+                          "page"
+                        ]
+                      }
+                    },
+                    "style": {
+                      "default": {},
+                      "type": "object",
+                      "properties": {
+                        "preset": {
+                          "description": "Name of a text style preset; its values apply under the fields set here.",
+                          "type": "string"
+                        },
+                        "fontFamily": {
+                          "type": "string"
+                        },
+                        "fontWeight": {
+                          "type": "integer",
+                          "minimum": 100,
+                          "maximum": 900
+                        },
+                        "fontSize": {
+                          "description": "Project pixels.",
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "color": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                        },
+                        "align": {
+                          "type": "string",
+                          "enum": [
+                            "left",
+                            "center",
+                            "right"
+                          ]
+                        },
+                        "lineHeight": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "letterSpacing": {
+                          "description": "Extra pixels between characters.",
+                          "type": "number"
+                        },
+                        "uppercase": {
+                          "type": "boolean"
+                        },
+                        "italic": {
+                          "type": "boolean"
+                        },
+                        "maxWidth": {
+                          "description": "Wrap width in pixels. Default 88% of frame width.",
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "stroke": {
+                          "type": "object",
+                          "properties": {
+                            "color": {
+                              "default": "#000000",
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                            },
+                            "width": {
+                              "default": 6,
+                              "type": "number",
+                              "minimum": 0
+                            }
+                          }
+                        },
+                        "shadow": {
+                          "type": "object",
+                          "properties": {
+                            "color": {
+                              "default": "rgba(0,0,0,0.5)",
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                            },
+                            "blur": {
+                              "default": 10,
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "x": {
+                              "default": 0,
+                              "type": "number"
+                            },
+                            "y": {
+                              "default": 4,
+                              "type": "number"
+                            }
+                          }
+                        },
+                        "background": {
+                          "type": "object",
+                          "properties": {
+                            "color": {
+                              "default": "rgba(0,0,0,0.6)",
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                            },
+                            "padding": {
+                              "default": 16,
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "radius": {
+                              "default": 12,
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "mode": {
+                              "default": "box",
+                              "description": "box: one box around all lines; lines: a pill per line.",
+                              "type": "string",
+                              "enum": [
+                                "box",
+                                "lines"
+                              ]
+                            }
+                          }
+                        },
+                        "mode": {
+                          "description": "subtitle: plain page; karaoke: spoken words light up; wordPop: active word pops; highlight: box behind active word; oneWord: one word at a time.",
+                          "type": "string",
+                          "enum": [
+                            "subtitle",
+                            "karaoke",
+                            "wordPop",
+                            "highlight",
+                            "oneWord"
+                          ]
+                        },
+                        "activeColor": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                        },
+                        "activeBackground": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                        },
+                        "maxWordsPerPage": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 20
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "id",
+                    "start",
+                    "duration"
+                  ],
+                  "description": "Captions built from words. Generate with captions.generate; fix text with captions.editWord."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "shape"
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "description": "Optional label shown on the timeline.",
+                      "type": "string"
+                    },
+                    "start": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "Timeline start in seconds."
+                    },
+                    "duration": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "description": "Length on the timeline in seconds."
+                    },
+                    "transform": {
+                      "default": {},
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "description": "Centre x in project pixels. Default: frame centre.",
+                          "type": "number"
+                        },
+                        "y": {
+                          "description": "Centre y in project pixels. Default: frame centre (captions: 70% of height).",
+                          "type": "number"
+                        },
+                        "scale": {
+                          "default": 1,
+                          "type": "number"
+                        },
+                        "scaleX": {
+                          "default": 1,
+                          "description": "Multiplied with scale.",
+                          "type": "number"
+                        },
+                        "scaleY": {
+                          "default": 1,
+                          "description": "Multiplied with scale.",
+                          "type": "number"
+                        },
+                        "rotation": {
+                          "default": 0,
+                          "description": "Degrees, clockwise.",
+                          "type": "number"
+                        },
+                        "anchorX": {
+                          "default": 0.5,
+                          "description": "Which point of the element sits at x: 0 = left edge, 0.5 = centre, 1 = right edge.",
+                          "type": "number"
+                        },
+                        "anchorY": {
+                          "default": 0.5,
+                          "description": "Which point of the element sits at y: 0 = top, 0.5 = centre, 1 = bottom.",
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "opacity": {
+                      "default": 1,
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "keyframes": {
+                      "default": {},
+                      "description": "Keyframes per property, clip-relative. Overrides the static value of that property.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "enum": [
+                          "x",
+                          "y",
+                          "scale",
+                          "scaleX",
+                          "scaleY",
+                          "rotation",
+                          "opacity",
+                          "blur",
+                          "brightness",
+                          "contrast",
+                          "saturate",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "t": {
+                              "type": "number",
+                              "minimum": 0,
+                              "description": "Clip-relative time in seconds."
+                            },
+                            "value": {
+                              "type": "number"
+                            },
+                            "easing": {
+                              "default": "easeInOut",
+                              "description": "Easing from this keyframe to the next.",
+                              "type": "string",
+                              "enum": [
+                                "linear",
+                                "easeIn",
+                                "easeOut",
+                                "easeInOut",
+                                "easeOutBack",
+                                "easeInBack",
+                                "easeOutElastic",
+                                "easeOutBounce",
+                                "hold"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "t",
+                            "value"
+                          ]
+                        }
+                      }
+                    },
+                    "animations": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "preset": {
+                            "type": "string",
+                            "enum": [
+                              "fadeIn",
+                              "slideIn",
+                              "popIn",
+                              "zoomIn",
+                              "blurIn",
+                              "riseIn",
+                              "dropIn",
+                              "spinIn",
+                              "wipeIn",
+                              "fadeOut",
+                              "slideOut",
+                              "popOut",
+                              "zoomOut",
+                              "blurOut",
+                              "wipeOut",
+                              "kenBurns",
+                              "float",
+                              "pulse",
+                              "wiggle",
+                              "spin",
+                              "shake",
+                              "typewriter",
+                              "wordByWord",
+                              "wordPop",
+                              "wordRise"
+                            ]
+                          },
+                          "duration": {
+                            "description": "Seconds. Default depends on the preset; loop presets ignore it.",
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "delay": {
+                            "default": 0,
+                            "description": "In-presets: offset after clip start. Out-presets: offset before clip end.",
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "easing": {
+                            "type": "string",
+                            "enum": [
+                              "linear",
+                              "easeIn",
+                              "easeOut",
+                              "easeInOut",
+                              "easeOutBack",
+                              "easeInBack",
+                              "easeOutElastic",
+                              "easeOutBounce",
+                              "hold"
+                            ],
+                            "description": "Easing curve."
+                          },
+                          "direction": {
+                            "type": "string",
+                            "enum": [
+                              "up",
+                              "down",
+                              "left",
+                              "right"
+                            ]
+                          },
+                          "intensity": {
+                            "default": 1,
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "preset"
+                        ]
+                      }
+                    },
+                    "filters": {
+                      "type": "object",
+                      "properties": {
+                        "brightness": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "contrast": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "saturate": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "blur": {
+                          "default": 0,
+                          "description": "Pixels.",
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "grayscale": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "hueRotate": {
+                          "default": 0,
+                          "description": "Degrees.",
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "blendMode": {
+                      "default": "normal",
+                      "type": "string",
+                      "enum": [
+                        "normal",
+                        "multiply",
+                        "screen",
+                        "overlay",
+                        "lighten",
+                        "darken",
+                        "add"
+                      ]
+                    },
+                    "transitionIn": {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "crossfade",
+                            "fadeBlack",
+                            "fadeWhite",
+                            "slide",
+                            "push",
+                            "wipe",
+                            "zoom"
+                          ]
+                        },
+                        "duration": {
+                          "default": 0.5,
+                          "type": "number",
+                          "exclusiveMinimum": 0,
+                          "maximum": 3
+                        },
+                        "direction": {
+                          "type": "string",
+                          "enum": [
+                            "up",
+                            "down",
+                            "left",
+                            "right"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "description": "Transition from the previous clip on the same track into this clip. Starts at this clip's start; the previous clip continues underneath for `duration` (held on its last frame if the source runs out)."
+                    },
+                    "shape": {
+                      "type": "string",
+                      "enum": [
+                        "rect",
+                        "ellipse",
+                        "line",
+                        "progress"
+                      ],
+                      "description": "progress: a bar that fills left→right over the clip."
+                    },
+                    "width": {
+                      "default": 400,
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "height": {
+                      "default": 400,
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "fill": {
+                      "default": "#ffffff",
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                    },
+                    "gradient": {
+                      "type": "object",
+                      "properties": {
+                        "from": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                        },
+                        "to": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                        },
+                        "angle": {
+                          "default": 90,
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "from",
+                        "to"
+                      ]
+                    },
+                    "stroke": {
+                      "type": "object",
+                      "properties": {
+                        "color": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+                        },
+                        "width": {
+                          "type": "number",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "color",
+                        "width"
+                      ]
+                    },
+                    "radius": {
+                      "default": 0,
+                      "type": "number",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "id",
+                    "start",
+                    "duration",
+                    "shape"
+                  ],
+                  "description": "Vector shape for small motion graphics."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "three"
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "description": "Optional label shown on the timeline.",
+                      "type": "string"
+                    },
+                    "start": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "Timeline start in seconds."
+                    },
+                    "duration": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "description": "Length on the timeline in seconds."
+                    },
+                    "transform": {
+                      "default": {},
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "description": "Centre x in project pixels. Default: frame centre.",
+                          "type": "number"
+                        },
+                        "y": {
+                          "description": "Centre y in project pixels. Default: frame centre (captions: 70% of height).",
+                          "type": "number"
+                        },
+                        "scale": {
+                          "default": 1,
+                          "type": "number"
+                        },
+                        "scaleX": {
+                          "default": 1,
+                          "description": "Multiplied with scale.",
+                          "type": "number"
+                        },
+                        "scaleY": {
+                          "default": 1,
+                          "description": "Multiplied with scale.",
+                          "type": "number"
+                        },
+                        "rotation": {
+                          "default": 0,
+                          "description": "Degrees, clockwise.",
+                          "type": "number"
+                        },
+                        "anchorX": {
+                          "default": 0.5,
+                          "description": "Which point of the element sits at x: 0 = left edge, 0.5 = centre, 1 = right edge.",
+                          "type": "number"
+                        },
+                        "anchorY": {
+                          "default": 0.5,
+                          "description": "Which point of the element sits at y: 0 = top, 0.5 = centre, 1 = bottom.",
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "opacity": {
+                      "default": 1,
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "keyframes": {
+                      "default": {},
+                      "description": "Keyframes per property, clip-relative. Overrides the static value of that property.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "enum": [
+                          "x",
+                          "y",
+                          "scale",
+                          "scaleX",
+                          "scaleY",
+                          "rotation",
+                          "opacity",
+                          "blur",
+                          "brightness",
+                          "contrast",
+                          "saturate",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "t": {
+                              "type": "number",
+                              "minimum": 0,
+                              "description": "Clip-relative time in seconds."
+                            },
+                            "value": {
+                              "type": "number"
+                            },
+                            "easing": {
+                              "default": "easeInOut",
+                              "description": "Easing from this keyframe to the next.",
+                              "type": "string",
+                              "enum": [
+                                "linear",
+                                "easeIn",
+                                "easeOut",
+                                "easeInOut",
+                                "easeOutBack",
+                                "easeInBack",
+                                "easeOutElastic",
+                                "easeOutBounce",
+                                "hold"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "t",
+                            "value"
+                          ]
+                        }
+                      }
+                    },
+                    "animations": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "preset": {
+                            "type": "string",
+                            "enum": [
+                              "fadeIn",
+                              "slideIn",
+                              "popIn",
+                              "zoomIn",
+                              "blurIn",
+                              "riseIn",
+                              "dropIn",
+                              "spinIn",
+                              "wipeIn",
+                              "fadeOut",
+                              "slideOut",
+                              "popOut",
+                              "zoomOut",
+                              "blurOut",
+                              "wipeOut",
+                              "kenBurns",
+                              "float",
+                              "pulse",
+                              "wiggle",
+                              "spin",
+                              "shake",
+                              "typewriter",
+                              "wordByWord",
+                              "wordPop",
+                              "wordRise"
+                            ]
+                          },
+                          "duration": {
+                            "description": "Seconds. Default depends on the preset; loop presets ignore it.",
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "delay": {
+                            "default": 0,
+                            "description": "In-presets: offset after clip start. Out-presets: offset before clip end.",
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "easing": {
+                            "type": "string",
+                            "enum": [
+                              "linear",
+                              "easeIn",
+                              "easeOut",
+                              "easeInOut",
+                              "easeOutBack",
+                              "easeInBack",
+                              "easeOutElastic",
+                              "easeOutBounce",
+                              "hold"
+                            ],
+                            "description": "Easing curve."
+                          },
+                          "direction": {
+                            "type": "string",
+                            "enum": [
+                              "up",
+                              "down",
+                              "left",
+                              "right"
+                            ]
+                          },
+                          "intensity": {
+                            "default": 1,
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "preset"
+                        ]
+                      }
+                    },
+                    "filters": {
+                      "type": "object",
+                      "properties": {
+                        "brightness": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "contrast": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "saturate": {
+                          "default": 1,
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "blur": {
+                          "default": 0,
+                          "description": "Pixels.",
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "grayscale": {
+                          "default": 0,
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "hueRotate": {
+                          "default": 0,
+                          "description": "Degrees.",
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "blendMode": {
+                      "default": "normal",
+                      "type": "string",
+                      "enum": [
+                        "normal",
+                        "multiply",
+                        "screen",
+                        "overlay",
+                        "lighten",
+                        "darken",
+                        "add"
+                      ]
+                    },
+                    "transitionIn": {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "crossfade",
+                            "fadeBlack",
+                            "fadeWhite",
+                            "slide",
+                            "push",
+                            "wipe",
+                            "zoom"
+                          ]
+                        },
+                        "duration": {
+                          "default": 0.5,
+                          "type": "number",
+                          "exclusiveMinimum": 0,
+                          "maximum": 3
+                        },
+                        "direction": {
+                          "type": "string",
+                          "enum": [
+                            "up",
+                            "down",
+                            "left",
+                            "right"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "description": "Transition from the previous clip on the same track into this clip. Starts at this clip's start; the previous clip continues underneath for `duration` (held on its last frame if the source runs out)."
+                    },
+                    "scene": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "\"builtin:<name>\" or a project path like \"scenes/logo.js\"."
+                    },
+                    "params": {
+                      "default": {},
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "id",
+                    "start",
+                    "duration",
+                    "scene"
+                  ],
+                  "description": "A Three.js scene rendered as a full-frame transparent layer; a pure function of clip time."
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ]
+      }
+    },
+    "markers": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "t": {
+            "type": "number",
+            "minimum": 0
+          },
+          "label": {
+            "default": "",
+            "type": "string"
+          },
+          "color": {
+            "type": "string",
+            "minLength": 1,
+            "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+          }
+        },
+        "required": [
+          "id",
+          "t"
+        ]
+      }
+    }
+  },
+  "required": [
+    "format",
+    "version",
+    "id",
+    "settings"
+  ]
+}

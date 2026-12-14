@@ -202,10 +202,10 @@ function ElementsTab() {
       </div>
       <h4>{strings.elements.shapes}</h4>
       <div className="preset-grid">
-        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'rect', width: W * 0.6, height: H * 0.12, radius: 24, fill: '#111111cc', animations: [{ preset: 'popIn' }] })}><span className="shape-ico rect" /><span className="preset-name">Box</span></button>
-        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'ellipse', width: 320, height: 320, fill: '#FFE600', animations: [{ preset: 'popIn' }, { preset: 'pulse' }] })}><span className="shape-ico ellipse" /><span className="preset-name">Circle</span></button>
-        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'line', width: W * 0.5, height: 8, fill: '#ffffff', animations: [{ preset: 'wipeIn' }] })}><span className="shape-ico line" /><span className="preset-name">Line</span></button>
-        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'progress', width: W, height: 12, fill: '#FFE600', transform: { y: H - 6 }, duration: Math.max(1, (() => { const d = Math.max(0, ...project.tracks.flatMap((t) => t.clips.map(clipEnd))); return d || 3; })()) })}><span className="shape-ico progress" /><span className="preset-name">Progress</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'rect', width: W * 0.6, height: H * 0.12, radius: 24, fill: '#111111cc', animations: [{ preset: 'popIn' }] })}><span className="shape-ico rect" /><span className="preset-name">{strings.shapes.box}</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'ellipse', width: 320, height: 320, fill: '#FFE600', animations: [{ preset: 'popIn' }, { preset: 'pulse' }] })}><span className="shape-ico ellipse" /><span className="preset-name">{strings.shapes.circle}</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'line', width: W * 0.5, height: 8, fill: '#ffffff', animations: [{ preset: 'wipeIn' }] })}><span className="shape-ico line" /><span className="preset-name">{strings.shapes.line}</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'progress', width: W, height: 12, fill: '#FFE600', transform: { y: H - 6 }, duration: Math.max(1, (() => { const d = Math.max(0, ...project.tracks.flatMap((t) => t.clips.map(clipEnd))); return d || 3; })()) })}><span className="shape-ico progress" /><span className="preset-name">{strings.shapes.progress}</span></button>
       </div>
       <h4>{strings.elements.scenes}</h4>
       <div className="preset-list">

@@ -101,7 +101,7 @@ export function ExportDialog() {
               </div>
             )}
             <footer>
-              {job.status !== 'running' && <button className="btn ghost" onClick={() => setJobId(null)}>Export again</button>}
+              {job.status !== 'running' && <button className="btn ghost" onClick={() => setJobId(null)}>{E.again}</button>}
               {job.status === 'done' && job.result && (
                 <a className="btn primary" href={`/project-files/exports/${encodeURIComponent(job.result.file.split(/[\\/]/).pop()!)}`} download data-testid="export-download">{E.open}</a>
               )}

@@ -14,7 +14,7 @@ export async function getBrowser(): Promise<Browser> {
   if (!browserPromise) {
     browserPromise = launch().catch((e) => {
       browserPromise = null;
-      throw new Error(`Could not start Chromium for rendering: ${(e as Error).message.split('\n')[0]}\nInstall it with \`npx playwright install chromium\` or set LYNK_CHROMIUM_PATH.`);
+      throw new Error(`Could not start Chromium for rendering: ${(e as Error).message.split('\n')[0]}\nInstall it with \`pnpm setup:browser\` or set LYNK_CHROMIUM_PATH to a Chrome/Chromium binary.`);
     });
   }
   return browserPromise;

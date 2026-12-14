@@ -1,0 +1,146 @@
+# Lynk Motion
+
+Lynk Motion is a video editor for short social content: reels, TikToks, Shorts and LinkedIn clips. It contains no AI. It is built so an AI agent can open a project, understand it from text, and make good edits straight away, while people keep a normal editor with a timeline, a viewer and a transcript they can correct by hand.
+
+The idea behind it: **the edit is data**.
+
+- A project is a folder with one readable `project.json`. Its schema is strict and documented in [docs/reference](docs/reference/).
+- Media is analysed once on import into text an agent can read: a word-level transcript, silences, scene changes, loudness.
+- Every change goes through the same small set of validated operations, whether it comes from a mouse drag in the studio, the CLI, the MCP server or HTTP. A batch of operations is atomic and is one undo step. Errors name the failing op, the field and a fix.
+- An agent never has to watch the video. It reads the context, applies ops, renders a still or a contact sheet to check its work, and exports.
+
+What you can make with it in v0.1:
+
+- Jump cuts: remove silences in one op, or cut by deleting words from the transcript.
+- Captions from the transcript in six styles (word pop, karaoke, highlight box, one word at a time, plain subtitles, minimal), editable word by word.
+- Animated text, images and shapes: keyframes on position, scale, rotation, opacity and filters, plus 25 animation presets and seven transitions.
+- Motion-graphic templates: lower third, title card, call to action, progress bar, highlight box.
+- Three.js scenes as clips, built in or your own file.
+- Unlimited video and audio tracks, chroma key, and people cut-out through remove.bg (images) or Replicate video matting.
+- H.264 exports tuned per platform: TikTok, Instagram Reels and Feed, YouTube Shorts and YouTube, LinkedIn, X, WhatsApp. Loudness is normalised to −14 LUFS.
+
+## Requirements
+
+- Node.js 22 or newer and pnpm 10 (`corepack enable` gives you pnpm).
+- FFmpeg 6 or newer with libx264 on your `PATH`, or set `LYNK_FFMPEG` and `LYNK_FFPROBE`.
+- Chromium for rendering exports and stills: run `pnpm setup:browser` once, or point `LYNK_CHROMIUM_PATH` at a Chrome or Chromium binary.
+- For transcription, one of: local whisper.cpp (`pip install pywhispercpp`, or `LYNK_WHISPER_BIN` + `LYNK_WHISPER_MODEL`), or an API key for OpenAI, Deepgram or ElevenLabs. You can also import an existing `.srt`, `.vtt` or `.json` transcript.
+
+## Quick start
+
+```bash
+git clone https://github.com/studiolynknl/lynkmotion.git
+cd lynkmotion
+pnpm install
+pnpm setup:browser
+pnpm build
+```
+
+`pnpm build` builds the studio UI, which is also the page that renders export frames. The Node code runs from TypeScript source; it has no build step.
+
+Create a project, bring in a video and transcribe it:
+
+```bash
+pnpm lynk init my-reel --name "My first reel"
+pnpm lynk import my-reel ~/Videos/talking-head.mp4
+pnpm lynk transcribe my-reel all
+```
+
+Open the studio (http://127.0.0.1:4310):
+
+```bash
+pnpm lynk studio my-reel
+```
+
+Or let an agent work on it. Read the project the way an agent does:
+
+```bash
+pnpm lynk context my-reel --words
+```
+
+To use the CLI as plain `lynk`, link it once with `pnpm link --global` from `apps/cli`, or add an alias for `node <repo>/apps/cli/bin/lynk.mjs`. The examples below use `lynk`.
+
+[examples/build-a-reel.sh](examples/build-a-reel.sh) goes from a raw video to a captioned, cut and exported reel with the CLI alone.
+
+## Using it with an AI agent
+
+Agents can use Lynk Motion through MCP or through the CLI. Start with [AGENTS.md](AGENTS.md): it explains the workflow, the tools and the rules, and it links the [editing playbook](docs/agents/editing-playbook.md) with worked examples of good social edits.
+
+To add the MCP server to Claude Code:
+
+```bash
+claude mcp add lynk -- node /absolute/path/to/lynkmotion/apps/cli/bin/lynk.mjs mcp /absolute/path/to/my-reel
+```
+
+Other MCP clients take the same command: `node apps/cli/bin/lynk.mjs mcp [project-dir]` over stdio.
+
+When the studio is open, edits from an agent appear in it live, and you can undo them there. The undo history is shared between the studio, the CLI and MCP.
+
+## CLI
+
+| command | what it does |
+|---|---|
+| `lynk init <dir>` | Create a project folder (`--name`, `--width`, `--height`, `--fps`). |
+| `lynk import <dir> <files...>` | Copy media in, probe it and analyse it: proxy, filmstrip, waveform, silences, scene changes, loudness. |
+| `lynk analyze <dir> [mediaId]` | Run the media analysis again. |
+| `lynk transcribe <dir> <mediaId\|all>` | Word-level transcript (`--provider`, `--language`), or import one with `--from file.srt`. |
+| `lynk context <dir>` | Compact Markdown overview of the project for an LLM. `--words` lists every word id. |
+| `lynk project <dir>` | Print `project.json`. |
+| `lynk ops <dir> '<json>'` | Apply an atomic batch of ops. Also `--file ops.json` or `-` for stdin. |
+| `lynk undo <dir>` / `lynk redo <dir>` | Undo or redo the last batch. |
+| `lynk frame <dir> <time>` | Render one frame as PNG, exactly as the export will look. |
+| `lynk sheet <dir>` | Contact sheet: a grid of frames with timecodes. |
+| `lynk export <dir>` | Render and encode an MP4 (`--preset`, `--quality`, `--target-size`, `--range`, `-o`). |
+| `lynk cutout <dir> <mediaId>` | Cut out the subject of an image or video through an API and import the result. |
+| `lynk validate <dir>` | Check `project.json` against the schema and the timeline rules. |
+| `lynk reference [section]` | The schema and ops reference, generated from the code. |
+| `lynk presets` | Export platforms and quality levels. |
+| `lynk providers` | Which transcription and cut-out providers are configured. |
+| `lynk studio [dir]` | Open the editor in your browser, with live sync. |
+| `lynk mcp [dir]` | Run the MCP server on stdio. |
+
+Most commands take `--json` for machine-readable output. Times can be written as seconds (`1.5`), `"1.5s"`, a timecode (`"00:00:01:15"`) or `"m:ss.s"`.
+
+## Export
+
+Exports are H.264 High profile, yuv420p, tagged BT.709, AAC-LC 48 kHz, with `+faststart` so the video starts playing before it has fully downloaded. The encoder runs x264 `preset slow` with a quality target (CRF) and a bitrate cap, so simple footage gets a small file and busy footage keeps its detail:
+
+| quality | CRF | max bitrate at 1080p30 |
+|---|---|---|
+| `small` | 23 | 5 Mb/s |
+| `balanced` (default) | 20 | 8 Mb/s |
+| `high` | 18 | 12 Mb/s |
+
+The cap scales with resolution and frame rate. `--target-size 15` runs a two-pass encode that lands under 15 MB, which the `whatsapp` preset does by default. Frames are rendered by the same compositor that draws the studio preview, in parallel headless Chromium workers, and the audio is mixed and loudness-normalised by FFmpeg.
+
+## Providers and keys
+
+| purpose | provider | configure with |
+|---|---|---|
+| transcription | whisper.cpp (local, offline) | `pip install pywhispercpp`, or `LYNK_WHISPER_BIN` + `LYNK_WHISPER_MODEL` |
+| transcription | OpenAI | `OPENAI_API_KEY` (optional `OPENAI_BASE_URL`) |
+| transcription | Deepgram | `DEEPGRAM_API_KEY` |
+| transcription | ElevenLabs Scribe | `ELEVENLABS_API_KEY` |
+| image cut-out | remove.bg | `REMOVEBG_API_KEY` |
+| video cut-out | Replicate video matting | `REPLICATE_API_TOKEN` + `LYNK_REPLICATE_MATTING_VERSION` |
+
+`LYNK_TRANSCRIBE_PROVIDER` picks the default transcription provider. Media is only sent to a provider when you ask for transcription or cut-out with it.
+
+## Repository layout
+
+```
+packages/core       schema, ops, captions, transcript mapping, context and reference (pure TypeScript)
+packages/renderer   frame evaluation and the Canvas2D/Three.js compositor (runs in the browser)
+packages/engine     project store, FFmpeg, media analysis, providers, frame server, export (Node)
+apps/cli            the lynk CLI, the studio HTTP/WebSocket server and the MCP server
+apps/studio         the React editor; its render page draws export frames in headless Chromium
+docs/reference      generated schema and ops reference
+docs/agents         the editing playbook for agents
+examples            op batches, a custom Three.js scene and a CLI walkthrough
+```
+
+The design and its reasoning are in [docs/superpowers/specs](docs/superpowers/specs/2026-12-14-lynk-motion-design.md).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Lynk Motion is MIT licensed, and every dependency has a permissive licence. FFmpeg is called as an external program and is never linked.

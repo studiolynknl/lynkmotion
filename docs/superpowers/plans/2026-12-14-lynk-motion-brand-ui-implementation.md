@@ -67,7 +67,7 @@
 - Produces: `type Strings` (the shape of `en`), `nl: Strings`, `en: Strings`, `useStrings(): Strings`, `getLang(): 'nl' | 'en'`, `setLang(l: 'nl' | 'en'): void` (persists in `localStorage['lynk.lang']`, default `'nl'`, wrapped in try/catch), and a non-React `t()` returning the current table for code outside components.
 - New keys used by later tasks: `stage.waiting.*`, `stage.working.*` (incl. `step(n, total)`, `eta(minutes)`, `skip`, `stopped(n, total)`), `rail.*`, `connect.*`, `settings.*`, `notes.*`, `status.*` (`live`, `doneAt(time)`, `notStarted`). Dutch copy exactly as on the canvas screens.
 
-- [ ] **Step 1: Write the failing test**: `it('nl has every key of en')` deep-compares key sets and value kinds (string vs function); `it('has no empty strings')`; `it('has no em dash')` asserts no value (or function result with sample args) contains `—`.
+- [ ] **Step 1: Write the failing test**: `it('nl has every key of en')` deep-compares key sets and value kinds (string vs function); `it('has no empty strings')`; `it('has no em dash')` asserts no value (or function result with sample args) contains the character U+2014.
 - [ ] **Step 2: Run** `pnpm vitest run apps/studio/test/strings.test.ts`; expected FAIL.
 - [ ] **Step 3: Implement** the two tables (English from the current file, Dutch from the canvas) and `useStrings` (zustand slice `lang`). Replace every `strings.` import in components with `useStrings()`.
 - [ ] **Step 4: Run** the test and `pnpm typecheck`; expected PASS.

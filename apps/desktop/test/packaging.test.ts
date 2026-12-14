@@ -1,5 +1,6 @@
 /** The packaging config, lynk.cmd / lynk and the bundle have to agree; a mismatch only shows in the installed app. */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error plain ES module script without types
@@ -68,7 +69,9 @@ describe('macOS packaging', () => {
     // <App>.app/Contents/Resources/bin/lynk → <App>.app/Contents/MacOS/<productName>
     expect(sh).toContain(`/../../MacOS/${config.productName}"`);
     expect(sh).toContain('/../app/dist/cli.mjs" "$@"');
-    expect(statSync(join(ROOT, 'resources/bin/lynk')).mode & 0o111).not.toBe(0);
+    // executable on checkout: git stores the mode, so this holds on Windows CI as well
+    const mode = execFileSync('git', ['ls-files', '--stage', 'resources/bin/lynk'], { cwd: ROOT, encoding: 'utf8' }).split(' ')[0];
+    expect(mode).toBe('100755');
   });
 });
 

@@ -165,6 +165,7 @@ describe('macOS', () => {
 
   it('gives agents lynk.cmd on Windows and the lynk script on macOS', () => {
     expect(lynkCommand(join('C:', 'Lynk Motion', 'resources'), 'win32')).toBe(join('C:', 'Lynk Motion', 'resources', 'bin', 'lynk.cmd'));
-    expect(lynkCommand('/Applications/Lynk Motion.app/Contents/Resources', 'darwin')).toBe('/Applications/Lynk Motion.app/Contents/Resources/bin/lynk');
+    const mac = join('Applications', 'Lynk Motion.app', 'Contents', 'Resources');
+    expect(lynkCommand(mac, 'darwin')).toBe(join(mac, 'bin', 'lynk'));
   });
 });

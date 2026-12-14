@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { renameRetry } from './fs-retry.ts';
 import { existsSync, watch, type FSWatcher } from 'node:fs';
 import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join, relative, resolve } from 'node:path';
@@ -29,7 +30,7 @@ const PROJECT_README = `# Lynk Motion project
 async function writeAtomic(path: string, data: string) {
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
   await writeFile(tmp, data);
-  await rename(tmp, path);
+  await renameRetry(tmp, path);
 }
 
 const UNDO_LIMIT = 100;

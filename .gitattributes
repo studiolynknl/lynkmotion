@@ -1,0 +1,8 @@
+# Keep LF everywhere, also in Windows checkouts: generated docs are compared byte for byte.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary
+*.ico binary
+*.mp4 binary
+*.woff2 binary

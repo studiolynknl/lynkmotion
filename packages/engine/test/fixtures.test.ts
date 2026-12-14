@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from './fixtures.ts';
 
@@ -7,7 +8,7 @@ const FIXTURES = resolve(import.meta.dirname, 'fixtures.ts');
 
 function build(cache: string): Promise<{ code: number | null; stderr: string }> {
   return new Promise((done) => {
-    const script = `import(${JSON.stringify(FIXTURES)}).then((f) => { f.testMedia(); f.rotatedVfrVideo(); })`;
+    const script = `import(${JSON.stringify(pathToFileURL(FIXTURES).href)}).then((f) => { f.testMedia(); f.rotatedVfrVideo(); })`;
     const child = spawn(process.execPath, ['--import', 'tsx', '-e', script], { env: { ...process.env, LYNK_TEST_MEDIA: cache } });
     let stderr = '';
     child.stderr.on('data', (d) => { stderr += d; });

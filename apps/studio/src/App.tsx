@@ -9,9 +9,10 @@ import { TranscriptPanel } from './components/TranscriptPanel.tsx';
 import { Viewer } from './components/Viewer.tsx';
 import { installShortcuts } from './lib/shortcuts.ts';
 import { startSync, useStudio } from './lib/store.ts';
-import { strings } from './strings.ts';
+import { useStrings } from './strings/index.ts';
 
 function ErrorToast() {
+  const s = useStrings();
   const error = useStudio((s) => s.error);
   useEffect(() => {
     if (!error) return;
@@ -21,21 +22,22 @@ function ErrorToast() {
   if (!error) return null;
   return (
     <div className="toast error" role="alert" data-testid="error-toast">
-      <div><strong>{'code' in error && error.code ? `${strings.errors.op}: ${error.code}` : strings.errors.op}</strong></div>
+      <div><strong>{'code' in error && error.code ? `${s.errors.op}: ${error.code}` : s.errors.op}</strong></div>
       <div>{error.message}</div>
       {'hint' in error && error.hint && <div className="hint">{error.hint}</div>}
-      <button className="icon-btn" onClick={() => useStudio.setState({ error: null })} aria-label={strings.common.dismiss}><Icon name="close" size={14} /></button>
+      <button className="icon-btn" onClick={() => useStudio.setState({ error: null })} aria-label={s.common.dismiss}><Icon name="close" size={14} /></button>
     </div>
   );
 }
 
 function RightPanel() {
+  const s = useStrings();
   const tab = useStudio((s) => s.rightTab);
   return (
     <aside className="right">
       <nav className="tabs">
         {(['inspector', 'transcript'] as const).map((t) => (
-          <button key={t} className={`tab ${tab === t ? 'on' : ''}`} onClick={() => useStudio.setState({ rightTab: t })} data-testid={`tab-${t}`}>{strings.tabs[t]}</button>
+          <button key={t} className={`tab ${tab === t ? 'on' : ''}`} onClick={() => useStudio.setState({ rightTab: t })} data-testid={`tab-${t}`}>{s.tabs[t]}</button>
         ))}
       </nav>
       <div className="panel-scroll">{tab === 'inspector' ? <Inspector /> : <TranscriptPanel />}</div>
@@ -44,12 +46,13 @@ function RightPanel() {
 }
 
 export function App() {
+  const s = useStrings();
   const loaded = useStudio((s) => s.loaded);
   const connected = useStudio((s) => s.connected);
   const exportOpen = useStudio((s) => s.exportOpen);
   useEffect(() => startSync(), []);
   useEffect(() => installShortcuts(), []);
-  if (!loaded) return <div className="splash"><span className="logo">LM</span><span>{strings.connecting}</span></div>;
+  if (!loaded) return <div className="splash"><span className="logo">LM</span><span>{s.connecting}</span></div>;
   return (
     <div className="app">
       <Header />
@@ -59,7 +62,7 @@ export function App() {
         <RightPanel />
       </div>
       <Timeline />
-      {!connected && <div className="toast">{strings.disconnected}</div>}
+      {!connected && <div className="toast">{s.disconnected}</div>}
       <ErrorToast />
       {exportOpen && <ExportDialog />}
     </div>

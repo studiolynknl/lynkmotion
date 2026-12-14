@@ -2,10 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { projectDuration } from '@lynkmotion/core';
 import { api } from '../lib/api.ts';
 import { useStudio } from '../lib/store.ts';
-import { strings } from '../strings.ts';
+import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
 
-const E = strings.export;
 type Presets = Awaited<ReturnType<typeof api.presets>>;
 
 function aspectOf(w: number, h: number) {
@@ -15,6 +14,7 @@ function aspectOf(w: number, h: number) {
 }
 
 export function ExportDialog() {
+  const s = useStrings(); const E = s.export;
   const project = useStudio((s) => s.project)!;
   const jobs = useStudio((s) => s.jobs);
   const [presets, setPresets] = useState<Presets | null>(null);

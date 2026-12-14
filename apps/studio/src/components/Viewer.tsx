@@ -7,7 +7,7 @@ import { PreviewEngine } from '../preview/engine.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
 import { cropDrag, dragTransform, gestureOps, handlePoints, panClamp, snap, type CropStart, type DragStart, type Handle, type TransformValues } from '../lib/handles.ts';
 import { Icon } from './Icon.tsx';
-import { strings } from '../strings.ts';
+import { useStrings } from '../strings/index.ts';
 
 /** Platform UI covers these parts of a 9:16 frame (caption bar, buttons, profile row). */
 const SAFE_ZONE = { left: 0.06, right: 0.14, top: 0.08, bottom: 0.22 };
@@ -92,6 +92,7 @@ function dragStartFor(project: Project, clip: VisualClip, t: number, corners: re
 }
 
 export function Viewer() {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const analysis = useStudio((s) => s.analysis);
   const fonts = useStudio((s) => s.fonts);
@@ -243,8 +244,8 @@ export function Viewer() {
   const editable = (clipId: string): { clip: VisualClip } | { reason: string } | null => {
     const f = findClip(project, clipId);
     if (!f || f.clip.type === 'audio') return null;
-    if (f.track.locked) return { reason: strings.viewer.locked };
-    if (time < f.clip.start - 1e-6 || time >= clipEnd(f.clip) - 1e-6) return { reason: strings.viewer.outsideClip };
+    if (f.track.locked) return { reason: s.viewer.locked };
+    if (time < f.clip.start - 1e-6 || time >= clipEnd(f.clip) - 1e-6) return { reason: s.viewer.outsideClip };
     return { clip: f.clip };
   };
   const notice = (message: string) => useStudio.setState({ error: { message, at: Date.now() } });
@@ -365,7 +366,7 @@ export function Viewer() {
     if (g.moved && g.crop && g.ops) {
       const r = await useStudio.getState().apply(g.ops);
       const keyed = clip && 'keyframes' in clip && (['x', 'y', 'scale'] as const).some((k) => clip.keyframes[k]?.length);
-      if (r && keyed) notice(strings.viewer.cropKeyframes);
+      if (r && keyed) notice(s.viewer.cropKeyframes);
     } else if (g.moved && clip && 'transform' in clip) {
       const values: TransformValues = { ...g.values };
       if (values.x !== undefined) values.x = Math.round(values.x * 10) / 10;
@@ -505,23 +506,23 @@ export function Viewer() {
       </div>
       <div className="transport">
         <div className="transport-left">
-          <button className={`chip ${safe ? 'on' : ''}`} onClick={() => setSafe(!safe)} title={strings.viewer.safeZoneHint}>{strings.viewer.safeZone}</button>
+          <button className={`chip ${safe ? 'on' : ''}`} onClick={() => setSafe(!safe)} title={s.viewer.safeZoneHint}>{s.viewer.safeZone}</button>
           <button
             className={`chip ${cropping ? 'on' : ''}`} data-testid="crop-mode" disabled={!canCrop}
-            title={canCrop ? strings.viewer.cropHint : strings.viewer.cropUnavailable} onClick={() => setCropMode(!cropMode)}
-          >{strings.viewer.crop}</button>
-          <button className={`chip ${faces ? 'on' : ''}`} data-testid="faces-toggle" title={strings.viewer.facesHint} onClick={() => {
-            if (!faces && selectedClip?.type === 'video' && !analysis[selectedClip.mediaId]?.faces) notice(strings.viewer.noFaces);
+            title={canCrop ? s.viewer.cropHint : s.viewer.cropUnavailable} onClick={() => setCropMode(!cropMode)}
+          >{s.viewer.crop}</button>
+          <button className={`chip ${faces ? 'on' : ''}`} data-testid="faces-toggle" title={s.viewer.facesHint} onClick={() => {
+            if (!faces && selectedClip?.type === 'video' && !analysis[selectedClip.mediaId]?.faces) notice(s.viewer.noFaces);
             setFaces(!faces);
-          }}>{strings.viewer.faces}</button>
+          }}>{s.viewer.faces}</button>
           {faces && faceClip && (
             <>
-              <button className="chip" data-testid="centre-face" title={strings.viewer.centreFaceHint} onClick={() => reframe(false)}>{strings.viewer.centreFace}</button>
-              <button className="chip" data-testid="follow-face" title={strings.viewer.followFaceHint} onClick={() => reframe(true)}>{strings.viewer.followFace}</button>
+              <button className="chip" data-testid="centre-face" title={s.viewer.centreFaceHint} onClick={() => reframe(false)}>{s.viewer.centreFace}</button>
+              <button className="chip" data-testid="follow-face" title={s.viewer.followFaceHint} onClick={() => reframe(true)}>{s.viewer.followFace}</button>
             </>
           )}
           <select
-            className="zoom-select" data-testid="zoom" title={strings.viewer.zoomHint} value={String(zoom)}
+            className="zoom-select" data-testid="zoom" title={s.viewer.zoomHint} value={String(zoom)}
             onChange={(e) => {
               const v = e.target.value === 'fit' ? 'fit' : (Number(e.target.value) as ViewZoom);
               const r = wrapRef.current!.getBoundingClientRect();
@@ -529,15 +530,15 @@ export function Viewer() {
               e.target.blur();
             }}
           >
-            {ZOOMS.map((z) => <option key={String(z)} value={String(z)}>{z === 'fit' ? strings.viewer.zoomFit : `${z * 100}%`}</option>)}
+            {ZOOMS.map((z) => <option key={String(z)} value={String(z)}>{z === 'fit' ? s.viewer.zoomFit : `${z * 100}%`}</option>)}
           </select>
         </div>
         <div className="transport-buttons">
-          <button className="icon-btn" title={strings.viewer.toStart} onClick={() => useStudio.getState().setTime(0)}><Icon name="start" /></button>
-          <button className="icon-btn" title={strings.viewer.prevFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time - 1 / fps))}><Icon name="stepBack" /></button>
-          <button className="icon-btn play" title={strings.viewer.play} data-testid="play" onClick={() => useStudio.getState().togglePlay()}><Icon name={playing ? 'pause' : 'play'} /></button>
-          <button className="icon-btn" title={strings.viewer.nextFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time + 1 / fps))}><Icon name="stepFwd" /></button>
-          <button className="icon-btn" title={strings.viewer.toEnd} onClick={() => useStudio.getState().setTime(duration)}><Icon name="end" /></button>
+          <button className="icon-btn" title={s.viewer.toStart} onClick={() => useStudio.getState().setTime(0)}><Icon name="start" /></button>
+          <button className="icon-btn" title={s.viewer.prevFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time - 1 / fps))}><Icon name="stepBack" /></button>
+          <button className="icon-btn play" title={s.viewer.play} data-testid="play" onClick={() => useStudio.getState().togglePlay()}><Icon name={playing ? 'pause' : 'play'} /></button>
+          <button className="icon-btn" title={s.viewer.nextFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time + 1 / fps))}><Icon name="stepFwd" /></button>
+          <button className="icon-btn" title={s.viewer.toEnd} onClick={() => useStudio.getState().setTime(duration)}><Icon name="end" /></button>
         </div>
         <div className="timecode mono" data-testid="timecode">
           <span className="now">{toTimecode(time, fps)}</span>

@@ -1,16 +1,16 @@
 import { useMemo, useState } from 'react';
 import { groupSentences, timelineWords, toShortTime } from '@lynkmotion/core';
 import { useStudio } from '../lib/store.ts';
-import { strings } from '../strings.ts';
+import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
 
-const T = strings.transcript;
 
 /**
  * The words spoken on the timeline, in timeline order. Editing text here is
  * editing the video: select words and cut them, or correct a misheard word.
  */
 export function TranscriptPanel() {
+  const s = useStrings(); const T = s.transcript;
   const project = useStudio((s) => s.project)!;
   const transcripts = useStudio((s) => s.transcripts);
   const time = useStudio((s) => s.time);

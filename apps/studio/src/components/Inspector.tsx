@@ -4,16 +4,16 @@ import {
 } from '@lynkmotion/core';
 import { resolveTextStyle } from '@lynkmotion/renderer';
 import { selectedClip, useStudio } from '../lib/store.ts';
-import { strings } from '../strings.ts';
+import { useStrings } from '../strings/index.ts';
 import { ColorField, KeyframeButton, NumberField, Row, Section, Select, TextField, Toggle } from './fields.tsx';
 import { Icon } from './Icon.tsx';
 import { clipLabel } from './Timeline.tsx';
 import { FramingButtons, LayoutButtons, LayoutSection, trackUnderPlayhead } from './LayoutSection.tsx';
 
-const S = strings.inspector;
 const presetsOfKind = (kind: string) => Object.entries(ANIMATION_PRESETS).filter(([, p]) => p.kind === kind).map(([n]) => n);
 
 export function Inspector() {
+  const s = useStrings(); const S = s.inspector;
   const project = useStudio((s) => s.project)!;
   const selection = useStudio((s) => s.selection);
   const time = useStudio((s) => s.time);
@@ -108,7 +108,7 @@ export function Inspector() {
           <>
             <Row label={S.captionMode}><Select value={r.mode} options={['subtitle', 'karaoke', 'wordPop', 'highlight', 'oneWord'] as const} onChange={(v) => setStyle({ mode: v })} /></Row>
             <Row label={S.activeColor} wide><ColorField value={r.activeColor} onChange={(v) => setStyle({ activeColor: v })} /></Row>
-            <Row label={strings.captions.words}><NumberField value={r.maxWordsPerPage} min={1} max={20} step={1} precision={0} onCommit={(v) => setStyle({ maxWordsPerPage: v })} /></Row>
+            <Row label={s.captions.words}><NumberField value={r.maxWordsPerPage} min={1} max={20} step={1} precision={0} onCommit={(v) => setStyle({ maxWordsPerPage: v })} /></Row>
           </>
         )}
       </Section>
@@ -223,6 +223,7 @@ export function Inspector() {
 
 /** Caption words, editable in place (for typos the transcription got wrong). */
 function CaptionWords({ clipId }: { clipId: string }) {
+  const s = useStrings(); const S = s.inspector;
   const project = useStudio((s) => s.project)!;
   const time = useStudio((s) => s.time);
   const apply = useStudio((s) => s.apply);

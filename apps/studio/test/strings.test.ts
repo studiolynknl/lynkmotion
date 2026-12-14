@@ -1,0 +1,65 @@
+import { describe, expect, it } from 'vitest';
+import { en, nl, getLang, setLang, t } from '../src/strings/index.ts';
+
+const EM_DASH = String.fromCharCode(0x2014);
+const SAMPLES: unknown[][] = [[3, 6], ['Instagram Reels', '14:32'], [3], ['Instagram Reels'], ['14:32'], [3, 6, 'x']];
+
+type Leaf = { path: string; kind: 'string' | 'function'; value: unknown };
+
+function leaves(obj: unknown, prefix = ''): Leaf[] {
+  const out: Leaf[] = [];
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const path = prefix ? `${prefix}.${k}` : k;
+    if (typeof v === 'string') out.push({ path, kind: 'string', value: v });
+    else if (typeof v === 'function') out.push({ path, kind: 'function', value: v });
+    else if (v && typeof v === 'object') out.push(...leaves(v, path));
+    else throw new Error(`unexpected value kind at ${path}`);
+  }
+  return out;
+}
+
+/** Every string a leaf can produce: itself, or the results of a function over sample args. */
+function outputs(l: Leaf): string[] {
+  if (l.kind === 'string') return [l.value as string];
+  const res: string[] = [];
+  for (const args of SAMPLES) {
+    try {
+      const r = (l.value as (...a: unknown[]) => unknown)(...args);
+      if (typeof r === 'string') res.push(r);
+    } catch { /* wrong arity for this sample */ }
+  }
+  return res;
+}
+
+describe('strings', () => {
+  it('nl has every key of en with the same value kind', () => {
+    const a = leaves(en).map((l) => `${l.path}:${l.kind}`).sort();
+    const b = leaves(nl).map((l) => `${l.path}:${l.kind}`).sort();
+    expect(b).toEqual(a);
+  });
+
+  it('has no empty strings', () => {
+    for (const table of [en, nl]) {
+      for (const l of leaves(table)) {
+        const outs = outputs(l);
+        expect(outs.length, l.path).toBeGreaterThan(0);
+        for (const o of outs) expect(o.trim(), l.path).not.toBe('');
+      }
+    }
+  });
+
+  it('has no em dash', () => {
+    for (const table of [en, nl]) {
+      for (const l of leaves(table)) for (const o of outputs(l)) expect(o.includes(EM_DASH), l.path).toBe(false);
+    }
+  });
+
+  it('defaults to Dutch and switches with setLang', () => {
+    expect(getLang()).toBe('nl');
+    expect(t().status.live).toBe('Claude is bezig');
+    setLang('en');
+    expect(getLang()).toBe('en');
+    expect(t().status.live).toBe('Claude is working');
+    setLang('nl');
+  });
+});

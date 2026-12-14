@@ -1,12 +1,12 @@
 /**
- * Every user-facing string of the studio. English for v0.1; a Dutch table can
- * be added next to it without touching components.
+ * Every user-facing string of the studio, English. Dutch (nl.ts) is the default
+ * and must have exactly the same keys. No em dashes in any copy.
  */
-export const strings = {
+export const en = {
   appName: 'Lynk Motion',
   undo: 'Undo', redo: 'Redo', exportButton: 'Export',
   connecting: 'Connecting to lynk studio…',
-  disconnected: 'Connection lost — reconnecting…',
+  disconnected: 'Connection lost, reconnecting…',
   tabs: { media: 'Media', text: 'Text', captions: 'Captions', elements: 'Elements', inspector: 'Inspector', transcript: 'Transcript' },
   media: {
     import: 'Import media', drop: 'Drop video, audio or images here', empty: 'No media yet. Import a video to start.',
@@ -34,6 +34,9 @@ export const strings = {
     transition: 'Transition in', fit: 'Fit', shape: 'Shape', fill: 'Fill', width: 'Width', height: 'Height', radius: 'Radius',
     scene: 'Scene', params: 'Parameters', delete: 'Delete clip', duplicate: 'Duplicate', chroma: 'Chroma key',
     captionMode: 'Mode', activeColor: 'Active word', captionWords: 'Caption words',
+    title: 'Text', selectedOnTimeline: 'Selected on the timeline', appear: 'Appear', disappear: 'Disappear',
+    position: 'Position in frame', top: 'Top', middle: 'Middle', bottom: 'Bottom', deleteText: 'Delete text',
+    visibleFrom: (a: string, b: string) => `Visible from ${a} to ${b}`,
     layout: 'Layout', layoutTrack: (name: string) => `Whole track: ${name}`,
     layouts: { fill: 'Fill', 'fit-blur': 'Fit, blurred', 'fit-color': 'Fit on colour', stacked: 'Stacked' },
     layoutHints: {
@@ -48,16 +51,29 @@ export const strings = {
   },
   transcript: {
     empty: 'No transcript yet.', hint: 'Click a word to jump there · double-click to correct it · select words and press Cut to remove them from the video.',
-    cut: 'Cut selection', selected: (n: number) => `${n} words selected`, edit: 'Correct word',
+    spokenText: 'Spoken text', cut: 'Cut selection', selected: (n: number) => `${n} words selected`, edit: 'Correct word',
   },
   timeline: {
     select: 'Select (V)', split: 'Split at playhead (S)', snap: 'Snapping', ripple: 'Ripple', rippleHint: 'Ripple: moving, trimming and deleting push or pull later clips', zoomIn: 'Zoom in', zoomOut: 'Zoom out',
+    delete: 'Delete', noteForClaude: 'Note for Claude', play: 'Play (Space)', toStart: 'Go to start', toEnd: 'Go to end', zoom: 'Zoom timeline', label: 'Timeline',
+    tracks: { text: 'Text', captions: 'Captions', video: 'Video', music: 'Music' },
     removeSilences: 'Remove silences', addTrack: 'Add track', mute: 'Mute', hide: 'Hide', lock: 'Lock', empty: 'Drag media here or use “Add to timeline”.',
   },
   export: {
     title: 'Export video', platform: 'Platform', quality: 'Quality', targetSize: 'Target size (MB, optional)', start: 'Export',
     rendering: 'Rendering', encoding: 'Encoding', audio: 'Mixing audio', done: 'Done', failed: 'Export failed', open: 'Download', close: 'Close',
     stages: { prepare: 'Preparing', audio: 'Mixing audio', render: 'Rendering frames', encode: 'Encoding H.264', done: 'Done' } as Record<string, string>,
+    subtitle: 'We set everything up for the platform you choose.', where: 'Where will you post the video?',
+    platforms: { tiktok: 'TikTok', reels: 'Instagram Reels', shorts: 'YouTube Shorts', feed: 'Instagram feed', whatsapp: 'WhatsApp', custom: 'Custom' },
+    customSubtitle: 'Choose everything yourself', whatsappLimit: 'max. 15 MB',
+    qualityOptions: { small: 'Small', balanced: 'Balanced', high: 'High' },
+    qualityHints: { small: 'smallest file', balanced: 'recommended', high: 'most detail' },
+    estimate: (mb: string) => `Estimated ± ${mb} MB`,
+    cancel: 'Cancel',
+    busyTitle: 'Exporting', busySubtitle: (platform: string) => `Your video is being prepared for ${platform}.`,
+    frames: (done: number, total: number) => `Making frames · ${done} of ${total}`, stop: 'Stop',
+    doneTitle: 'Your video is ready', doneSubtitle: (platform: string) => `You can post it on ${platform} now.`,
+    saved: 'Saved', openFolder: 'Open folder', another: 'Make another version',
     quality_small: 'Small file', quality_balanced: 'Balanced', quality_high: 'High quality', again: 'Export again',
   },
   viewer: {
@@ -74,8 +90,63 @@ export const strings = {
     zoomFit: 'Fit', zoomHint: 'Viewer zoom (Ctrl+wheel at the pointer, hold Space and drag to pan)',
   },
   fields: { scrub: 'Drag to change' },
-  common: { dismiss: 'Dismiss', zoom: 'Zoom' },
+  common: {
+    dismiss: 'Dismiss', zoom: 'Zoom', close: 'Close', minimize: 'Minimise', maximize: 'Maximise',
+    undo: 'Undo', redo: 'Redo', settings: 'Settings', help: 'Help', export: 'Export', cancel: 'Cancel',
+  },
   shapes: { box: 'Box', circle: 'Circle', line: 'Line', progress: 'Progress' },
   activity: { by: (source: string) => `Edited by ${source}` },
   errors: { op: 'Edit rejected' },
-} as const;
+  status: {
+    live: 'Claude is working', doneAt: (time: string) => `Claude finished at ${time}`, notStarted: 'Not started yet',
+  },
+  stage: {
+    waiting: {
+      title: 'Ready for Claude',
+      body: "As soon as Claude starts, you'll see your video take shape here. Afterwards you can still change everything yourself.",
+      step1Title: 'Add your footage', step1Body: 'Drag your videos into this window, or pick them on your computer.',
+      step2Title: 'Ask Claude', step2Body: 'For example: "Edit my video in Lynk Motion for Instagram."',
+      step3Title: 'Watch along', step3Body: 'You see live here how your video takes shape.',
+      drop: 'Drop your videos here', dropTypes: 'MP4, MOV, photos and music', choose: 'Choose files',
+      connect: 'Connect Claude', selfStart: 'Start myself',
+    },
+    working: {
+      title: 'Claude is editing your video', doneTitle: 'Your video is ready',
+      step: (n: number, total: number) => `Step ${n} of ${total}`,
+      eta: (minutes: number) => (minutes <= 1 ? 'Less than a minute left' : `About ${minutes} minutes left`),
+      unknownEta: 'Hang on',
+      stopped: (n: number, total: number) => `Claude stopped at step ${n} of ${total}`,
+      skip: 'Edit it myself',
+      footer: 'You can just leave this window open. The editor appears when Claude is done.',
+    },
+  },
+  rail: {
+    media: 'Media', text: 'Text', captions: 'Captions', music: 'Music', shapes: 'Shapes', notes: 'Notes', label: 'Tools',
+  },
+  notes: {
+    label: 'For Claude', placeholder: 'What should Claude change here?', add: 'Note for Claude',
+    empty: 'No notes yet. Put the playhead on a moment and add a note.',
+  },
+  connect: {
+    title: 'Connect Claude', subtitle: 'Set it up once. After that, Claude can edit your videos.',
+    step1: 'Open the Claude app on this computer.', step2: 'Copy the link and paste it into Claude.',
+    copy: 'Copy link', copied: 'Copied', step3: 'Ask Claude to edit your video.',
+    example: '"Edit my video in Lynk Motion for Instagram."',
+    notConnected: "Not connected yet. This window notices as soon as Claude connects.", done: 'Done',
+  },
+  settings: {
+    title: 'Settings', subtitle: 'Applies to all your projects.',
+    language: 'Language', languageSub: 'Taal',
+    safeZones: 'Show safe zones', safeZonesSub: 'Shows where TikTok and Instagram buttons cover your video.',
+    motion: 'Calm motion', motionSub: 'Less animation. Follows your system setting by default.',
+    motionOptions: { system: 'System', on: 'On', off: 'Off' },
+    updates: 'Update automatically', updatesSub: 'New versions are installed in the background.',
+    claude: 'Claude', claudeSub: 'Connected via the Claude app', reconnect: 'Connect again',
+    done: 'Done', version: (v: string) => `Lynk Motion ${v}`,
+  },
+  start: {
+    title: 'Your projects', subtitle: 'Pick a video to continue, or start a new one.', open: 'Open project', new: 'New project',
+  },
+};
+
+export type Strings = typeof en;

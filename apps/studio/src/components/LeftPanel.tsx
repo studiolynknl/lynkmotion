@@ -5,7 +5,7 @@ import {
 } from '@lynkmotion/core';
 import { api } from '../lib/api.ts';
 import { snapToFrame, useStudio, type LeftTab } from '../lib/store.ts';
-import { strings } from '../strings.ts';
+import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
 
 /** A visual track (above the main one) that is free in [start, start+dur]; creates one in the same batch if needed. */
@@ -25,6 +25,7 @@ async function addAndSelect(ops: unknown[]) {
 }
 
 function MediaItem({ m }: { m: MediaAsset }) {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const analysis = useStudio((s) => s.analysis[m.id]);
   const analyzing = useStudio((s) => s.analyzing.includes(m.id));
@@ -59,20 +60,20 @@ function MediaItem({ m }: { m: MediaAsset }) {
       <div className="media-meta">
         <div className="media-name" title={`${m.name} · ${m.id}`}>{m.name}</div>
         <div className="media-sub">
-          {analyzing ? <span className="pending"><span className="spinner" />{strings.media.analyzing}</span>
+          {analyzing ? <span className="pending"><span className="spinner" />{s.media.analyzing}</span>
             : <>
               {m.probe.width ? <span>{m.probe.width}×{m.probe.height}</span> : null}
-              {analysis?.silences.length ? <span>{strings.media.silences(analysis.silences.length)}</span> : null}
-              {transcript ? <span className="ok">{strings.media.words(transcript.words.length)}</span> : null}
+              {analysis?.silences.length ? <span>{s.media.silences(analysis.silences.length)}</span> : null}
+              {transcript ? <span className="ok">{s.media.words(transcript.words.length)}</span> : null}
             </>}
         </div>
         <div className="media-actions">
-          <button className="btn tiny" onClick={() => void addToTimeline()} data-testid={`add-${m.id}`}><Icon name="plus" size={12} /> {strings.media.addToTimeline}</button>
+          <button className="btn tiny" onClick={() => void addToTimeline()} data-testid={`add-${m.id}`}><Icon name="plus" size={12} /> {s.media.addToTimeline}</button>
           {m.kind !== 'image' && m.probe.hasAudio && (
-            <button className="btn tiny ghost" onClick={() => { if (transcript && !window.confirm(strings.media.retranscribeConfirm)) return; void run(strings.media.transcribing(m.name), () => api.transcribe(m.id, { force: !!transcript })); }}>{transcript ? strings.media.retranscribe : strings.media.transcribe}</button>
+            <button className="btn tiny ghost" onClick={() => { if (transcript && !window.confirm(s.media.retranscribeConfirm)) return; void run(s.media.transcribing(m.name), () => api.transcribe(m.id, { force: !!transcript })); }}>{transcript ? s.media.retranscribe : s.media.transcribe}</button>
           )}
           {m.kind !== 'audio' && (
-            <button className="btn tiny ghost" title={strings.media.cutoutHint} onClick={() => void run(strings.media.cuttingOut(m.name), () => api.cutout(m.id))}>{strings.media.cutout}</button>
+            <button className="btn tiny ghost" title={s.media.cutoutHint} onClick={() => void run(s.media.cuttingOut(m.name), () => api.cutout(m.id))}>{s.media.cutout}</button>
           )}
         </div>
       </div>
@@ -81,6 +82,7 @@ function MediaItem({ m }: { m: MediaAsset }) {
 }
 
 function MediaTab() {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const run = useStudio((s) => s.run);
   const input = useRef<HTMLInputElement>(null);
@@ -93,10 +95,10 @@ function MediaTab() {
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }}
       onDragLeave={() => setOver(false)}
       onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setOver(false); void upload(e.dataTransfer.files); } }}>
-      <button className="btn wide" onClick={() => input.current?.click()}><Icon name="upload" size={14} /> {strings.media.import}</button>
+      <button className="btn wide" onClick={() => input.current?.click()}><Icon name="upload" size={14} /> {s.media.import}</button>
       <input ref={input} type="file" multiple hidden accept="video/*,audio/*,image/*" data-testid="file-input" onChange={(e) => { if (e.target.files) void upload(e.target.files); e.target.value = ''; }} />
-      <p className="hint center">{strings.media.drop}</p>
-      {project.media.length === 0 ? <p className="panel-empty">{strings.media.empty}</p> : (
+      <p className="hint center">{s.media.drop}</p>
+      {project.media.length === 0 ? <p className="panel-empty">{s.media.empty}</p> : (
         <ul className="media-list">{project.media.map((m) => <MediaItem key={m.id} m={m} />)}</ul>
       )}
     </div>
@@ -104,6 +106,7 @@ function MediaTab() {
 }
 
 function TextTab() {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const [anim, setAnim] = useState('popIn');
   const add = (preset: string, text: string) => {
@@ -114,7 +117,7 @@ function TextTab() {
   };
   return (
     <div className="tab-pad">
-      <label className="field-inline">{strings.text.animations}
+      <label className="field-inline">{s.text.animations}
         <select value={anim} onChange={(e) => setAnim(e.target.value)}>
           {['popIn', 'slideIn', 'riseIn', 'zoomIn', 'blurIn', 'wipeIn', 'typewriter', 'wordByWord', 'wordPop', 'wordRise', 'none'].map((a) => <option key={a}>{a}</option>)}
         </select>
@@ -132,6 +135,7 @@ function TextTab() {
 }
 
 function CaptionsTab() {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const transcripts = useStudio((s) => s.transcripts);
   const apply = useStudio((s) => s.apply);
@@ -140,7 +144,7 @@ function CaptionsTab() {
   const existing = project.tracks.flatMap((t) => t.clips).some((c) => c.type === 'captions');
   return (
     <div className="tab-pad">
-      {!has && <p className="hint">{strings.captions.needTranscript}</p>}
+      {!has && <p className="hint">{s.captions.needTranscript}</p>}
       <div className="preset-list">
         {Object.entries(CAPTION_STYLE_PRESETS).map(([name, p]) => (
           <button key={name} className={`preset-row ${preset === name ? 'on' : ''}`} onClick={() => setPreset(name)}>
@@ -151,13 +155,14 @@ function CaptionsTab() {
       </div>
       <button className="btn primary wide" disabled={!has} data-testid="generate-captions"
         onClick={async () => { const r = await apply([{ op: 'captions.generate', preset }]); if (r.ok && r.created?.length) useStudio.getState().select([r.created.find((x) => x.startsWith('c_'))!]); }}>
-        <Icon name="captions" size={14} /> {existing ? strings.captions.regenerate : strings.captions.generate}
+        <Icon name="captions" size={14} /> {existing ? s.captions.regenerate : s.captions.generate}
       </button>
     </div>
   );
 }
 
 function TemplateForm({ name, onDone }: { name: string; onDone: () => void }) {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const info = TEMPLATES[name];
   const [params, setParams] = useState<Record<string, string>>({});
@@ -172,12 +177,13 @@ function TemplateForm({ name, onDone }: { name: string; onDone: () => void }) {
       {Object.entries(info.params).map(([k, desc]) => (
         <label key={k}><span>{k}</span><input placeholder={desc} value={params[k] ?? ''} onChange={(e) => setParams({ ...params, [k]: e.target.value })} onKeyDown={(e) => e.stopPropagation()} /></label>
       ))}
-      <div className="row-btns"><button type="button" className="btn ghost small" onClick={onDone}>Cancel</button><button className="btn primary small">{strings.elements.add}</button></div>
+      <div className="row-btns"><button type="button" className="btn ghost small" onClick={onDone}>{s.common.cancel}</button><button className="btn primary small">{s.elements.add}</button></div>
     </form>
   );
 }
 
 function ElementsTab() {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const [open, setOpen] = useState<string | null>(null);
   const { width: W, height: H } = project.settings;
@@ -189,7 +195,7 @@ function ElementsTab() {
   };
   return (
     <div className="tab-pad">
-      <h4>{strings.elements.templates}</h4>
+      <h4>{s.elements.templates}</h4>
       <div className="preset-list">
         {Object.entries(TEMPLATES).map(([name, t]) => (
           <div key={name}>
@@ -200,14 +206,14 @@ function ElementsTab() {
           </div>
         ))}
       </div>
-      <h4>{strings.elements.shapes}</h4>
+      <h4>{s.elements.shapes}</h4>
       <div className="preset-grid">
-        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'rect', width: W * 0.6, height: H * 0.12, radius: 24, fill: '#111111cc', animations: [{ preset: 'popIn' }] })}><span className="shape-ico rect" /><span className="preset-name">{strings.shapes.box}</span></button>
-        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'ellipse', width: 320, height: 320, fill: '#FFE600', animations: [{ preset: 'popIn' }, { preset: 'pulse' }] })}><span className="shape-ico ellipse" /><span className="preset-name">{strings.shapes.circle}</span></button>
-        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'line', width: W * 0.5, height: 8, fill: '#ffffff', animations: [{ preset: 'wipeIn' }] })}><span className="shape-ico line" /><span className="preset-name">{strings.shapes.line}</span></button>
-        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'progress', width: W, height: 12, fill: '#FFE600', transform: { y: H - 6 }, duration: Math.max(1, (() => { const d = Math.max(0, ...project.tracks.flatMap((t) => t.clips.map(clipEnd))); return d || 3; })()) })}><span className="shape-ico progress" /><span className="preset-name">{strings.shapes.progress}</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'rect', width: W * 0.6, height: H * 0.12, radius: 24, fill: '#111111cc', animations: [{ preset: 'popIn' }] })}><span className="shape-ico rect" /><span className="preset-name">{s.shapes.box}</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'ellipse', width: 320, height: 320, fill: '#FFE600', animations: [{ preset: 'popIn' }, { preset: 'pulse' }] })}><span className="shape-ico ellipse" /><span className="preset-name">{s.shapes.circle}</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'line', width: W * 0.5, height: 8, fill: '#ffffff', animations: [{ preset: 'wipeIn' }] })}><span className="shape-ico line" /><span className="preset-name">{s.shapes.line}</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'progress', width: W, height: 12, fill: '#FFE600', transform: { y: H - 6 }, duration: Math.max(1, (() => { const d = Math.max(0, ...project.tracks.flatMap((t) => t.clips.map(clipEnd))); return d || 3; })()) })}><span className="shape-ico progress" /><span className="preset-name">{s.shapes.progress}</span></button>
       </div>
-      <h4>{strings.elements.scenes}</h4>
+      <h4>{s.elements.scenes}</h4>
       <div className="preset-list">
         {Object.entries(BUILTIN_SCENES).map(([name, s]) => (
           <button key={name} className="preset-row" onClick={() => addClip({ type: 'three', scene: name, params: name === 'builtin:extruded-text' ? { text: 'LYNK' } : {} })} data-testid={`scene-${name}`}>
@@ -226,6 +232,7 @@ export function humanize(id: string): string {
 }
 
 export function LeftPanel() {
+  const s = useStrings();
   const tab = useStudio((s) => s.leftTab);
   const tabs: { id: LeftTab; icon: string }[] = [
     { id: 'media', icon: 'film' }, { id: 'text', icon: 'text' }, { id: 'captions', icon: 'captions' }, { id: 'elements', icon: 'shapes' },
@@ -235,7 +242,7 @@ export function LeftPanel() {
       <nav className="tabs fill">
         {tabs.map((t) => (
           <button key={t.id} className={`tab ${tab === t.id ? 'on' : ''}`} onClick={() => useStudio.setState({ leftTab: t.id })} data-testid={`tab-${t.id}`}>
-            <Icon name={t.icon} size={15} /><span>{strings.tabs[t.id]}</span>
+            <Icon name={t.icon} size={15} /><span>{s.tabs[t.id]}</span>
           </button>
         ))}
       </nav>

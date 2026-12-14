@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './Icon.tsx';
-import { strings } from '../strings.ts';
+import { useStrings } from '../strings/index.ts';
 
 export function Section({ title, children, right }: { title: string; children: ReactNode; right?: ReactNode }) {
   return (
@@ -27,6 +27,7 @@ export function Row({ label, children, wide }: { label: string; children: ReactN
 export function NumberField({ value, onCommit, step = 1, min, max, precision = 2, suffix, testId }: {
   value: number; onCommit: (v: number) => void; step?: number; min?: number; max?: number; precision?: number; suffix?: string; testId?: string;
 }) {
+  const s = useStrings();
   const [text, setText] = useState(fmt(value, precision));
   const focused = useRef(false);
   useEffect(() => { if (!focused.current) setText(fmt(value, precision)); }, [value, precision]);
@@ -54,7 +55,7 @@ export function NumberField({ value, onCommit, step = 1, min, max, precision = 2
   };
   return (
     <span className="num">
-      <span className="scrub" onPointerDown={scrub} title={strings.fields.scrub} />
+      <span className="scrub" onPointerDown={scrub} title={s.fields.scrub} />
       <input value={text} inputMode="decimal" data-testid={testId}
         onFocus={() => { focused.current = true; }}
         onBlur={() => { focused.current = false; commit(); }}

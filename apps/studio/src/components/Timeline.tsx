@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { clipEnd, findMedia, projectDuration, snapTime, toShortTime, toTimecode, type Clip, type Project, type Track } from '@lynkmotion/core';
 import { api } from '../lib/api.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
-import { strings } from '../strings.ts';
+import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
 
 const TRACK_H = 56;
@@ -162,6 +162,7 @@ function Ruler({ duration, zoom, onScrub }: { duration: number; zoom: number; on
 }
 
 export function Timeline() {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const zoom = useStudio((s) => s.zoom);
   const time = useStudio((s) => s.time);
@@ -272,16 +273,16 @@ export function Timeline() {
   return (
     <section className="timeline" onPointerMove={onPointerMove} onPointerUp={onPointerUp}>
       <div className="tl-toolbar">
-        <button className="icon-btn" title={strings.timeline.split} onClick={splitAtPlayhead} data-testid="split"><Icon name="split" /></button>
-        <button className={`chip ${snapping ? 'on' : ''}`} onClick={() => useStudio.setState({ snapping: !snapping })} title={strings.timeline.snap}><Icon name="magnet" size={14} /> {strings.timeline.snap}</button>
-        <button className={`chip ${ripple ? 'on' : ''}`} onClick={() => useStudio.setState({ ripple: !ripple })} title={strings.timeline.rippleHint}><Icon name="ripple" size={14} /> {strings.timeline.ripple}</button>
+        <button className="icon-btn" title={s.timeline.split} onClick={splitAtPlayhead} data-testid="split"><Icon name="split" /></button>
+        <button className={`chip ${snapping ? 'on' : ''}`} onClick={() => useStudio.setState({ snapping: !snapping })} title={s.timeline.snap}><Icon name="magnet" size={14} /> {s.timeline.snap}</button>
+        <button className={`chip ${ripple ? 'on' : ''}`} onClick={() => useStudio.setState({ ripple: !ripple })} title={s.timeline.rippleHint}><Icon name="ripple" size={14} /> {s.timeline.ripple}</button>
         <span className="tl-sep" />
-        <button className="icon-btn" title={strings.timeline.zoomOut} onClick={() => useStudio.getState().setZoom(zoom / 1.4)}><Icon name="zoomOut" /></button>
-        <input className="zoom" type="range" min={4} max={600} value={zoom} onChange={(e) => useStudio.getState().setZoom(Number(e.target.value))} aria-label={strings.common.zoom} />
-        <button className="icon-btn" title={strings.timeline.zoomIn} onClick={() => useStudio.getState().setZoom(zoom * 1.4)}><Icon name="zoomIn" /></button>
+        <button className="icon-btn" title={s.timeline.zoomOut} onClick={() => useStudio.getState().setZoom(zoom / 1.4)}><Icon name="zoomOut" /></button>
+        <input className="zoom" type="range" min={4} max={600} value={zoom} onChange={(e) => useStudio.getState().setZoom(Number(e.target.value))} aria-label={s.common.zoom} />
+        <button className="icon-btn" title={s.timeline.zoomIn} onClick={() => useStudio.getState().setZoom(zoom * 1.4)}><Icon name="zoomIn" /></button>
         <span className="tl-sep" />
         <button className="btn ghost small" onClick={() => void apply([{ op: 'timeline.removeSilences', minDuration: 0.5, padding: 0.12 }])} disabled={!Object.values(analysis).some((a) => a.silences.length)} data-testid="remove-silences">
-          <Icon name="wand" size={14} /> {strings.timeline.removeSilences}
+          <Icon name="wand" size={14} /> {s.timeline.removeSilences}
         </button>
         <span className="grow" />
         <button className="btn ghost small" onClick={() => void apply([{ op: 'track.add', kind: 'visual' }])}><Icon name="plus" size={14} /> Video track</button>
@@ -296,10 +297,10 @@ export function Timeline() {
               <span className="track-name" title={t.id}>{t.name}</span>
               <span className="track-btns">
                 {t.kind === 'visual'
-                  ? <button className={`mini ${t.hidden ? 'active' : ''}`} title={strings.timeline.hide} onClick={() => void apply([{ op: 'track.update', id: t.id, hidden: !t.hidden }])}><Icon name={t.hidden ? 'eyeOff' : 'eye'} size={14} /></button>
+                  ? <button className={`mini ${t.hidden ? 'active' : ''}`} title={s.timeline.hide} onClick={() => void apply([{ op: 'track.update', id: t.id, hidden: !t.hidden }])}><Icon name={t.hidden ? 'eyeOff' : 'eye'} size={14} /></button>
                   : null}
-                <button className={`mini ${t.muted ? 'active' : ''}`} title={strings.timeline.mute} onClick={() => void apply([{ op: 'track.update', id: t.id, muted: !t.muted }])}><Icon name={t.muted ? 'mute' : 'volume'} size={14} /></button>
-                <button className={`mini ${t.locked ? 'active' : ''}`} title={strings.timeline.lock} onClick={() => void apply([{ op: 'track.update', id: t.id, locked: !t.locked }])}><Icon name={t.locked ? 'lock' : 'unlock'} size={14} /></button>
+                <button className={`mini ${t.muted ? 'active' : ''}`} title={s.timeline.mute} onClick={() => void apply([{ op: 'track.update', id: t.id, muted: !t.muted }])}><Icon name={t.muted ? 'mute' : 'volume'} size={14} /></button>
+                <button className={`mini ${t.locked ? 'active' : ''}`} title={s.timeline.lock} onClick={() => void apply([{ op: 'track.update', id: t.id, locked: !t.locked }])}><Icon name={t.locked ? 'lock' : 'unlock'} size={14} /></button>
               </span>
             </div>
           ))}
@@ -328,7 +329,7 @@ export function Timeline() {
                 })()}
               </div>
             ))}
-            {project.tracks.every((t) => t.clips.length === 0) && <div className="tl-empty">{strings.timeline.empty}</div>}
+            {project.tracks.every((t) => t.clips.length === 0) && <div className="tl-empty">{s.timeline.empty}</div>}
             {drag?.snapAt !== null && drag?.snapAt !== undefined && <div className="snapline" style={{ left: drag.snapAt * zoom }} />}
             <div className="playhead" style={{ left: time * zoom }} data-testid="playhead"><div className="playhead-cap" /></div>
           </div>

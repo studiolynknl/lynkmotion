@@ -153,6 +153,32 @@ async function expectEditorFits(p: Page, width: number, height: number, aspect: 
   }
 }
 
+/**
+ * Controls whose pointer target is under 32 px: for every visible control the 32 x 32 square around its
+ * centre (wider if the control is wider) must land on the control itself, so a hit area may be invisible.
+ */
+async function smallTargets(p: Page): Promise<string[]> {
+  return p.evaluate(() => {
+    const out: string[] = [];
+    const sel = 'button, [role=button], [role=radio], [role=switch], [role=tab], a[href], input, select, textarea';
+    for (const el of document.querySelectorAll<HTMLElement>(sel)) {
+      if (el.getClientRects().length === 0 || el.closest('.ui-offscreen') || el.classList.contains('ui-offscreen')) continue;
+      if (el.getBoundingClientRect().width >= 32 && el.getBoundingClientRect().height >= 32) continue;
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const r = el.getBoundingClientRect();
+      const cx = r.x + r.width / 2;
+      const cy = r.y + r.height / 2;
+      const own = (x: number, y: number) => { const hit = document.elementFromPoint(x, y); return !!hit && (hit === el || el.contains(hit)); };
+      if (!own(cx, cy)) continue; // covered or scrolled away: not reachable here
+      const hx = Math.max(16, r.width / 2) - 0.5;
+      const hy = Math.max(16, r.height / 2) - 0.5;
+      const corners = [[cx - hx, cy - hy], [cx + hx, cy - hy], [cx - hx, cy + hy], [cx + hx, cy + hy]];
+      if (!corners.every(([x, y]) => own(x, y))) out.push(`${el.dataset.testid ?? el.className} "${el.getAttribute('aria-label') ?? el.textContent ?? ''}" ${Math.round(r.width)}x${Math.round(r.height)}`);
+    }
+    return out;
+  });
+}
+
 /** Buttons whose label is wider than the button (visible ones only). */
 async function overflowingButtons(p: Page): Promise<string[]> {
   return p.evaluate(() => [...document.querySelectorAll('button')]
@@ -903,6 +929,22 @@ describe('editor layout, 4:5 at 1280x800 (e2e)', () => {
     await p45.click('[data-testid=rail-captions]');
     expect(await p45.locator('[data-testid=flyout] .preset-row').first().innerText()).not.toMatch(/Bold pop/);
     await p45.click('[data-testid=rail-captions]');
+  });
+
+  it('every pointer target is at least 32 px, in the editor and in Instellingen', async () => {
+    await p45.click('[data-testid=clip-c_text]', { position: { x: 10, y: 10 } });
+    await p45.waitForTimeout(150);
+    // the track buttons show on hover and keyboard focus
+    await p45.hover('.track-header');
+    expect(await smallTargets(p45)).toEqual([]);
+    await p45.click('[data-testid=clip-c_video]', { position: { x: 10, y: 10 } });
+    await p45.waitForTimeout(150);
+    expect(await smallTargets(p45)).toEqual([]);
+    await p45.click('[data-testid=settings-open]');
+    await p45.locator('[data-testid=settings-dialog]').waitFor();
+    expect(await smallTargets(p45)).toEqual([]);
+    await p45.keyboard.press('Escape');
+    await p45.locator('[data-testid=settings-dialog]').waitFor({ state: 'detached' });
   });
 
   it('no button label overflows in Dutch', async () => {

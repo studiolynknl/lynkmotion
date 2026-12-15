@@ -235,7 +235,7 @@ select option { background: var(--bg-200); color: var(--text); }
 .kf-field { display: flex; gap: var(--space-1); align-items: center; }
 .kf-field .num { flex: 1; }
 .kf-btn {
-  width: 28px; height: var(--target-lg); display: grid; place-items: center; flex: none; padding: 0;
+  width: var(--target-sm); height: var(--target-lg); display: grid; place-items: center; flex: none; padding: 0;
   border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-dim-glass);
 }
 .kf-btn.has, .kf-btn.active { color: var(--text); }
@@ -246,7 +246,8 @@ select option { background: var(--bg-200); color: var(--text); }
 .color input[type='color']::-webkit-color-swatch-wrapper { padding: 0; }
 .color input[type='color']::-webkit-color-swatch { border: 0; border-radius: var(--radius-xs); }
 /* Toggle: 48 x 28 with a 22 px knob; on is white with an ink knob, never lime. */
-.toggle { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; padding: 0; flex: none !important; }
+.toggle { position: relative; display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; padding: 0; flex: none !important; }
+.toggle::after { content: ''; position: absolute; inset: -2px 0; } /* 28 px drawn, 32 px to point at */
 .toggle .knob { position: relative; width: 48px; height: 28px; border-radius: var(--radius-pill); background: var(--bg-400); transition: background var(--duration-base); }
 .toggle .knob::after {
   content: ''; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%;
@@ -321,7 +322,7 @@ select option { background: var(--bg-200); color: var(--text); }
 .tl-sep { flex: none; width: 1px; height: 18px; background: var(--fill-selected); margin: 0 6px; }
 .timecode { padding-left: var(--space-2); white-space: nowrap; }
 .timecode .total { color: var(--text-dim-glass); font-weight: 400; }
-.zoom { -webkit-appearance: none; appearance: none; flex: none; width: 96px; height: 14px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.zoom { -webkit-appearance: none; appearance: none; flex: none; width: 96px; height: var(--target-sm); padding: 0; border: 0; background: transparent; cursor: pointer; }
 .zoom::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--text) var(--fill, 0%), var(--fill-strong) var(--fill, 0%)); }
 .zoom::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 0; border-radius: 50%; background: var(--text); }
 .zoom::-moz-range-track { height: 4px; border-radius: 2px; background: var(--fill-strong); }
@@ -336,9 +337,9 @@ select option { background: var(--bg-200); color: var(--text); }
 }
 .track-header > svg { flex: none; }
 .track-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.track-btns { position: absolute; right: var(--space-1); top: 50%; transform: translateY(-50%); display: flex; gap: 2px; }
+.track-btns { position: absolute; right: var(--space-1); top: 50%; transform: translateY(-50%); display: flex; }
 .mini {
-  width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px;
+  width: var(--target-sm); height: var(--target-sm); display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm);
   background: var(--bg-200); color: var(--text-dim-glass); opacity: 0; transition: opacity var(--duration-fast);
 }
 .track-header:hover .mini, .track-header:focus-within .mini, .mini.active { opacity: 1; }

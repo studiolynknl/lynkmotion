@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { renameRetry, renameRetrySync } from './fs-retry.ts';
 import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
@@ -35,6 +36,8 @@ async function writeAtomic(path: string, data: string) {
 }
 
 const UNDO_LIMIT = 100;
+
+const hashOf = (text: string) => createHash('sha1').update(text).digest('hex');
 
 async function sleep(ms: number) {
   await new Promise((r) => setTimeout(r, ms));
@@ -90,13 +93,30 @@ export class ProjectStore extends EventEmitter {
   }
 
   private async readProjectFile(): Promise<Project> {
-    const raw = JSON.parse(await readFile(this.paths.project, 'utf8'));
+    return (await this.readProjectFileText()).project;
+  }
+
+  private async readProjectFileText(): Promise<{ project: Project; text: string }> {
+    const text = await readFile(this.paths.project, 'utf8');
+    const raw = JSON.parse(text);
     const r = ProjectSchema.safeParse(raw);
     if (!r.success) {
       const i = r.error.issues[0];
       throw new Error(`project.json is invalid at ${i.path.join('.')}: ${i.message}`);
     }
-    return r.data;
+    return { project: r.data, text };
+  }
+
+  /**
+   * Who wrote this project.json: the source the writing process recorded next to it, when the file is
+   * still exactly what it wrote; otherwise 'disk' (a text editor, git, a copy).
+   */
+  private async writerOf(text: string): Promise<string> {
+    try {
+      const last = JSON.parse(await readFile(this.paths.lastEdit, 'utf8')) as { source?: unknown; hash?: unknown };
+      if (typeof last.source === 'string' && last.source && last.hash === hashOf(text)) return last.source;
+    } catch { /* no record */ }
+    return 'disk';
   }
 
   private async loadAll() {
@@ -155,12 +175,14 @@ export class ProjectStore extends EventEmitter {
     this.syncProgress();
     if (!existsSync(this.paths.project)) return false;
     let disk: Project;
+    let text: string;
     try {
-      disk = await this.readProjectFile();
+      ({ project: disk, text } = await this.readProjectFileText());
     } catch {
       return false;
     }
     if (disk.revision === this.project.revision && JSON.stringify(disk) === JSON.stringify(this.project)) return false;
+    const source = await this.writerOf(text);
     const before = this.snapshot();
     await this.loadAll();
     // An older file put back (git checkout, an editor) must not go back in revision: clients
@@ -172,7 +194,7 @@ export class ProjectStore extends EventEmitter {
       this.redoStack = [];
       this.undoAt = this.project.revision;
     }
-    this.emitChange('reload', 'disk', []);
+    this.emitChange('reload', source, []);
     return true;
   }
 
@@ -216,8 +238,12 @@ export class ProjectStore extends EventEmitter {
     this.emit('change', ev);
   }
 
-  private async persist(changedTranscripts: string[]) {
-    await writeAtomic(this.paths.project, JSON.stringify(this.project, null, 2));
+  private async persist(changedTranscripts: string[], source: string) {
+    const text = JSON.stringify(this.project, null, 2);
+    // first the writer, then the file: a watcher that sees the new file finds who wrote it
+    await mkdir(this.paths.cache, { recursive: true });
+    await writeAtomic(this.paths.lastEdit, JSON.stringify({ source, revision: this.project.revision, hash: hashOf(text), at: Date.now() }));
+    await writeAtomic(this.paths.project, text);
     this.lastWrittenRevision = this.project.revision;
     for (const id of changedTranscripts) {
       const t = this.transcripts[id];
@@ -236,7 +262,7 @@ export class ProjectStore extends EventEmitter {
       if (!r.ok) return r;
       this.project = r.project;
       this.transcripts = r.transcripts;
-      await this.persist(r.changedTranscripts);
+      await this.persist(r.changedTranscripts, meta.source);
       this.undoStack.push(before);
       this.redoStack = [];
       await this.saveUndoState();
@@ -265,7 +291,7 @@ export class ProjectStore extends EventEmitter {
       const changed = new Set([...Object.keys(snap.transcripts), ...Object.keys(this.transcripts)].filter((id) => JSON.stringify(snap.transcripts[id]) !== JSON.stringify(this.transcripts[id])));
       this.project = { ...snap.project, revision: this.project.revision + 1 };
       this.transcripts = snap.transcripts;
-      await this.persist([...changed]);
+      await this.persist([...changed], source);
       await this.saveUndoState();
       await appendFile(this.paths.history, JSON.stringify({ ts: new Date().toISOString(), source, revision: this.project.revision, [kind]: true }) + '\n');
       this.emitChange(kind, source, [...changed]);

@@ -9,6 +9,8 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
 import { BUILTIN_SCENES, CAPTION_STYLE_PRESETS, clipBox, clipViewport, coverage, TEMPLATES, TEXT_STYLE_PRESETS, type Clip, type Project, type VisualClip } from '@lynkmotion/core';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
@@ -1452,8 +1454,16 @@ describe('connect dialog (e2e)', () => {
       await dlg.getByRole('button', { name: 'Gekopieerd' }).waitFor();
       const copied = JSON.parse(await p.inputValue('[data-testid=connect-config]'));
       expect(copied).toEqual((await (await fetch(`${cp.srv.url}/api/agent-config`)).json()).config);
-      // an edit over MCP: the status changes by itself, and the dialog stays open while Claude starts
-      await cp.srv.store.apply([{ op: 'project.update', name: 'Koppelen' }], { source: 'mcp' });
+      // Claude edits over MCP from its own process, as it does for real: the status changes by itself,
+      // and the dialog stays open while Claude starts
+      const claude = new Client({ name: 'claude', version: '0' });
+      await claude.connect(new StdioClientTransport({ command: process.execPath, args: [LYNK, 'mcp', cp.dir], stderr: 'pipe' }));
+      try {
+        const r = await claude.callTool({ name: 'apply_ops', arguments: { ops: [{ op: 'project.update', name: 'Koppelen door Claude' }] } });
+        expect(r.isError).toBeFalsy();
+      } finally {
+        await claude.close();
+      }
       await p.locator('[data-testid=connect-status]', { hasText: 'Claude is gekoppeld.' }).waitFor();
       expect(await dlg.getByRole('button', { name: 'Gekopieerd' }).count() + await dlg.getByRole('button', { name: 'Koppeling kopiëren' }).count()).toBe(1);
       await dlg.getByRole('button', { name: 'Klaar' }).click();

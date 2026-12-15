@@ -1,4 +1,8 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { promisify } from 'node:util';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -258,5 +262,41 @@ describe('studio server', () => {
         await srv.close();
       }
     });
+  });
+
+  it('names who made an edit in another process: the CLI as cli, Claude over MCP as mcp, a text editor as disk', async () => {
+    const LYNK = join(import.meta.dirname, '..', 'bin', 'lynk.mjs');
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Wie' });
+    const srv = await startStudioServer({ dir, port: 0 });
+    const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+    try {
+      await nextMessage(ws, (x) => x.type === 'hello');
+      const named = (name: string) => nextMessage(ws, (x) => x.type === 'change' && (x.project as { name: string }).name === name, 20_000);
+
+      const byCli = named('Van de CLI');
+      await promisify(execFile)(process.execPath, [LYNK, 'ops', dir, JSON.stringify([{ op: 'project.update', name: 'Van de CLI' }])]);
+      expect((await byCli).source).toBe('cli');
+
+      const byMcp = named('Van Claude');
+      const client = new Client({ name: 'test', version: '0' });
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [LYNK, 'mcp', dir], stderr: 'pipe' }));
+      try {
+        const r = await client.callTool({ name: 'apply_ops', arguments: { ops: [{ op: 'project.update', name: 'Van Claude' }] } });
+        expect(r.isError).toBeFalsy();
+        expect((await byMcp).source).toBe('mcp');
+      } finally {
+        await client.close();
+      }
+
+      // edited by hand: not the last writer's name
+      const byHand = named('Met de hand');
+      const file = join(dir, 'project.json');
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), name: 'Met de hand' }, null, 2));
+      expect((await byHand).source).toBe('disk');
+    } finally {
+      ws.close();
+      await srv.close();
+    }
   });
 });

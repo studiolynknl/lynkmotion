@@ -1,9 +1,10 @@
+import { memo } from 'react';
 import {
   ANIMATION_PRESETS, CAPTION_STYLE_PRESETS, clipEnd, FONT_FAMILIES, interpolateKeyframes, TEXT_STYLE_PRESETS, TRANSITION_TYPES, toTimecode,
   type AnimatableProperty, type Clip,
 } from '@lynkmotion/core';
 import { resolveTextStyle } from '@lynkmotion/renderer';
-import { selectedClip, useStudio } from '../lib/store.ts';
+import { selectedClip, usePlayheadTime, usePlayheadValue, useStudio } from '../lib/store.ts';
 import { useStrings } from '../strings/index.ts';
 import { ColorField, KeyframeButton, NumberField, Row, Section, Select, TextField, Toggle } from './fields.tsx';
 import { Icon } from './Icon.tsx';
@@ -12,11 +13,14 @@ import { FramingButtons, LayoutButtons, LayoutSection, trackUnderPlayhead } from
 
 const presetsOfKind = (kind: string) => Object.entries(ANIMATION_PRESETS).filter(([, p]) => p.kind === kind).map(([n]) => n);
 
+/** While playing, values at the playhead (keyframes, the caption word) update this many times per second. */
+const PLAYING_HZ = 10;
+
 export function Inspector() {
   const s = useStrings(); const S = s.inspector;
   const project = useStudio((s) => s.project)!;
   const selection = useStudio((s) => s.selection);
-  const time = useStudio((s) => s.time);
+  const time = usePlayheadTime(PLAYING_HZ);
   const apply = useStudio((s) => s.apply);
   const sel = selectedClip({ project, selection });
   if (!sel) {
@@ -223,25 +227,42 @@ export function Inspector() {
   );
 }
 
-/** Caption words, editable in place (for typos the transcription got wrong). */
-function CaptionWords({ clipId }: { clipId: string }) {
+/**
+ * Caption words, editable in place (for typos the transcription got wrong). Memoized, and so is each
+ * word: the inspector following the playhead does not render them, and the highlight moving on renders
+ * only the words it moves between.
+ */
+const CaptionWords = memo(function CaptionWords({ clipId }: { clipId: string }) {
   const s = useStrings(); const S = s.inspector;
   const project = useStudio((s) => s.project)!;
-  const time = useStudio((s) => s.time);
-  const apply = useStudio((s) => s.apply);
   const clip = project.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+  const words = clip?.type === 'captions' ? clip.words : null;
+  const start = clip?.start ?? 0;
+  // Indices of the words under the playhead, as "3" or "3,4".
+  const activeKey = usePlayheadValue((t) => {
+    if (!words) return '';
+    const local = t - start;
+    let key = '';
+    for (let i = 0; i < words.length; i++) if (local >= words[i].start && local < words[i].end) key += (key ? ',' : '') + i;
+    return key;
+  }, PLAYING_HZ);
   if (!clip || clip.type !== 'captions') return null;
-  const local = time - clip.start;
+  const active = new Set(activeKey ? activeKey.split(',').map(Number) : []);
   return (
     <Section title={S.captionWords}>
       <div className="caption-words wide" data-testid="caption-words">
         {clip.words.map((w, i) => (
-          <span key={`${i}-${w.start}`} className={`cw ${local >= w.start && local < w.end ? 'active' : ''}`}
-            onClick={() => useStudio.getState().setTime(clip.start + w.start)}>
-            <TextField value={w.text} testId={`caption-word-${i}`} onCommit={(v) => void apply([{ op: 'captions.editWord', clipId, index: i, text: v }])} />
-          </span>
+          <CaptionWord key={`${i}-${w.start}`} clipId={clipId} index={i} text={w.text} at={clip.start + w.start} active={active.has(i)} />
         ))}
       </div>
     </Section>
   );
-}
+});
+
+const CaptionWord = memo(function CaptionWord({ clipId, index, text, at, active }: { clipId: string; index: number; text: string; at: number; active: boolean }) {
+  return (
+    <span className={`cw ${active ? 'active' : ''}`} onClick={() => useStudio.getState().setTime(at)}>
+      <TextField value={text} testId={`caption-word-${index}`} onCommit={(v) => void useStudio.getState().apply([{ op: 'captions.editWord', clipId, index, text: v }])} />
+    </span>
+  );
+});

@@ -1,4 +1,5 @@
 import { clipEnd } from '@lynkmotion/core';
+import { playhead } from './playhead.ts';
 import { snapToFrame, useStudio } from './store.ts';
 
 function isTyping(e: KeyboardEvent) {
@@ -16,6 +17,8 @@ export function installShortcuts(): () => void {
     // Only the editor has shortcuts: not while Claude works or during the handover.
     if (!p || s.exportOpen || s.dialog || s.stage !== 'editing') return;
     const fps = p.settings.fps;
+    // While playing, the store's time is where playback started; the playhead is now.
+    const now = playhead.get();
     const mod = e.metaKey || e.ctrlKey;
     const k = e.key;
     if (mod && k.toLowerCase() === 'z') { e.preventDefault(); void (e.shiftKey ? s.redo() : s.undo()); return; }
@@ -38,13 +41,13 @@ export function installShortcuts(): () => void {
         if (s.playing) shuttle++;
         else s.setPlaying(true);
         break;
-      case 'j': case 'J': s.setPlaying(false); s.setTime(snapToFrame(s.time - 1)); break;
-      case 'ArrowLeft': e.preventDefault(); s.setPlaying(false); s.setTime(snapToFrame(s.time - (e.shiftKey ? 1 : 1 / fps))); break;
-      case 'ArrowRight': e.preventDefault(); s.setPlaying(false); s.setTime(snapToFrame(s.time + (e.shiftKey ? 1 : 1 / fps))); break;
+      case 'j': case 'J': s.setPlaying(false); s.setTime(snapToFrame(now - 1)); break;
+      case 'ArrowLeft': e.preventDefault(); s.setPlaying(false); s.setTime(snapToFrame(now - (e.shiftKey ? 1 : 1 / fps))); break;
+      case 'ArrowRight': e.preventDefault(); s.setPlaying(false); s.setTime(snapToFrame(now + (e.shiftKey ? 1 : 1 / fps))); break;
       case 'Home': s.setTime(0); break;
       case 'End': s.setTime(Math.max(0, ...p.tracks.flatMap((t) => t.clips.map(clipEnd)))); break;
       case 's': case 'S': {
-        const t = s.time;
+        const t = now;
         const ids = (s.selection.length ? s.selection : p.tracks.flatMap((tr) => tr.clips.map((c) => c.id)));
         const ops = p.tracks.flatMap((tr) => tr.clips).filter((c) => ids.includes(c.id) && c.start < t - 1e-6 && clipEnd(c) > t + 1e-6).map((c) => ({ op: 'clip.split', id: c.id, at: t }));
         if (ops.length) void s.apply(ops);
@@ -60,7 +63,7 @@ export function installShortcuts(): () => void {
       case 'Escape': if (s.railTool) s.set({ railTool: null }); else s.select([]); break;
       case '+': case '=': s.setZoom(s.zoom * 1.4); break;
       case '-': case '_': s.setZoom(s.zoom / 1.4); break;
-      case 'm': case 'M': void s.apply([{ op: 'marker.add', t: s.time }]); break;
+      case 'm': case 'M': void s.apply([{ op: 'marker.add', t: now }]); break;
     }
     void shuttle;
   };

@@ -1,7 +1,9 @@
+import { useCallback, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { findClip, projectDuration, snapTime, type Analysis, type Clip, type Progress, type Project, type Transcript } from '@lynkmotion/core';
 import { deriveStage, type Stage } from './stage.ts';
 import { api, connectEvents, type ExportJob, type OpError, type ServerEvent } from './api.ts';
+import { playhead } from './playhead.ts';
 
 export interface Activity { id: number; source: string; kind: string; revision: number; at: number }
 
@@ -22,6 +24,10 @@ interface Studio {
   fonts: { family: string; url: string }[];
   jobs: Record<string, ExportJob>;
 
+  /**
+   * The playhead when paused: changes on pause, seek and scrub only. While playing, the live time is
+   * `playhead.get()` (lib/playhead.ts); read that in actions that need "now".
+   */
   time: number;
   playing: boolean;
   selection: string[];
@@ -125,7 +131,7 @@ export const useStudio = create<Studio>((set, get) => ({
     if (get().stage === 'handover') set({ stage: 'editing' });
   },
   startNote() {
-    if (get().project) set({ noteDraft: get().time });
+    if (get().project) set({ noteDraft: playhead.get() });
   },
   setTime(t) {
     const p = get().project;
@@ -182,6 +188,9 @@ export const useStudio = create<Studio>((set, get) => ({
     }
   },
 }));
+
+// Every change of the store's time moves the playhead too (seek, scrub, pause, a shorter project).
+useStudio.subscribe((s, prev) => { if (s.time !== prev.time) playhead.set(s.time); });
 
 let evaluated = false;
 
@@ -302,4 +311,22 @@ export function fps(): number {
 
 export function snapToFrame(t: number) {
   return snapTime(t, fps());
+}
+
+/**
+ * A value derived from the playhead, for parts that show "now". Paused, it follows every seek and scrub;
+ * while playing, it is read at most `hz` times per second. The component renders only when the value
+ * changes, so derive something small (an index, an id), or the time itself.
+ */
+export function usePlayheadValue<T extends string | number | boolean | null | undefined>(derive: (t: number) => T, hz: number): T {
+  const playing = useStudio((s) => s.playing);
+  const subscribe = useCallback((cb: () => void) => playhead.subscribe(cb, { hz: playing ? hz : undefined }), [playing, hz]);
+  return useSyncExternalStore(subscribe, () => derive(playhead.get()));
+}
+
+const identity = (t: number) => t;
+
+/** The playhead time: exact when paused, at most `hz` updates per second while playing. */
+export function usePlayheadTime(hz: number): number {
+  return usePlayheadValue(identity, hz);
 }

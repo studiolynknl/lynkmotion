@@ -15,6 +15,7 @@ import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
 import { BUILTIN_SCENES, CAPTION_STYLE_PRESETS, clipBox, clipViewport, coverage, TEMPLATES, TEXT_STYLE_PRESETS, type Clip, type Project, type VisualClip } from '@lynkmotion/core';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { startStudioServer } from '../src/server.ts';
+import { cutsProject } from './playback-bench.ts';
 
 type Server = Awaited<ReturnType<typeof startStudioServer>>;
 type Page = Awaited<ReturnType<Awaited<ReturnType<typeof getBrowser>>['newPage']>>;
@@ -1473,6 +1474,206 @@ describe('connect dialog (e2e)', () => {
       await cp.srv.close();
     }
   });
+});
+
+describe('playback with 200 cuts (e2e)', () => {
+  let cs: Server;
+  let pc: Page;
+  const pcErrors: string[] = [];
+
+  beforeAll(async () => {
+    const { dir: d } = await cutsProject(200);
+    cs = await startStudioServer({ dir: d, port: 0 });
+    pc = await (await getBrowser()).newPage({ viewport: { width: 1600, height: 1000 } });
+    pc.on('pageerror', (e) => pcErrors.push(e.message));
+    // Keep every media element the page makes, so the test can count them (the preview never puts them in the DOM).
+    await pc.addInitScript(() => {
+      const made: HTMLMediaElement[] = [];
+      (window as unknown as { __media: HTMLMediaElement[] }).__media = made;
+      const create = Document.prototype.createElement as (this: Document, tag: string, opts?: ElementCreationOptions) => HTMLElement;
+      Document.prototype.createElement = function (this: Document, tag: string, opts?: ElementCreationOptions) {
+        const el = create.call(this, tag, opts);
+        if (el instanceof HTMLMediaElement) made.push(el);
+        return el;
+      } as typeof Document.prototype.createElement;
+    });
+    // Count renders of timeline clips through React's devtools hook: a clip rendered when its element got new props.
+    await pc.addInitScript(() => {
+      type Fiber = { tag: number; memoizedProps: Record<string, unknown> | null; child: Fiber | null; sibling: Fiber | null };
+      const w = window as unknown as { __clipRenders: { counting: boolean; n: number } };
+      w.__clipRenders = { counting: false, n: 0 };
+      const seen = new WeakSet<object>();
+      const HOST_COMPONENT = 5;
+      (window as unknown as Record<string, unknown>).__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+        supportsFiber: true, renderers: new Map(), inject: () => 1, checkDCE: () => undefined,
+        onScheduleFiberRoot: () => undefined, onCommitFiberUnmount: () => undefined, onPostCommitFiberRoot: () => undefined,
+        onCommitFiberRoot: (_id: number, root: { current: Fiber }) => {
+          const stack: Fiber[] = [root.current];
+          while (stack.length) {
+            const f = stack.pop()!;
+            const props = f.memoizedProps;
+            if (f.tag === HOST_COMPONENT && props && typeof props === 'object' && 'data-clip-id' in props && !seen.has(props)) {
+              seen.add(props);
+              if (w.__clipRenders.counting) w.__clipRenders.n++;
+            }
+            if (f.sibling) stack.push(f.sibling);
+            if (f.child) stack.push(f.child);
+          }
+        },
+      };
+    });
+    await pc.goto(cs.url);
+    await pc.waitForSelector('[data-testid=clip-c_long]', { state: 'attached' });
+    await waitForStableCanvas(pc);
+  });
+
+  afterAll(async () => {
+    await pc?.close();
+    await cs?.close();
+  });
+
+  /** Playhead to `t` by clicking the ruler (the timeline scrolls there first). */
+  async function seekTo(t: number) {
+    await pc.evaluate((x) => {
+      const scroll = document.querySelector('.tl-scroll')!;
+      const zoom = Number((document.querySelector('input.zoom') as HTMLInputElement).value);
+      scroll.scrollLeft = Math.max(0, x * zoom - 200);
+    }, t);
+    const ruler = (await pc.locator('[data-testid=ruler]').boundingBox())!;
+    const zoom = await pc.evaluate(() => Number((document.querySelector('input.zoom') as HTMLInputElement).value));
+    await pc.mouse.click(ruler.x + zoom * t + 1, ruler.y + ruler.height / 2);
+    await pc.waitForTimeout(300);
+  }
+
+  async function play(ms: number) {
+    await pc.click('[data-testid=play]');
+    await pc.waitForTimeout(ms);
+    await pc.click('[data-testid=play]');
+    await pc.waitForTimeout(300);
+  }
+
+  it('200 cuts of one source use at most 2 video elements per source', async () => {
+    expect((await state0()).tracks[0].clips.length).toBe(201);
+    // While playing, at most one element of a source plays at a time: no doubled sound at a cut.
+    const playingAtOnce = pc.evaluate(() => new Promise<number>((resolve) => {
+      let most = 0;
+      const end = performance.now() + 2500;
+      const tick = () => {
+        const media = (window as unknown as { __media: HTMLMediaElement[] }).__media;
+        most = Math.max(most, media.filter((m) => !m.paused).length);
+        if (performance.now() < end) requestAnimationFrame(tick);
+        else resolve(most);
+      };
+      requestAnimationFrame(tick);
+    }));
+    await seekTo(0);
+    await play(2500);
+    expect(await playingAtOnce).toBeLessThanOrEqual(1);
+    for (const t of [10, 20.1, 30.3]) await seekTo(t);
+    await play(1000);
+    const bySource = await pc.evaluate(() => {
+      const out: Record<string, number> = {};
+      for (const m of (window as unknown as { __media: HTMLMediaElement[] }).__media) {
+        const src = m.getAttribute('src');
+        if (!src || !(m instanceof HTMLVideoElement)) continue;
+        out[src] = (out[src] ?? 0) + 1;
+      }
+      return out;
+    });
+    expect(Object.keys(bySource).length).toBe(1);
+    for (const [src, n] of Object.entries(bySource)) expect(n, src).toBeLessThanOrEqual(2);
+  });
+
+  it('playing does not re-render the clips', async () => {
+    await seekTo(0);
+    await pc.evaluate(() => {
+      const w = window as unknown as { __mutations: string[]; __observer: MutationObserver };
+      w.__mutations = [];
+      const content = document.querySelector('[data-testid=timeline] .tl-content')!;
+      const playhead = content.querySelector('[data-testid=playhead]')!;
+      w.__observer = new MutationObserver((list) => {
+        for (const m of list) {
+          if (playhead.contains(m.target)) continue;
+          const el = m.target instanceof Element ? m.target : m.target.parentElement;
+          w.__mutations.push(`${m.type} ${m.attributeName ?? ''} on ${el?.getAttribute('data-testid') ?? el?.className ?? '?'}`);
+        }
+      });
+      w.__observer.observe(content, { subtree: true, childList: true, attributes: true, characterData: true });
+      (window as unknown as { __clipRenders: { counting: boolean; n: number } }).__clipRenders = { counting: true, n: 0 };
+    });
+    const before = await pc.locator('[data-testid=playhead]').evaluate((el) => el.getBoundingClientRect().x);
+    await pc.click('[data-testid=play]');
+    await pc.waitForTimeout(2000);
+    const during = await pc.locator('[data-testid=playhead]').evaluate((el) => el.getBoundingClientRect().x);
+    const mutations = await pc.evaluate(() => {
+      const w = window as unknown as { __mutations: string[]; __observer: MutationObserver };
+      w.__observer.disconnect();
+      const renders = (window as unknown as { __clipRenders: { counting: boolean; n: number } }).__clipRenders;
+      renders.counting = false;
+      return { list: w.__mutations, renders: renders.n };
+    });
+    await pc.click('[data-testid=play]');
+    expect(during).toBeGreaterThan(before + 50);
+    expect(mutations.list.slice(0, 10)).toEqual([]);
+    expect(mutations.renders).toBe(0);
+  });
+
+  it('scrubbing still updates the inspector and the transcript highlight', async () => {
+    // A text clip whose x is animated from 100 to 1100 over 10 s.
+    const r = await fetch(`${cs.url}/api/ops`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source: 'test', ops: [
+        { op: 'track.add', kind: 'visual', id: 't_title' },
+        { op: 'clip.add', trackId: 't_title', clip: { id: 'c_title', type: 'text', text: 'Titel', start: 0, duration: 10 } },
+        { op: 'keyframe.set', clipId: 'c_title', property: 'x', t: 0, value: 100, easing: 'linear' },
+        { op: 'keyframe.set', clipId: 'c_title', property: 'x', t: 10, value: 1100, easing: 'linear' },
+      ] }),
+    });
+    expect(r.ok).toBe(true);
+    await pc.waitForSelector('[data-testid=clip-c_title]');
+    await seekTo(0);
+    await pc.click('[data-testid=clip-c_title]', { position: { x: 10, y: 10 } });
+    const x = () => pc.inputValue('[data-testid=insp-x]').then(Number);
+    await expect.poll(x).toBe(100);
+    // Scrub: press on the ruler and drag to 5 s.
+    const ruler = (await pc.locator('[data-testid=ruler]').boundingBox())!;
+    const zoom = await pc.evaluate(() => Number((document.querySelector('input.zoom') as HTMLInputElement).value));
+    await pc.mouse.move(ruler.x + 1, ruler.y + ruler.height / 2);
+    await pc.mouse.down();
+    await pc.mouse.move(ruler.x + zoom * 2.5 + 1, ruler.y + ruler.height / 2, { steps: 5 });
+    await expect.poll(x).toBe(350);
+    await pc.mouse.move(ruler.x + zoom * 5 + 1, ruler.y + ruler.height / 2, { steps: 5 });
+    await pc.mouse.up();
+    await expect.poll(x).toBe(600);
+    // The inspector follows the playhead while playing too.
+    await pc.click('[data-testid=play]');
+    await expect.poll(x, { timeout: 5000 }).toBeGreaterThan(650);
+    await pc.click('[data-testid=play]');
+    // The transcript: word 25 is spoken at 5.0-5.18 s on the timeline.
+    await pc.click('[data-testid=tab-transcript]');
+    await seekTo(5.05);
+    const active = () => pc.evaluate(() => [...document.querySelectorAll('[data-testid=transcript] .word.active')].map((w) => w.getAttribute('data-word-id')));
+    await expect.poll(active).toEqual(['w25']);
+    const ruler2 = (await pc.locator('[data-testid=ruler]').boundingBox())!;
+    await pc.mouse.move(ruler2.x + zoom * 5.05 + 1, ruler2.y + ruler2.height / 2);
+    await pc.mouse.down();
+    await pc.mouse.move(ruler2.x + zoom * 6.05 + 1, ruler2.y + ruler2.height / 2, { steps: 5 });
+    await expect.poll(active).toEqual(['w30']);
+    await pc.mouse.up();
+    // And while playing it moves on.
+    await pc.click('[data-testid=play]');
+    await expect.poll(async () => Number((await active())[0]?.slice(1) ?? 0), { timeout: 5000 }).toBeGreaterThan(32);
+    await pc.click('[data-testid=play]');
+    await pc.click('[data-testid=tab-inspector]');
+  });
+
+  it('logged no errors in the page', () => {
+    expect(pcErrors).toEqual([]);
+  });
+
+  async function state0(): Promise<Project> {
+    return (await (await fetch(`${cs.url}/api/state`)).json()).project as Project;
+  }
 });
 
 /**

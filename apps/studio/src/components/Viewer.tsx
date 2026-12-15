@@ -4,6 +4,7 @@ import {
   applyOps, boundsOf, clipEnd, clipViewport, coverage, evaluateClip, findClip, nodeBox, projectDuration, sizeFor, sourceDisplaySize,
   transformValueAt, type ImageClip, type Point, type Project, type Rect, type VideoClip, type VisualClip,
 } from '@lynkmotion/core';
+import { playhead } from '../lib/playhead.ts';
 import { PreviewEngine } from '../preview/engine.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
 import { cropDrag, dragTransform, gestureOps, handlePoints, panClamp, snap, type CropStart, type DragStart, type Handle, type TransformValues } from '../lib/handles.ts';
@@ -98,6 +99,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
   const project = useStudio((s) => s.project)!;
   const analysis = useStudio((s) => s.analysis);
   const fonts = useStudio((s) => s.fonts);
+  /** The paused playhead (the store's time); while playing, `now` below is the frame on screen. */
   const time = useStudio((s) => s.time);
   const playing = useStudio((s) => s.playing);
   const selection = useStudio((s) => s.selection);
@@ -120,6 +122,11 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
   const [gesture, setGesture] = useState<Gesture | null>(null);
   const [dragProject, setDragProject] = useState<Project | null>(null);
   const [, force] = useState(0);
+  /** While playing, the viewer renders again for each drawn frame only when it outlines something. */
+  const overlayRef = useRef(false);
+  overlayRef.current = selection.length > 0 || faces;
+  /** The time of the frame on screen: the paused playhead, or while playing the live one. */
+  const now = playing ? playhead.get() : time;
   const shown = dragProject ?? project;
   const { width: W, height: H } = project.settings;
   const duration = projectDuration(project);
@@ -222,8 +229,9 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
     let t = useStudio.getState().time;
     let stopped = false;
     void engine.setProject(project, analysis, fonts).then(() => engine.resize(box.w, box.h, window.devicePixelRatio || 1));
+    // The clock writes the playhead, not the store: only what shows the playhead follows it.
     const tick = (now: number) => {
-      if (stopped) return;
+      if (stopped || !useStudio.getState().playing) return;
       t += (now - last) / 1000;
       last = now;
       if (t >= duration) {
@@ -231,8 +239,12 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
         useStudio.getState().setTime(snapToFrame(duration));
         return;
       }
-      useStudio.setState({ time: t });
-      void engine.render(t, true).then(() => canvasRef.current?.dispatchEvent(new Event(FRAME_EVENT)));
+      playhead.set(t);
+      void engine.render(t, true).then(() => {
+        canvasRef.current?.dispatchEvent(new Event(FRAME_EVENT));
+        // The selection outline and face boxes follow the drawn frame.
+        if (!stopped && overlayRef.current) force((n) => n + 1);
+      });
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -240,7 +252,9 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
       stopped = true;
       cancelAnimationFrame(raf);
       engine.pauseAll();
-      useStudio.setState({ time: snapToFrame(useStudio.getState().time) });
+      const at = snapToFrame(playhead.get());
+      playhead.set(at);
+      useStudio.setState({ time: at });
     };
   }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -256,7 +270,8 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
     const f = findClip(project, clipId);
     if (!f || f.clip.type === 'audio') return null;
     if (f.track.locked) return { reason: s.viewer.locked };
-    if (time < f.clip.start - 1e-6 || time >= clipEnd(f.clip) - 1e-6) return { reason: s.viewer.outsideClip };
+    const t = playhead.get();
+    if (t < f.clip.start - 1e-6 || t >= clipEnd(f.clip) - 1e-6) return { reason: s.viewer.outsideClip };
     return { clip: f.clip };
   };
   const notice = (message: string) => useStudio.setState({ error: { message, at: Date.now() } });
@@ -270,9 +285,10 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
     e.stopPropagation();
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
     stageRef.current?.focus({ preventScroll: true });
-    const start = dragStartFor(project, ok.clip, time, drawn.corners);
+    const t = playhead.get();
+    const start = dragStartFor(project, ok.clip, t, drawn.corners);
     const g: Gesture = {
-      clipId, handle, from: toProject(e), start, localTime: snapToFrame(time - ok.clip.start),
+      clipId, handle, from: toProject(e), start, localTime: snapToFrame(t - ok.clip.start),
       bounds: boundsOf(drawn.corners), moved: false, values: {}, guides: {},
     };
     const clip = ok.clip;
@@ -409,7 +425,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
     e.preventDefault();
     e.stopPropagation();
     if ('reason' in ok) { notice(ok.reason); return; }
-    const lt = snapToFrame(time - ok.clip.start);
+    const lt = snapToFrame(playhead.get() - ok.clip.start);
     const step = e.shiftKey ? 10 : 1;
     const values: TransformValues = dir[0] ? { x: transformValueAt(project, ok.clip, 'x', lt) + dir[0] * step } : { y: transformValueAt(project, ok.clip, 'y', lt) + dir[1] * step };
     void useStudio.getState().apply(gestureOps(ok.clip, values, lt));
@@ -451,7 +467,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
   const shownHandles = cropping ? HANDLES.filter((h) => h !== 'rotate') : HANDLES;
   const extent = cropping && single ? (() => {
     const c = findClip(shown, single.clipId)?.clip;
-    return croppable(c as VisualClip | undefined) ? sourceExtent(shown, c as Croppable, time) : null;
+    return croppable(c as VisualClip | undefined) ? sourceExtent(shown, c as Croppable, now) : null;
   })() : null;
   const quad = (pts: readonly Point[]) => `M${pts.map((c) => `${c.x},${c.y}`).join('L')}Z`;
 
@@ -462,7 +478,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
       const c = findClip(shown, b.clipId)?.clip;
       if (c?.type !== 'video') continue;
       const fa = analysis[c.mediaId]?.faces;
-      const m = fa?.frames.length ? sourceMapper(shown, c, time) : null;
+      const m = fa?.frames.length ? sourceMapper(shown, c, now) : null;
       if (!fa || !m) continue;
       let best = fa.frames[0];
       for (const f of fa.frames) if (Math.abs(f.t - m.sourceTime) < Math.abs(best.t - m.sourceTime)) best = f;
@@ -477,10 +493,11 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
     if (!ok) return;
     if ('reason' in ok) { notice(ok.reason); return; }
     // Keep the zoom the clip has now (clip.reframe sets scale = cover × zoom).
-    const zoomNow = Math.max(1, transformValueAt(project, faceClip, 'scale', snapToFrame(time - faceClip.start)));
+    const t = playhead.get();
+    const zoomNow = Math.max(1, transformValueAt(project, faceClip, 'scale', snapToFrame(t - faceClip.start)));
     void useStudio.getState().apply([follow
       ? { op: 'clip.reframe', id: faceClip.id, follow: 'face', zoom: zoomNow }
-      : { op: 'clip.reframe', id: faceClip.id, focus: 'face', zoom: zoomNow, at: snapToFrame(time - faceClip.start) }]);
+      : { op: 'clip.reframe', id: faceClip.id, focus: 'face', zoom: zoomNow, at: snapToFrame(t - faceClip.start) }]);
   };
 
   return (

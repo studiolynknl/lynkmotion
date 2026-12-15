@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { toShortTime, type Marker } from '@lynkmotion/core';
-import { useStudio } from '../lib/store.ts';
+import { usePlayheadValue, useStudio } from '../lib/store.ts';
 import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
 
@@ -116,8 +116,9 @@ export function NotesPanel() {
 export function NoteBubble({ right, top }: { right: number; top: number }) {
   const s = useStrings();
   const notes = useNotes();
-  const time = useStudio((st) => st.time);
-  const n = noteAt(notes, time);
+  // Checked on every playhead change, but it renders only when the note under the playhead changes.
+  const id = usePlayheadValue((t) => noteAt(notes, t)?.id, 0);
+  const n = id === undefined ? undefined : notes.find((x) => x.id === id);
   if (!n) return null;
   return (
     <div className="note-stage" style={{ right, top }} data-testid="note-bubble" title={toShortTime(n.t)}>

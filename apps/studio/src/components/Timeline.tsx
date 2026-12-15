@@ -1,7 +1,8 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clipEnd, findMedia, projectDuration, snapTime, toShortTime, toTimecode, type Clip, type Project, type Track } from '@lynkmotion/core';
 import { api } from '../lib/api.ts';
 import { cssVar } from '../lib/cssVar.ts';
+import { playhead } from '../lib/playhead.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
 import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
@@ -107,9 +108,17 @@ function snapPoints(project: Project, exclude: string, time: number): number[] {
   return pts;
 }
 
-function ClipView({ project, track, clip, zoom, selected, drag, onPointerDown, analysisReady }: {
-  project: Project; track: Track; clip: Clip; zoom: number; selected: boolean; drag: DragState | null;
-  onPointerDown: (e: React.PointerEvent, kind: DragState['kind'], clip: Clip, track: Track) => void; analysisReady: (id: string) => boolean;
+/**
+ * One clip on a lane. Memoized: it renders again only when its own props change (an edit, the zoom, its
+ * selection or its own drag), never for the playhead.
+ */
+const ClipView = memo(function ClipView({ project, track, clip, zoom, selected, drag, onPointerDown, ready }: {
+  project: Project; track: Track; clip: Clip; zoom: number; selected: boolean;
+  /** The drag, only when it is this clip's. */
+  drag: DragState | null;
+  onPointerDown: (e: React.PointerEvent, kind: DragState['kind'], clip: Clip, track: Track) => void;
+  /** Its media is analysed: the filmstrip and waveform can load. */
+  ready: boolean;
 }) {
   const s = useStrings();
   let start = clip.start;
@@ -135,11 +144,11 @@ function ClipView({ project, track, clip, zoom, selected, drag, onPointerDown, a
       onPointerDown={(e) => onPointerDown(e, 'move', clip, track)}
       title={`${clipLabel(project, clip)} · ${toShortTime(clip.start)} → ${toShortTime(clipEnd(clip))}`}
     >
-      {clip.type === 'video' && media && <Filmstrip mediaId={media} inPoint={inPoint} speed={speed} width={width} zoom={zoom} ready={analysisReady(media)} />}
+      {clip.type === 'video' && media && <Filmstrip mediaId={media} inPoint={inPoint} speed={speed} width={width} zoom={zoom} ready={ready} />}
       {'transitionIn' in clip && clip.transitionIn && <div className="transition" style={{ width: clip.transitionIn.duration * zoom }} title={`${clip.transitionIn.type} transition`} />}
       <div className="clip-label">{clip.type === 'text' && <Icon name="text" size={14} />}<span>{clipLabel(project, clip)}</span></div>
       {(clip.type === 'audio' || clip.type === 'video') && media && findMedia(project, media)?.probe.hasAudio && (
-        <Waveform mediaId={media} inPoint={inPoint} speed={speed} duration={dur} width={width} ready={analysisReady(media)} />
+        <Waveform mediaId={media} inPoint={inPoint} speed={speed} duration={dur} width={width} ready={ready} />
       )}
       {kfTimes.map((t) => <span key={t} className="kf" style={{ left: t * zoom - 4 }} title={s.timeline.keyframeAt(t.toFixed(2))}><Icon name="diamond" size={9} /></span>)}
       {!track.locked && <>
@@ -147,6 +156,68 @@ function ClipView({ project, track, clip, zoom, selected, drag, onPointerDown, a
         <div className="handle r" onPointerDown={(e) => { e.stopPropagation(); onPointerDown(e, 'trim-r', clip, track); }} />
       </>}
     </div>
+  );
+});
+
+/**
+ * The playhead line. Nothing else on the timeline renders for it. Paused, a direct style write moves it
+ * on every seek and scrub. While playing, a compositor animation moves it at one second per second from
+ * where playback started, anchored to the same clock as the viewer's: changing a transform from script
+ * every frame makes the browser layerize the whole page again, which with hundreds of clips took most of
+ * a frame. While playing, the timeline also scrolls to keep it in view.
+ */
+function Playhead({ zoom, duration, scrollRef }: { zoom: number; duration: number; scrollRef: React.RefObject<HTMLDivElement | null> }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const playing = useStudio((s) => s.playing);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const place = (t: number) => { el.style.transform = `translateX(${t * zoom}px)`; };
+    if (!playing) {
+      place(playhead.get());
+      return playhead.subscribe(place);
+    }
+    const from = Math.min(playhead.get(), duration);
+    place(from);
+    const run = el.animate([{ transform: `translateX(${from * zoom}px)` }, { transform: `translateX(${duration * zoom}px)` }], {
+      duration: Math.max(1, (duration - from) * 1000), easing: 'linear', fill: 'forwards',
+    });
+    run.startTime = performance.now();
+    const follow = (t: number) => {
+      const sc = scrollRef.current;
+      if (!sc) return;
+      const x = t * zoom;
+      if (x > sc.scrollLeft + sc.clientWidth - 60 || x < sc.scrollLeft) sc.scrollLeft = Math.max(0, x - 60);
+    };
+    const off = playhead.subscribe(follow);
+    return () => {
+      off();
+      run.cancel();
+      place(playhead.get());
+    };
+  }, [zoom, duration, playing, scrollRef]);
+  return <div className="playhead" ref={ref} data-testid="playhead"><div className="playhead-cap" /></div>;
+}
+
+/** Playhead time and total, the playhead's text written directly on every change. */
+function Timecode({ fps, duration }: { fps: number; duration: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    let shown = '';
+    const show = (t: number) => {
+      const text = toTimecode(t, fps);
+      if (text === shown || !ref.current) return;
+      shown = text;
+      ref.current.textContent = text;
+    };
+    show(playhead.get());
+    return playhead.subscribe(show);
+  }, [fps]);
+  return (
+    <span className="timecode t-timecode" data-testid="timecode">
+      <span className="now" ref={ref} />
+      <span className="total"> / {toTimecode(duration, fps)}</span>
+    </span>
   );
 }
 
@@ -175,7 +246,6 @@ export function Timeline() {
   const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const zoom = useStudio((s) => s.zoom);
-  const time = useStudio((s) => s.time);
   const selection = useStudio((s) => s.selection);
   const snapping = useStudio((s) => s.snapping);
   const ripple = useStudio((s) => s.ripple);
@@ -189,17 +259,9 @@ export function Timeline() {
   const fps = project.settings.fps;
   const width = Math.max(duration + 10, 30) * zoom;
   const tracks = useMemo(() => [...project.tracks].reverse(), [project.tracks]);
-  const analysisReady = (id: string) => !!analysis[id];
 
-  // Keep the playhead in view while playing.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !useStudio.getState().playing) return;
-    const x = time * zoom;
-    if (x > el.scrollLeft + el.clientWidth - 60 || x < el.scrollLeft) el.scrollLeft = Math.max(0, x - 60);
-  }, [time, zoom]);
-
-  const onClipPointerDown = (e: React.PointerEvent, kind: DragState['kind'], clip: Clip, track: Track) => {
+  // Stable, so the memoized clips do not render again when the timeline does.
+  const onClipPointerDown = useCallback((e: React.PointerEvent, kind: DragState['kind'], clip: Clip, track: Track) => {
     if (e.button !== 0) return;
     e.preventDefault();
     const sel = useStudio.getState().selection;
@@ -208,14 +270,14 @@ export function Timeline() {
     if (track.locked) return;
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
     setDrag({ kind, clipId: clip.id, trackId: track.id, startClientX: e.clientX, orig: { start: clip.start, duration: clip.duration }, dt: 0, targetTrack: track.id, snapAt: null });
-  };
+  }, []);
 
   const onPointerMove = (e: React.PointerEvent) => {
     if (!drag) return;
     let dt = (e.clientX - drag.startClientX) / zoom;
     let snapAt: number | null = null;
     if (snapping) {
-      const pts = snapPoints(project, drag.clipId, useStudio.getState().time);
+      const pts = snapPoints(project, drag.clipId, playhead.get());
       const edges = drag.kind === 'move' ? [drag.orig.start + dt, drag.orig.start + drag.orig.duration + dt]
         : drag.kind === 'trim-l' ? [drag.orig.start + dt] : [drag.orig.start + drag.orig.duration + dt];
       let best = SNAP_PX / zoom;
@@ -268,7 +330,7 @@ export function Timeline() {
   };
 
   const splitAtPlayhead = () => {
-    const t = useStudio.getState().time;
+    const t = playhead.get();
     const ids = selection.length ? selection : project.tracks.flatMap((tr) => tr.clips.filter((c) => c.start < t && clipEnd(c) > t).map((c) => c.id));
     const ops = ids.map((id) => ({ op: 'clip.split', id, at: t })).filter((op) => {
       const c = project.tracks.flatMap((tr) => tr.clips).find((x) => x.id === op.id);
@@ -308,14 +370,11 @@ export function Timeline() {
         </div>
         <div className="tl-group tl-transport">
           <button type="button" className="icon-btn" title={s.viewer.toStart} aria-label={s.viewer.toStart} onClick={() => useStudio.getState().setTime(0)}><Icon name="start" size={20} /></button>
-          <button type="button" className="icon-btn frame-step" title={s.viewer.prevFrame} aria-label={s.viewer.prevFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time - 1 / fps))}><Icon name="stepBack" size={18} /></button>
+          <button type="button" className="icon-btn frame-step" title={s.viewer.prevFrame} aria-label={s.viewer.prevFrame} onClick={() => useStudio.getState().setTime(snapToFrame(playhead.get() - 1 / fps))}><Icon name="stepBack" size={18} /></button>
           <button type="button" className="play-btn" title={s.viewer.play} aria-label={s.viewer.play} data-testid="play" onClick={() => useStudio.getState().togglePlay()}><Icon name={playing ? 'pause' : 'play'} size={20} /></button>
-          <button type="button" className="icon-btn frame-step" title={s.viewer.nextFrame} aria-label={s.viewer.nextFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time + 1 / fps))}><Icon name="stepFwd" size={18} /></button>
+          <button type="button" className="icon-btn frame-step" title={s.viewer.nextFrame} aria-label={s.viewer.nextFrame} onClick={() => useStudio.getState().setTime(snapToFrame(playhead.get() + 1 / fps))}><Icon name="stepFwd" size={18} /></button>
           <button type="button" className="icon-btn" title={s.viewer.toEnd} aria-label={s.viewer.toEnd} onClick={() => useStudio.getState().setTime(duration)}><Icon name="end" size={20} /></button>
-          <span className="timecode t-timecode" data-testid="timecode">
-            <span className="now">{toTimecode(time, fps)}</span>
-            <span className="total"> / {toTimecode(duration, fps)}</span>
-          </span>
+          <Timecode fps={fps} duration={duration} />
         </div>
         <div className="tl-group tl-right">
           <button type="button" className="btn ghost small" title={`${s.timeline.addTrack}: ${s.timeline.addVideoTrack}`} aria-label={`${s.timeline.addTrack}: ${s.timeline.addVideoTrack}`} onClick={() => void apply([{ op: 'track.add', kind: 'visual' }])}><span className="ico-wide"><Icon name="plus" size={16} /></span><span className="ico-compact"><Icon name="media" size={20} /></span><span className="btn-label">{s.timeline.addVideoTrack}</span></button>
@@ -366,7 +425,8 @@ export function Timeline() {
                 onDragOver={(e) => { if (e.dataTransfer.types.includes('application/x-lynk-media')) e.preventDefault(); }}
                 onDrop={(e) => void onDropMedia(e, t)}>
                 {t.clips.map((c) => (
-                  <ClipView key={c.id} project={project} track={t} clip={c} zoom={zoom} selected={selection.includes(c.id)} drag={drag} onPointerDown={onClipPointerDown} analysisReady={analysisReady} />
+                  <ClipView key={c.id} project={project} track={t} clip={c} zoom={zoom} selected={selection.includes(c.id)} drag={drag?.clipId === c.id ? drag : null}
+                    onPointerDown={onClipPointerDown} ready={'mediaId' in c && !!analysis[c.mediaId]} />
                 ))}
                 {drag?.kind === 'move' && drag.targetTrack === t.id && drag.trackId !== t.id && (() => {
                   const c = project.tracks.flatMap((x) => x.clips).find((x) => x.id === drag.clipId)!;
@@ -376,7 +436,7 @@ export function Timeline() {
             ))}
             {project.tracks.every((t) => t.clips.length === 0) && <div className="tl-empty">{s.timeline.empty}</div>}
             {drag?.snapAt !== null && drag?.snapAt !== undefined && <div className="snapline" style={{ left: drag.snapAt * zoom }} />}
-            <div className="playhead" style={{ left: time * zoom }} data-testid="playhead"><div className="playhead-cap" /></div>
+            <Playhead zoom={zoom} duration={duration} scrollRef={scrollRef} />
           </div>
         </div>
       </div>

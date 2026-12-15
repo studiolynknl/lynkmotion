@@ -4,6 +4,7 @@ import {
   type MediaAsset, type Project,
 } from '@lynkmotion/core';
 import { api } from '../lib/api.ts';
+import { playhead } from '../lib/playhead.ts';
 import { snapToFrame, useStudio, type RailTool } from '../lib/store.ts';
 import { AUDIO_ACCEPT, draggingFiles, MEDIA_ACCEPT, useMediaUpload } from '../lib/upload.ts';
 import { useStrings } from '../strings/index.ts';
@@ -34,7 +35,7 @@ function MediaItem({ m }: { m: MediaAsset }) {
   const transcript = useStudio((s) => s.transcripts[m.id]);
   const run = useStudio((s) => s.run);
   const addToTimeline = async () => {
-    const t = snapToFrame(useStudio.getState().time);
+    const t = snapToFrame(playhead.get());
     if (m.kind === 'audio') {
       const track = project.tracks.find((x) => x.kind === 'audio');
       const id = newId('t');
@@ -111,7 +112,7 @@ function TextTab() {
   const project = useStudio((s) => s.project)!;
   const [anim, setAnim] = useState('popIn');
   const add = (preset: string, text: string) => {
-    const t = snapToFrame(useStudio.getState().time);
+    const t = snapToFrame(playhead.get());
     const { trackId, ops } = freeOverlayTrack(project, t, 3);
     const animations = anim === 'none' ? [] : ['typewriter', 'wordByWord', 'wordPop', 'wordRise'].includes(anim) ? [{ preset: anim }] : [{ preset: anim }, { preset: 'fadeOut' }];
     void addAndSelect([...ops, { op: 'clip.add', trackId, clip: { type: 'text', text, start: t, duration: 3, style: { preset }, animations } }]);
@@ -172,7 +173,7 @@ function TemplateForm({ name, onDone }: { name: string; onDone: () => void }) {
     <form className="template-form" onSubmit={async (e) => {
       e.preventDefault();
       const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== ''));
-      await addAndSelect([{ op: 'template.apply', template: name, start: snapToFrame(useStudio.getState().time), params: clean }]);
+      await addAndSelect([{ op: 'template.apply', template: name, start: snapToFrame(playhead.get()), params: clean }]);
       onDone();
       void project;
     }}>
@@ -190,7 +191,7 @@ function ElementsTab() {
   const [open, setOpen] = useState<string | null>(null);
   const { width: W, height: H } = project.settings;
   const addClip = (clip: Record<string, unknown>) => {
-    const t = snapToFrame(useStudio.getState().time);
+    const t = snapToFrame(playhead.get());
     const dur = Number(clip.duration ?? 3);
     const { trackId, ops } = freeOverlayTrack(project, t, dur);
     void addAndSelect([...ops, { op: 'clip.add', trackId, clip: { start: t, duration: dur, ...clip } }]);

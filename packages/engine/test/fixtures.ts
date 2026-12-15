@@ -129,3 +129,9 @@ export function median(xs: number[]): number {
   const s = [...xs].sort((a, b) => a - b);
   return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
 }
+
+/** 1080x1920 30fps 64 s with a 440 Hz tone, the source for the 200-cut playback project. */
+export function longTalkVideo() {
+  return cached('long-talk.mp4', (out) => ff(['-f', 'lavfi', '-i', 'testsrc2=size=1080x1920:rate=30:duration=64', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=64',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', out]));
+}

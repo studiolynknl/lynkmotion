@@ -1,0 +1,50 @@
+/**
+ * The live playhead time, outside zustand. While playing, the viewer's clock writes it every animation
+ * frame; the store's `time` changes only on pause, seek and scrub (the store copies every change of its
+ * `time` here, so when paused both agree). Read `playhead.get()` wherever an action needs "now": while
+ * playing, the store's `time` is where playback started.
+ */
+type Listener = (t: number) => void;
+
+interface Sub {
+  fn: Listener;
+  /** Minimum milliseconds between calls (0: every change). */
+  gap: number;
+  last: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+let current = 0;
+const subs = new Set<Sub>();
+
+function call(sub: Sub) {
+  sub.last = performance.now();
+  sub.fn(current);
+}
+
+export const playhead = {
+  get(): number {
+    return current;
+  },
+  set(t: number) {
+    if (t === current) return;
+    current = t;
+    for (const sub of subs) {
+      if (!sub.gap) { sub.fn(t); continue; }
+      if (sub.timer !== null) continue;
+      const wait = sub.last + sub.gap - performance.now();
+      if (wait <= 0) call(sub);
+      // The last change always arrives, at most `gap` ms late.
+      else sub.timer = setTimeout(() => { sub.timer = null; if (subs.has(sub)) call(sub); }, wait);
+    }
+  },
+  /** Call `fn` with the time on every change, or at most `hz` times per second (the last change always arrives). */
+  subscribe(fn: Listener, opts: { hz?: number } = {}): () => void {
+    const sub: Sub = { fn, gap: opts.hz && opts.hz > 0 ? 1000 / opts.hz : 0, last: -Infinity, timer: null };
+    subs.add(sub);
+    return () => {
+      subs.delete(sub);
+      if (sub.timer !== null) clearTimeout(sub.timer);
+    };
+  },
+};

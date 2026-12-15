@@ -382,7 +382,8 @@ select option { background: var(--bg-200); color: var(--text); }
 .clip .handle.l { left: 0; }
 .clip .handle.r { right: 0; }
 .clip:hover .handle { background: var(--fill-strong); }
-.playhead { position: absolute; top: 0; bottom: 0; width: 1.5px; margin-left: -0.75px; background: var(--text); z-index: 5; pointer-events: none; }
+/* Moved by a transform (Timeline.tsx, Playhead): its own layer, so moving it repaints no clips. */
+.playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 1.5px; margin-left: -0.75px; background: var(--text); z-index: 5; pointer-events: none; will-change: transform; }
 .playhead-cap { position: sticky; top: 0; width: 11px; height: 11px; margin-left: -4.75px; border-radius: 3px 3px 6px 6px; background: var(--text); }
 .snapline { position: absolute; top: 22px; bottom: 0; width: 1px; background: var(--white); z-index: 4; pointer-events: none; opacity: 0.7; }
 .marker { position: absolute; top: 0; height: 22px; border-left: 2px solid var(--text); z-index: 4; }

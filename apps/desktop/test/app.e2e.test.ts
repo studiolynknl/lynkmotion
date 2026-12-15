@@ -3,7 +3,7 @@
  * Needs the studio bundle (`pnpm build`). On Linux without a display, an Xvfb server is started.
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { _electron, type ElectronApplication, type Page } from 'playwright-core';
@@ -31,10 +31,10 @@ afterAll(() => {
   xvfb?.kill();
 });
 
-async function launch(userData: string, extra: Record<string, string> = {}): Promise<{ app: ElectronApplication; page: Page; errors: string[] }> {
+async function launch(userData: string, extra: Record<string, string> = {}, lang?: string): Promise<{ app: ElectronApplication; page: Page; errors: string[] }> {
   const app = await _electron.launch({
     executablePath: ELECTRON,
-    args: [ROOT, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
+    args: [ROOT, ...(process.platform === 'linux' ? ['--no-sandbox'] : []), ...(lang ? [`--lang=${lang}`] : [])],
     env: { ...process.env, ...env, LYNK_DESKTOP_USER_DATA: userData, ...extra } as Record<string, string>,
     timeout: 60_000,
   });
@@ -53,7 +53,6 @@ describe('desktop app', () => {
     try {
       await first.page.waitForSelector('[data-testid=welcome]');
       expect(await first.page.locator('[data-testid=recent-item]').count()).toBe(0);
-      expect(await first.page.textContent('#version')).toBe(`v${JSON.parse((await import('node:fs')).readFileSync(join(ROOT, 'package.json'), 'utf8')).version}`);
       await first.page.click('[data-testid=new-project]');
       // a new project is empty: it opens on "Klaar voor Claude"
       await first.page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
@@ -148,7 +147,126 @@ describe('desktop app', () => {
       await page.waitForSelector('[data-testid=welcome]');
       await page.click('[data-testid=open-project]');
       await page.waitForSelector('[data-testid=welcome-error]');
-      expect(await page.textContent('[data-testid=welcome-error]')).toMatch(/no project\.json/i);
+      expect(await page.textContent('[data-testid=welcome-error]')).toMatch(/project\.json/);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+/** A settings file that lists these project folders as recent, newest first. */
+function withRecent(dirs: string[]): string {
+  const userData = tempDir('lynk-desktop-');
+  writeFileSync(join(userData, 'settings.json'), JSON.stringify({ recent: dirs, autoUpdate: true }));
+  return userData;
+}
+
+async function emptyProject(name: string): Promise<string> {
+  const dir = join(tempDir(), name);
+  mkdirSync(dir);
+  (await ProjectStore.init(dir, { name })).close();
+  return dir;
+}
+
+const testids = (page: Page, selector: string) => page.locator(selector).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.testid ?? ''));
+
+describe('welcome screen', () => {
+  it('welcome lists recent projects as cards with New project first', async () => {
+    const tuin = join(tempDir(), 'Mijn tuin');
+    mkdirSync(tuin);
+    const store = await ProjectStore.init(tuin, { name: 'Mijn tuin' });
+    const talk = await store.importMedia(testMedia().talk, { id: 'm_talk' });
+    const r = await store.apply([{ op: 'clip.add', trackId: store.project.tracks[0].id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0, duration: 1.5 } }]);
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    store.close();
+    const taart = await emptyProject('Appeltaart bakken');
+    const fresh = join(tempDir(), 'Nieuwe planten');
+
+    const { app, page, errors } = await launch(withRecent([tuin, taart]), { LYNK_DESKTOP_TEST_PICK: fresh }, 'nl');
+    try {
+      await page.waitForSelector('[data-testid=recent-item]');
+      expect(await page.getAttribute('html', 'lang')).toBe('nl');
+      expect(await page.textContent('h1')).toBe('Je projecten');
+      expect(await page.textContent('[data-testid=new-project]')).toBe('Nieuw project');
+      expect(await page.textContent('[data-testid=open-project]')).toBe('Project openen');
+      // the grid: the New project card, then the projects, newest first
+      expect(await testids(page, '[data-testid=project-cards] > li > button:first-child')).toEqual(['new-project-card', 'recent-item', 'recent-item']);
+      expect(await page.textContent('[data-testid=new-project-card]')).toBe('Nieuw project');
+      const cards = page.locator('[data-testid=recent-item]');
+      expect(await cards.nth(0).locator('.card-name').textContent()).toBe('Mijn tuin');
+      expect(await cards.nth(0).locator('.card-meta').textContent()).toBe('9:16 · 0:02');
+      expect(await cards.nth(0).locator('.card-when').textContent()).toBe('Vandaag');
+      expect(await cards.nth(1).locator('.card-name').textContent()).toBe('Appeltaart bakken');
+      expect(await cards.nth(1).locator('.card-meta').textContent()).toBe('9:16');
+      // a first-frame thumbnail when the project has footage, a neutral placeholder when not
+      const thumb = cards.nth(0).locator('img[data-testid=recent-thumb]');
+      expect(await thumb.getAttribute('src')).toMatch(/^data:image\/png;base64,/);
+      await expect.poll(() => thumb.evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+      expect(await cards.nth(1).locator('img').count()).toBe(0);
+      expect(await cards.nth(1).locator('[data-testid=recent-placeholder]').count()).toBe(1);
+      // brand type ships with the app
+      const fonts = await page.evaluate(async () => { await document.fonts.ready; return [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replace(/"/g, '')); });
+      expect(fonts).toContain('Inter');
+      expect(fonts).toContain('Bricolage Grotesque');
+      // lime only on the one primary action (and the logo)
+      const lime = await page.evaluate(() => [...document.querySelectorAll('body *')].filter((e) => getComputedStyle(e).backgroundColor === 'rgb(201, 244, 92)').map((e) => (e as HTMLElement).dataset.testid ?? e.tagName));
+      expect(lime).toEqual(['new-project']);
+      // the New project card starts a project like the button does
+      await page.click('[data-testid=new-project-card]');
+      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      expect(existsSync(join(fresh, 'project.json'))).toBe(true);
+      expect(errors).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('shows only the New project card and an invitation when there are no projects, in English on an English system', async () => {
+    const { app, page, errors } = await launch(tempDir('lynk-desktop-'), {}, 'en-US');
+    try {
+      await page.waitForSelector('[data-testid=welcome-empty]');
+      expect(await page.getAttribute('html', 'lang')).toBe('en');
+      expect(await page.textContent('h1')).toBe('Your projects');
+      expect(await testids(page, '[data-testid=project-cards] > li > button:first-child')).toEqual(['new-project-card']);
+      expect((await page.textContent('[data-testid=welcome-empty]'))?.trim()).not.toBe('');
+      expect(await page.textContent('[data-testid=new-project]')).toBe('New project');
+      expect(errors).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('reaches every card with the keyboard, shows the accent focus ring and forgets a project', async () => {
+    const dir = await emptyProject('Wandeling Posbank');
+    const userData = withRecent([dir]);
+    const { app, page } = await launch(userData, {}, 'nl');
+    try {
+      await page.waitForSelector('[data-testid=recent-item]');
+      const order: string[] = [];
+      for (let i = 0; i < 8; i++) {
+        await page.keyboard.press('Tab');
+        order.push(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.testid ?? document.activeElement?.tagName ?? ''));
+      }
+      const at = (id: string) => order.indexOf(id);
+      for (const id of ['open-project', 'new-project', 'new-project-card', 'recent-item', 'recent-forget']) expect(at(id), `${id} in ${order.join(',')}`).toBeGreaterThanOrEqual(0);
+      expect(at('open-project')).toBeLessThan(at('new-project'));
+      expect(at('new-project-card')).toBeLessThan(at('recent-item'));
+      expect(at('recent-item')).toBeLessThan(at('recent-forget'));
+
+      await page.focus('[data-testid=recent-item]');
+      const ring = await page.$eval('[data-testid=recent-item]', (e) => { const s = getComputedStyle(e); return [s.outlineStyle, s.outlineWidth, s.outlineColor, s.outlineOffset]; });
+      expect(ring).toEqual(['solid', '2px', 'rgb(201, 244, 92)', '2px']);
+      // the remove button is visible while it has focus
+      await page.focus('[data-testid=recent-forget]');
+      await expect.poll(() => page.$eval('[data-testid=recent-forget]', (e) => getComputedStyle(e).opacity)).toBe('1');
+      expect(await page.getAttribute('[data-testid=recent-forget]', 'aria-label')).toContain('Wandeling Posbank');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('[data-testid=welcome-empty]');
+      expect(await page.locator('[data-testid=recent-item]').count()).toBe(0);
+      // focus stays on the grid instead of falling back to the page
+      expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.testid)).toBe('new-project-card');
+      expect(JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf8')).recent).toEqual([]);
+      expect(existsSync(join(dir, 'project.json'))).toBe(true);
     } finally {
       await app.close();
     }

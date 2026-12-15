@@ -171,5 +171,10 @@ export const nl: Strings = {
   },
   start: {
     title: 'Je projecten', subtitle: 'Kies een video om verder te gaan, of begin een nieuwe.', open: 'Project openen', new: 'Nieuw project',
+    empty: 'Nog geen projecten. Begin een nieuw project, dan staat het hier.',
+    today: 'Vandaag', yesterday: 'Gisteren',
+    forget: (name: string) => `${name} uit de lijst halen (de map blijft staan)`,
+    notProject: (dir: string) => `In ${dir} staat geen project.json. Kies een map die je met Lynk Motion hebt gemaakt, of begin een nieuw project.`,
+    alreadyProject: (dir: string) => `In ${dir} staat al een project. Kies dan Project openen.`,
   },
 };

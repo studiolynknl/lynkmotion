@@ -4,13 +4,14 @@
  * bundled with the app (FFmpeg, Chromium, whisper.cpp) are found through LYNK_* variables set
  * before the engine loads.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { applyToolEnv, toolEnv } from './paths.ts';
 import { agentConfigFor, insideFolder } from './agent.ts';
 import { addRecent, loadSettings, removeRecent, setAutoUpdate } from './settings.ts';
 import { windowOptions } from './window.ts';
+import { projectName, recentCard, startStrings, welcomeLang, welcomeStrings, type FirstFrame } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
 import type { StudioServer } from '../../cli/src/server.ts';
 
@@ -45,14 +46,17 @@ const WELCOME = join(HERE, 'welcome.html');
 /** Folder chosen by a test instead of a native dialog. */
 const testPick = () => process.env.LYNK_DESKTOP_TEST_PICK || null;
 
-function projectName(dir: string): string {
-  try {
-    const p = JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8')) as { name?: unknown };
-    if (typeof p.name === 'string' && p.name.trim()) return p.name;
-  } catch {
-    // fall back to the folder name
-  }
-  return basename(dir);
+/** The welcome screen's language: the system's, Dutch unless it is English. */
+const lang = () => welcomeLang(app.getLocale());
+
+/** A card's first frame as an image the page can show: one tile cut from the cached filmstrip. */
+function firstFrameImage(f: FirstFrame | null): string | null {
+  if (!f) return null;
+  const strip = nativeImage.createFromPath(f.file);
+  if (strip.isEmpty()) return null;
+  const size = strip.getSize();
+  if (f.x >= size.width) return null;
+  return strip.crop({ x: f.x, y: 0, width: Math.min(f.width, size.width - f.x), height: Math.min(f.height, size.height) }).toDataURL();
 }
 
 /** One project change at a time: a double click must not start two servers. */
@@ -70,14 +74,14 @@ async function stopServer() {
 
 async function openProject(dir: string) {
   if (!existsSync(join(dir, 'project.json'))) {
-    throw new Error(`${dir} has no project.json. Choose a folder made with Lynk Motion, or start a new project.`);
+    throw new Error(startStrings(lang()).notProject(dir));
   }
   await stopServer();
   // loaded on first use, after the tool variables are set
   const { startStudioServer } = await import('../../cli/src/server.ts');
   server = await startStudioServer({ dir, port: 0, agentConfig: () => agentConfigFor(lynkLaunch()) });
   addRecent(userData, dir);
-  win?.setTitle(`${server.store.project.name} — Lynk Motion`);
+  win?.setTitle(`${server.store.project.name} · Lynk Motion`);
   await win?.loadURL(server.url);
   buildMenu();
 }
@@ -102,7 +106,7 @@ async function newProject(): Promise<boolean> {
     if (r.canceled || !r.filePath) return false;
     target = r.filePath;
   }
-  if (existsSync(join(target, 'project.json'))) throw new Error(`${target} already holds a project. Use Open project instead.`);
+  if (existsSync(join(target, 'project.json'))) throw new Error(startStrings(lang()).alreadyProject(target));
   mkdirSync(dirname(target), { recursive: true });
   const { ProjectStore } = await import('@lynkmotion/engine');
   const store = await ProjectStore.init(target, { name: basename(target) });
@@ -210,7 +214,7 @@ function buildMenu() {
         {
           label: 'Open recent',
           submenu: recent.length
-            ? recent.map((dir) => ({ label: `${projectName(dir)}  —  ${dir}`, click: () => void fromMenu(() => openProject(dir)) }))
+            ? recent.map((dir) => ({ label: `${projectName(dir)}  ·  ${dir}`, click: () => void fromMenu(() => openProject(dir)) }))
             : [{ label: 'No recent projects', enabled: false }],
         },
         { label: 'Close project', enabled: !!server, click: () => void fromMenu(showWelcome) },
@@ -265,9 +269,15 @@ async function answer(e: IpcMainInvokeEvent, fn: () => Promise<boolean | void>):
 function registerIpc() {
   ipcMain.handle('lynk:info', (e) => {
     if (!trusted(e)) return null;
+    const l = lang();
     return {
       version: app.getVersion(),
-      recent: loadSettings(userData).recent.map((dir) => ({ dir, name: projectName(dir) })),
+      lang: l,
+      strings: welcomeStrings(l),
+      recent: loadSettings(userData).recent.map((dir) => {
+        const card = recentCard(dir, l);
+        return { ...card, thumb: firstFrameImage(card.thumb) };
+      }),
     };
   });
   ipcMain.handle('lynk:new', (e) => answer(e, newProject));

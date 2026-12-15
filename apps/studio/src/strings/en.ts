@@ -171,6 +171,11 @@ export const en = {
   },
   start: {
     title: 'Your projects', subtitle: 'Pick a video to continue, or start a new one.', open: 'Open project', new: 'New project',
+    empty: 'No projects yet. Start a new one and it will show up here.',
+    today: 'Today', yesterday: 'Yesterday',
+    forget: (name: string) => `Remove ${name} from this list (the folder stays)`,
+    notProject: (dir: string) => `${dir} has no project.json. Choose a folder made with Lynk Motion, or start a new project.`,
+    alreadyProject: (dir: string) => `${dir} already holds a project. Use Open project instead.`,
   },
 };
 

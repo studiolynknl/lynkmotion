@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
@@ -149,5 +149,117 @@ describe('window options', () => {
       expect(o.minWidth).toBe(1100);
       expect(o.backgroundColor).toBe('#0d0e10');
     }
+  });
+});
+
+describe('welcome screen', () => {
+  const NOW = new Date(2026, 11, 15, 14, 0).getTime();
+
+  function projectWith(name: string, extra: Record<string, unknown> = {}) {
+    const dir = join(tempDir(), name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'project.json'), JSON.stringify({ name, settings: { width: 1080, height: 1920, fps: 30 }, media: [], tracks: [], ...extra }));
+    return dir;
+  }
+
+  function filmstrip(dir: string, id: string, meta = { interval: 1, count: 6, tileWidth: 54, tileHeight: 96 }) {
+    mkdirSync(join(dir, '.cache', 'filmstrips'), { recursive: true });
+    writeFileSync(join(dir, '.cache', 'filmstrips', `${id}.jpg`), 'jpg');
+    writeFileSync(join(dir, '.cache', 'filmstrips', `${id}.json`), JSON.stringify(meta));
+  }
+
+  const video = (id: string, mediaId: string, start: number, duration: number, inPoint = 0) => ({ id, type: 'video', mediaId, start, duration, in: inPoint });
+
+  it('speaks English only on an English system and Dutch otherwise', async () => {
+    const { welcomeLang } = await import('../src/welcome.ts');
+    expect(welcomeLang('en-US')).toBe('en');
+    expect(welcomeLang('en-GB')).toBe('en');
+    expect(welcomeLang('nl')).toBe('nl');
+    expect(welcomeLang('nl-BE')).toBe('nl');
+    expect(welcomeLang('de-DE')).toBe('nl');
+    expect(welcomeLang('')).toBe('nl');
+  });
+
+  it('hands the page plain strings in both languages', async () => {
+    const { welcomeStrings } = await import('../src/welcome.ts');
+    const nl = welcomeStrings('nl');
+    const en = welcomeStrings('en');
+    expect(nl.title).toBe('Je projecten');
+    expect(en.title).toBe('Your projects');
+    expect(Object.keys(nl).sort()).toEqual(Object.keys(en).sort());
+    // the strings travel over IPC: plain, non-empty text only
+    for (const table of [nl, en]) {
+      expect(JSON.parse(JSON.stringify(table))).toEqual(table);
+      for (const v of Object.values(table)) expect(typeof v === 'string' && v.trim() !== '').toBe(true);
+    }
+  });
+
+  it('describes a recent project: name, ratio and length, when it changed, and its first frame', async () => {
+    const { recentCard } = await import('../src/welcome.ts');
+    const dir = projectWith('Mijn tuin', {
+      media: [{ id: 'm_a', kind: 'video' }, { id: 'm_b', kind: 'video' }],
+      tracks: [
+        { id: 't1', clips: [video('c2', 'm_b', 9.2, 28.8), video('c1', 'm_a', 0, 9.2, 3.4)] },
+        { id: 't2', clips: [{ id: 'x', type: 'text', start: 0, duration: 3 }] },
+      ],
+    });
+    filmstrip(dir, 'm_a');
+    filmstrip(dir, 'm_b');
+    utimesSync(join(dir, 'project.json'), new Date(NOW - 86_400_000), new Date(NOW - 86_400_000));
+    const card = recentCard(dir, 'nl', NOW);
+    expect(card).toMatchObject({ dir, name: 'Mijn tuin', meta: '9:16 · 0:38', when: 'Gisteren' });
+    expect(card.forget).toContain('Mijn tuin');
+    // the earliest video clip, at its in point: tile 3 of the strip
+    expect(card.thumb).toEqual({ file: join(dir, '.cache', 'filmstrips', 'm_a.jpg'), x: 162, width: 54, height: 96 });
+    expect(recentCard(dir, 'en', NOW).when).toBe('Yesterday');
+  });
+
+  it('shows the ratio alone for an empty project and gives it no first frame', async () => {
+    const { recentCard } = await import('../src/welcome.ts');
+    const dir = projectWith('Leeg', { settings: { width: 1080, height: 1350, fps: 30 } });
+    utimesSync(join(dir, 'project.json'), new Date(NOW - 60_000), new Date(NOW - 60_000));
+    expect(recentCard(dir, 'nl', NOW)).toMatchObject({ meta: '4:5', when: 'Vandaag', thumb: null });
+  });
+
+  it('gives no first frame when the filmstrip is missing or would sit outside the project', async () => {
+    const { recentCard } = await import('../src/welcome.ts');
+    const dir = projectWith('Zonder strook', { media: [{ id: 'm_a', kind: 'video' }], tracks: [{ id: 't', clips: [video('c', 'm_a', 0, 2)] }] });
+    expect(recentCard(dir, 'nl', NOW).thumb).toBeNull();
+    // a hand-edited media id must not point the page at a file next to the project
+    const escape = '../../../outside';
+    const evil = projectWith('Kwaad', { media: [{ id: escape, kind: 'video' }], tracks: [{ id: 't', clips: [video('c', escape, 0, 2)] }] });
+    mkdirSync(join(evil, '.cache', 'filmstrips'), { recursive: true });
+    writeFileSync(join(evil, '..', 'outside.jpg'), 'jpg');
+    writeFileSync(join(evil, '..', 'outside.json'), JSON.stringify({ interval: 1, count: 1, tileWidth: 54, tileHeight: 96 }));
+    expect(recentCard(evil, 'nl', NOW).thumb).toBeNull();
+  });
+
+  it('falls back to the folder name and survives a broken project file', async () => {
+    const { recentCard } = await import('../src/welcome.ts');
+    const dir = join(tempDir(), 'Kapot');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'project.json'), '{ not json');
+    expect(recentCard(dir, 'nl', NOW)).toMatchObject({ name: 'Kapot', meta: '', thumb: null });
+  });
+
+  it('dates older projects by day and month, adding the year when it is not this year', async () => {
+    const { formatWhen } = await import('../src/welcome.ts');
+    expect(formatWhen(new Date(2026, 11, 15, 8, 0).getTime(), 'nl', NOW)).toBe('Vandaag');
+    expect(formatWhen(new Date(2026, 11, 14, 23, 50).getTime(), 'en', NOW)).toBe('Yesterday');
+    expect(formatWhen(new Date(2026, 11, 10).getTime(), 'nl', NOW)).toBe(new Intl.DateTimeFormat('nl', { day: 'numeric', month: 'short' }).format(new Date(2026, 11, 10)));
+    expect(formatWhen(new Date(2025, 5, 2).getTime(), 'en', NOW)).toMatch(/2025/);
+  });
+
+  it('draws the design system logo and icons and keeps colours in tokens.css', () => {
+    const root = join(import.meta.dirname, '..', '..', '..');
+    const html = readFileSync(join(root, 'apps', 'desktop', 'src', 'welcome.html'), 'utf8');
+    const design = (p: string) => readFileSync(join(root, 'design', 'lynk-motion', p), 'utf8');
+    const d = (svg: string) => [...svg.matchAll(/\sd="([^"]+)"/g)].map((m) => m[1]);
+    const symbol = (id: string) => new RegExp(`<symbol id="${id}"[^>]*>([\\s\\S]*?)</symbol>`).exec(html)?.[1] ?? '';
+    expect(d(symbol('lus'))).toEqual(d(design('logos/lynk-mark-lime.svg')));
+    for (const icon of ['plus', 'folder', 'help', 'close', 'media']) expect(d(symbol(`i-${icon}`)), icon).toEqual(d(design(`icons/${icon}.svg`)));
+    expect(html).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    expect(html).not.toMatch(/mono/i);
+    expect(html).not.toContain(String.fromCharCode(0x2014));
   });
 });

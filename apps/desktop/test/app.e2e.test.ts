@@ -272,3 +272,50 @@ describe('welcome screen', () => {
     }
   });
 });
+
+/**
+ * Screenshot mode, off by default: `LYNK_SCREENSHOTS=1` writes the start screen (canvas screen 01) at
+ * 1440x900 and 1280x800 in Dutch and English to docs/screenshots/. The other stages are in the studio e2e.
+ */
+describe.runIf(process.env.LYNK_SCREENSHOTS === '1')('screenshots of the start screen (LYNK_SCREENSHOTS=1)', () => {
+  const OUT = resolve(ROOT, '..', '..', 'docs', 'screenshots');
+  const NAMES = {
+    nl: ['Mijn tuin', 'Appeltaart bakken', 'Wandeling Posbank', 'Nieuwe planten'],
+    en: ['My garden', 'Apple pie', 'Posbank walk', 'New plants'],
+  } as const;
+
+  for (const lang of ['nl', 'en'] as const) {
+    it(`start screen with four projects in ${lang}`, async () => {
+      mkdirSync(OUT, { recursive: true });
+      const [first, ...rest] = NAMES[lang];
+      const tuin = join(tempDir(), first);
+      mkdirSync(tuin);
+      const store = await ProjectStore.init(tuin, { name: first });
+      const talk = await store.importMedia(testMedia().talk, { id: 'm_talk' });
+      const r = await store.apply([{ op: 'clip.add', trackId: store.project.tracks[0].id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } }]);
+      if (!r.ok) throw new Error(JSON.stringify(r.error));
+      store.close();
+      const others: string[] = [];
+      for (const [i, name] of rest.entries()) {
+        const dir = join(tempDir(), name);
+        mkdirSync(dir);
+        (await ProjectStore.init(dir, { name, ...(i === 1 ? { width: 1080, height: 1350 } : {}) })).close();
+        others.push(dir);
+      }
+      const { app, page } = await launch(withRecent([tuin, ...others]), {}, lang === 'nl' ? 'nl' : 'en-US');
+      try {
+        await page.waitForSelector('[data-testid=recent-thumb]');
+        for (const [w, h] of [[1440, 900], [1280, 800]] as const) {
+          await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h]);
+          await expect.poll(() => page.evaluate(() => [window.innerWidth, window.innerHeight])).toEqual([w, h]);
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          await page.mouse.move(w / 2, h - 1);
+          await page.waitForTimeout(400);
+          await page.screenshot({ path: join(OUT, `01-start-${w}x${h}-${lang}.png`) });
+        }
+      } finally {
+        await app.close();
+      }
+    }, 120_000);
+  }
+});

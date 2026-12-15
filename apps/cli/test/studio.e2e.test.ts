@@ -3,7 +3,7 @@
  * Needs the studio bundle (`pnpm --filter @lynkmotion/studio build`), like server.test.ts.
  */
 import { execFile } from 'node:child_process';
-import { existsSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -1397,4 +1397,167 @@ describe('connect dialog (e2e)', () => {
       await cp.srv.close();
     }
   });
+});
+
+/**
+ * Screenshot mode, off by default: `LYNK_SCREENSHOTS=1` writes every stage at 1440x900 and 1280x800 in
+ * Dutch and English to docs/screenshots/, named after the canvas screens (02 to 11; 12 is 05 in English).
+ * Screen 01, the start screen, is in the desktop e2e.
+ */
+const SHOTS = process.env.LYNK_SCREENSHOTS === '1';
+const SHOT_DIR = resolve(import.meta.dirname, '..', '..', '..', 'docs', 'screenshots');
+const SHOT_SIZES = [[1440, 900], [1280, 800]] as const;
+const SHOT_COPY = {
+  nl: {
+    name: 'Mijn tuin', title: 'Welkom in mijn tuin', note: 'Maak deze titel iets groter',
+    words: ['dit', 'is', 'mijn', 'favoriete', 'plek'],
+    steps: ['Beelden bekeken', 'Stiltes weggeknipt', 'Ondertitels toevoegen', 'Titel maken', 'Muziek eronder zetten', 'Laatste controle'],
+  },
+  en: {
+    name: 'My garden', title: 'Welcome to my garden', note: 'Make this title a bit bigger',
+    words: ['this', 'is', 'my', 'favourite', 'spot'],
+    steps: ['Footage reviewed', 'Silences cut', 'Adding captions', 'Making a title', 'Adding music', 'Final check'],
+  },
+} as const;
+
+describe.runIf(SHOTS)('screenshots of every stage (LYNK_SCREENSHOTS=1)', () => {
+  beforeAll(() => { mkdirSync(SHOT_DIR, { recursive: true }); });
+
+  const shot = (p: Page, name: string, [w, h]: readonly [number, number], lang: string) =>
+    p.screenshot({ path: join(SHOT_DIR, `${name}-${w}x${h}-${lang}.png`) });
+
+  /** A fresh page in this language and size, with its fonts loaded. */
+  async function open(url: string, lang: string, [w, h]: readonly [number, number]) {
+    const p = await (await getBrowser()).newPage({ viewport: { width: w, height: h } });
+    await p.addInitScript((l) => { localStorage.setItem('lynk.lang', l); }, lang);
+    await p.goto(url);
+    await p.evaluate(() => document.fonts.ready.then(() => undefined));
+    return p;
+  }
+  const settle = (p: Page, ms = 400) => p.waitForTimeout(ms);
+  /** Playhead to `t` by clicking the ruler, then wait until her frame is drawn (the backdrop copies it). */
+  async function showFrame(p: Page, t: number) {
+    const ruler = (await p.locator('[data-testid=ruler]').boundingBox())!;
+    const zoom = await p.evaluate(() => Number((document.querySelector('input.zoom') as HTMLInputElement).value));
+    await p.mouse.click(ruler.x + zoom * t + 1, ruler.y + ruler.height / 2);
+    await waitForStableCanvas(p);
+    await expect.poll(() => p.isVisible('.backdrop-frame'), { timeout: 10_000 }).toBe(true);
+    await p.mouse.move(1, (p.viewportSize()?.height ?? 800) - 1);
+    await settle(p, 800);
+  }
+
+  for (const lang of ['nl', 'en'] as const) {
+    for (const size of SHOT_SIZES) {
+      it(`journey, editor, export, connect and settings at ${size[0]}x${size[1]} in ${lang}`, async () => {
+        const c = SHOT_COPY[lang];
+        const jp = await emptyProject(c.name);
+        const p = await open(jp.srv.url, lang, size);
+        try {
+          // 02 waiting, 10 connect (over the waiting screen)
+          await p.locator('[data-testid=waiting-screen]').waitFor();
+          await settle(p);
+          await shot(p, '02-klaar-voor-claude', size, lang);
+          await p.click('[data-testid=connect-claude]');
+          await p.locator('[data-testid=connect-dialog]').waitFor();
+          await settle(p);
+          await shot(p, '10-claude-koppelen', size, lang);
+          await p.keyboard.press('Escape');
+          await p.locator('[data-testid=connect-dialog]').waitFor({ state: 'detached' });
+
+          // 03 working: Claude announces a plan, brings in footage, title, captions, music and works on step 3
+          const store = jp.srv.store;
+          store.setProgress({ steps: [...c.steps], current: 0, done: false }, 'mcp');
+          await p.locator('[data-testid=progress-card]').waitFor();
+          const m = testMedia();
+          const talk = await store.importMedia(m.talk, { id: 'm_talk' });
+          await store.saveTranscript(talk.id, {
+            format: 'lynkmotion.transcript', version: 1, mediaId: talk.id, provider: 'fixture',
+            words: c.words.map((text, i) => ({ id: `w${i}`, text, start: 0.2 + i * 0.35, end: 0.5 + i * 0.35 })),
+          });
+          const music = await store.importMedia(m.music, { id: 'm_music' });
+          const [main, overlay] = store.project.tracks;
+          const r = await store.apply([
+            { op: 'clip.add', trackId: main.id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } },
+            { op: 'clip.add', trackId: overlay.id, clip: { id: 'c_text', type: 'text', text: c.title, start: 0.4, duration: 2.8, style: { fontSize: 90, color: '#ffffff' } } },
+            { op: 'captions.generate', preset: 'bold-pop' },
+            { op: 'clip.add', trackId: store.project.tracks.find((t) => t.kind === 'audio')!.id, clip: { id: 'c_music', type: 'audio', mediaId: music.id, start: 0, duration: 6 } },
+          ], { source: 'mcp' });
+          if (!r.ok) throw new Error(JSON.stringify(r.error));
+          store.setProgress({ steps: [...c.steps], current: 2, done: false, etaSeconds: 120 }, 'mcp');
+          await p.waitForSelector('[data-testid=progress-card] [role=progressbar][aria-valuenow="33"]');
+          await settle(p, 1500);
+          await shot(p, '03-claude-bewerkt', size, lang);
+
+          // 04 handover, frozen halfway through the choreography
+          store.setProgress({ steps: [...c.steps], current: 6, done: true }, 'mcp');
+          await p.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-stage') === 'handover', undefined, { polling: 'raf' });
+          await p.evaluate(() => { for (const a of document.getAnimations()) if (a.constructor.name === 'Animation') { a.pause(); a.currentTime = 850; } });
+          await settle(p, 120);
+          await shot(p, '04-overdracht', size, lang);
+          await p.evaluate(() => { for (const a of document.getAnimations()) if (a.constructor.name === 'Animation') a.play(); });
+
+          // 05 editing (12 is this one in English): her note on the title, the title selected
+          await p.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-stage') === 'editing', undefined, { timeout: 20_000 });
+          const n = await store.apply([{ op: 'marker.add', t: 1.2, label: c.note, kind: 'note' }], { source: 'studio' });
+          if (!n.ok) throw new Error(JSON.stringify(n.error));
+          await p.locator('[data-testid=note-tag]').waitFor();
+          await p.click('[data-testid=clip-c_text]', { position: { x: 10, y: 10 } });
+          await showFrame(p, 1.2);
+          await shot(p, '05-bewerken', size, lang);
+
+          // 11 settings
+          await p.click('[data-testid=settings-open]');
+          await p.locator('[data-testid=settings-dialog]').waitFor();
+          await settle(p);
+          await shot(p, '11-instellingen', size, lang);
+          await p.keyboard.press('Escape');
+          await p.locator('[data-testid=settings-dialog]').waitFor({ state: 'detached' });
+
+          // 07 choose, 08 busy, 09 done
+          await p.click('[data-testid=export-open]');
+          await p.locator('[data-testid=export-dialog]').waitFor();
+          await p.click('[data-testid=platform-instagram-reels]');
+          await p.click('[data-testid=quality-balanced]');
+          await settle(p);
+          await shot(p, '07-exporteren', size, lang);
+          await p.click('[data-testid=export-start]');
+          await p.waitForFunction(() => Number(document.querySelector('[data-testid=export-progress]')?.getAttribute('aria-valuenow') ?? 0) >= 30, undefined, { timeout: 120_000, polling: 50 });
+          await shot(p, '08-exporteren-bezig', size, lang);
+          await p.waitForSelector('[data-testid=export-result]', { timeout: 150_000 });
+          await settle(p);
+          await shot(p, '09-export-klaar', size, lang);
+          await p.keyboard.press('Escape');
+        } finally {
+          await p.close();
+          await jp.srv.close();
+        }
+
+        // 06 editing a 4:5 project that Claude finished earlier: it opens straight in the editor
+        const d = tempDir('lynk-shots-45-');
+        const s45 = await ProjectStore.init(d, { name: lang === 'nl' ? 'Wandeling Posbank' : 'Posbank walk', width: 1080, height: 1350 });
+        const m = testMedia();
+        const talk = await s45.importMedia(m.talk, { id: 'm_talk' });
+        const music = await s45.importMedia(m.music, { id: 'm_music' });
+        const [main, overlay] = s45.project.tracks;
+        const r = await s45.apply([
+          { op: 'clip.add', trackId: main.id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } },
+          { op: 'clip.add', trackId: overlay.id, clip: { id: 'c_text', type: 'text', text: c.title, start: 0.4, duration: 2.8 } },
+          { op: 'clip.add', trackId: s45.project.tracks.find((t) => t.kind === 'audio')!.id, clip: { id: 'c_music', type: 'audio', mediaId: music.id, start: 0, duration: 6 } },
+        ]);
+        if (!r.ok) throw new Error(JSON.stringify(r.error));
+        s45.close();
+        const srv45 = await startStudioServer({ dir: d, port: 0 });
+        const q = await open(srv45.url, lang, size);
+        try {
+          await q.waitForSelector('[data-testid=clip-c_text]');
+          await q.click('[data-testid=clip-c_text]', { position: { x: 10, y: 10 } });
+          await showFrame(q, 1.2);
+          await shot(q, '06-bewerken-4x5', size, lang);
+        } finally {
+          await q.close();
+          await srv45.close();
+        }
+      }, 400_000);
+    }
+  }
 });

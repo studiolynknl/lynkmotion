@@ -179,6 +179,58 @@ async function smallTargets(p: Page): Promise<string[]> {
   });
 }
 
+/**
+ * Text under WCAG AA contrast (4.5:1, 3:1 for large text), visible text only. The background is every
+ * background colour from the page down to the text, laid over bg-000; on glass also over black and white,
+ * because the picture behind glass can be anything.
+ */
+async function lowContrast(p: Page): Promise<string[]> {
+  return p.evaluate(() => {
+    type C = { r: number; g: number; b: number; a: number };
+    const parse = (c: string): C | null => {
+      const m = /rgba?\(([^)]+)\)/.exec(c);
+      if (!m) return null;
+      const v = m[1].split(',').map((x) => parseFloat(x));
+      return { r: v[0], g: v[1], b: v[2], a: v.length > 3 ? v[3] : 1 };
+    };
+    const over = (t: C, u: C): C => ({ r: t.r * t.a + u.r * (1 - t.a), g: t.g * t.a + u.g * (1 - t.a), b: t.b * t.a + u.b * (1 - t.a), a: 1 });
+    const lum = (c: C) => {
+      const f = (v: number) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
+      return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+    };
+    const ratio = (a: C, b: C) => { const x = lum(a); const y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+    const out: string[] = [];
+    for (const el of document.querySelectorAll<HTMLElement>('body *')) {
+      const text = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent ?? '').join('').trim();
+      if (!text || el.getClientRects().length === 0 || el.closest('[aria-hidden=true], [inert], :disabled, [aria-disabled=true]')) continue;
+      const s = getComputedStyle(el);
+      if (s.visibility === 'hidden') continue;
+      const chain: C[] = [];
+      let glass = false;
+      let opacity = 1;
+      for (let a: HTMLElement | null = el; a; a = a.parentElement) {
+        const cs = getComputedStyle(a);
+        const bg = parse(cs.backgroundColor);
+        if (bg && bg.a > 0) chain.push(bg);
+        if (cs.backdropFilter !== 'none') glass = true;
+        opacity *= Number(cs.opacity);
+      }
+      if (opacity === 0) continue;
+      const fg = parse(s.color)!;
+      const bases: C[] = glass ? [{ r: 0, g: 0, b: 0, a: 1 }, { r: 255, g: 255, b: 255, a: 1 }, { r: 13, g: 14, b: 16, a: 1 }] : [{ r: 13, g: 14, b: 16, a: 1 }];
+      const worst = Math.min(...bases.map((base) => {
+        const bg = chain.reverse().reduce((c, layer) => over(layer, c), base);
+        chain.reverse();
+        return ratio(over({ ...fg, a: fg.a * opacity }, bg), bg);
+      }));
+      const size = parseFloat(s.fontSize);
+      const need = size >= 24 || (Number(s.fontWeight) >= 700 && size >= 18.66) ? 3 : 4.5;
+      if (worst < need) out.push(`${el.dataset.testid ?? el.className} "${text.slice(0, 30)}" ${worst.toFixed(2)}`);
+    }
+    return out;
+  });
+}
+
 /** Buttons whose label is wider than the button (visible ones only). */
 async function overflowingButtons(p: Page): Promise<string[]> {
   return p.evaluate(() => [...document.querySelectorAll('button')]
@@ -943,6 +995,27 @@ describe('editor layout, 4:5 at 1280x800 (e2e)', () => {
     await p45.click('[data-testid=settings-open]');
     await p45.locator('[data-testid=settings-dialog]').waitFor();
     expect(await smallTargets(p45)).toEqual([]);
+    await p45.keyboard.press('Escape');
+    await p45.locator('[data-testid=settings-dialog]').waitFor({ state: 'detached' });
+  });
+
+  it('text keeps AA contrast in the editor and in the export and settings dialogs, also on chosen options', async () => {
+    await p45.click('[data-testid=clip-c_text]', { position: { x: 10, y: 10 } });
+    await p45.waitForTimeout(150);
+    expect(await lowContrast(p45), 'editor').toEqual([]);
+    await p45.click('[data-testid=export-open]');
+    const dlg = p45.locator('[data-testid=export-dialog]');
+    await dlg.waitFor();
+    await p45.click('[data-testid=platform-instagram-feed]');
+    await p45.click('[data-testid=quality-balanced]');
+    await p45.waitForTimeout(250);
+    expect(await lowContrast(p45), 'export').toEqual([]);
+    await p45.keyboard.press('Escape');
+    await dlg.waitFor({ state: 'detached' });
+    await p45.click('[data-testid=settings-open]');
+    await p45.locator('[data-testid=settings-dialog]').waitFor();
+    await p45.waitForTimeout(250);
+    expect(await lowContrast(p45), 'settings').toEqual([]);
     await p45.keyboard.press('Escape');
     await p45.locator('[data-testid=settings-dialog]').waitFor({ state: 'detached' });
   });

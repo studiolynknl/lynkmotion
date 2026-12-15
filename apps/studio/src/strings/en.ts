@@ -161,7 +161,7 @@ export const en = {
     doneTitle: 'Your video is ready', doneSubtitle: (platform: string) => `You can post it on ${platform} now.`,
     saved: 'Saved', openFolder: 'Open folder', another: 'Make another version',
     keepWatching: 'You can keep watching in the meantime.', download: 'Download',
-    running: (pct: number) => `Export ${pct}%`, runningLabel: (pct: number) => `Exporting, ${pct}% done. Show progress`,
+    running: (pct: number) => `Export ${pct}%`, runningLabel: (pct: number) => `Export ${pct}%, show progress`,
     readyNotice: 'Your video is ready', failedNotice: 'Exporting did not work', view: 'View',
     quality_small: 'Small file', quality_balanced: 'Balanced', quality_high: 'High quality', again: 'Export again',
   },
@@ -186,7 +186,7 @@ export const en = {
   },
   shapes: { box: 'Box', circle: 'Circle', line: 'Line', progress: 'Progress' },
   activity: { by: (source: string) => `Edited by ${source}`, entry: (source: string, kind: string, rev: number) => `${source} · ${kind} · rev ${rev}` },
-  errors: { op: 'Edit rejected' },
+  errors: { op: 'Edit rejected', upload: (status: number) => `Upload failed (HTTP ${status})` },
   status: {
     live: 'Claude is working', doneAt: (time: string) => `Claude finished at ${time}`, notStarted: 'Not started yet',
   },

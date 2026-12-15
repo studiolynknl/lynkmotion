@@ -74,6 +74,10 @@ describe('strings', () => {
     }
   });
 
+  it('the running export button\'s accessible name starts with its visible text (WCAG 2.5.3)', () => {
+    for (const table of [en, nl]) expect(table.export.runningLabel(42).startsWith(table.export.running(42))).toBe(true);
+  });
+
   it('defaults to Dutch and switches with setLang', () => {
     expect(getLang()).toBe('nl');
     expect(t().status.live).toBe('Claude is bezig');

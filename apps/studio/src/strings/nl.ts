@@ -160,7 +160,7 @@ export const nl: Strings = {
     doneTitle: 'Je video is klaar', doneSubtitle: (platform: string) => `Je kunt hem nu op ${platform} plaatsen.`,
     saved: 'Opgeslagen', openFolder: 'Map openen', another: 'Nog een versie maken',
     keepWatching: 'Je kunt ondertussen verder kijken.', download: 'Downloaden',
-    running: (pct: number) => `Exporteren ${pct}%`, runningLabel: (pct: number) => `Bezig met exporteren, ${pct}% klaar. Voortgang tonen`,
+    running: (pct: number) => `Exporteren ${pct}%`, runningLabel: (pct: number) => `Exporteren ${pct}%, voortgang tonen`,
     readyNotice: 'Je video is klaar', failedNotice: 'Exporteren is mislukt', view: 'Bekijken',
     quality_small: 'Klein bestand', quality_balanced: 'Gebalanceerd', quality_high: 'Hoge kwaliteit', again: 'Opnieuw exporteren',
   },
@@ -185,7 +185,7 @@ export const nl: Strings = {
   },
   shapes: { box: 'Vak', circle: 'Cirkel', line: 'Lijn', progress: 'Voortgang' },
   activity: { by: (source: string) => `Aangepast door ${source}`, entry: (source: string, kind: string, rev: number) => `${source} · ${kind} · versie ${rev}` },
-  errors: { op: 'Aanpassing geweigerd' },
+  errors: { op: 'Aanpassing geweigerd', upload: (status: number) => `Uploaden mislukt (HTTP ${status})` },
   status: {
     live: 'Claude is bezig', doneAt: (time: string) => `Claude was klaar om ${time}`, notStarted: 'Nog niet begonnen',
   },

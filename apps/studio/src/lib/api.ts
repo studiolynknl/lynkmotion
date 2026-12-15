@@ -1,4 +1,5 @@
 import type { Analysis, Progress, Project, Transcript } from '@lynkmotion/core';
+import { t } from '../strings/index.ts';
 
 export interface ExportJob {
   id: string;
@@ -50,8 +51,9 @@ export const api = {
   presets: async () => (await fetch('/api/presets')).json() as Promise<{ platforms: { id: string; label: string; aspects: string[]; maxLongSide: number; maxFps: number; targetSizeMB?: number; audioKbps: number; notes: string }[]; quality: { id: string; crf: number; maxrateKbps: number; label: string }[] }>,
   async upload(file: File) {
     const r = await fetch('/api/import', { method: 'POST', headers: { 'x-filename': encodeURIComponent(file.name) }, body: file });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data?.error?.message ?? `Upload failed (HTTP ${r.status})`);
+    // an error page from a proxy or a too large body is not JSON
+    const data = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(data?.error?.message ?? t().errors.upload(r.status));
     return data as { ok: true; asset: { id: string } };
   },
   agentConfig: async (): Promise<{ config: Record<string, unknown>; command: string }> => {

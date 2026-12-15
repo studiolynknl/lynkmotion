@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
-import { clipBox, clipViewport, coverage, type Clip, type Project, type VisualClip } from '@lynkmotion/core';
+import { BUILTIN_SCENES, CAPTION_STYLE_PRESETS, clipBox, clipViewport, coverage, TEMPLATES, TEXT_STYLE_PRESETS, type Clip, type Project, type VisualClip } from '@lynkmotion/core';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { startStudioServer } from '../src/server.ts';
 
@@ -880,6 +880,29 @@ describe('editor layout, 4:5 at 1280x800 (e2e)', () => {
     await expectEditorFits(p, 1100, 700, 4 / 5);
     expect(await overflowingButtons(p)).toEqual([]);
     await p.close();
+  });
+
+  it('tool panels name and explain their styles, templates and scenes in Dutch, without em dashes', async () => {
+    const english = new Set([...Object.values(TEXT_STYLE_PRESETS), ...Object.values(CAPTION_STYLE_PRESETS), ...Object.values(BUILTIN_SCENES), ...Object.values(TEMPLATES)].map((p) => p.description));
+    for (const tool of ['text', 'captions', 'shapes'] as const) {
+      await p45.click(`[data-testid=rail-${tool}]`);
+      const panel = p45.locator(`[data-testid=flyout][data-tool=${tool}]`);
+      await panel.waitFor();
+      if (tool === 'shapes') {
+        await p45.click('[data-testid=template-lowerThird]');
+        await panel.locator('.template-form').waitFor();
+      }
+      const texts = await panel.evaluate((el) => [...el.querySelectorAll('*')].flatMap((e) => [
+        [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent ?? '').join('').trim(),
+        e.getAttribute('title') ?? '', e.getAttribute('placeholder') ?? '',
+      ]).filter(Boolean));
+      expect(texts.filter((x) => x.includes(String.fromCharCode(0x2014))), tool).toEqual([]);
+      expect(texts.filter((x) => english.has(x)), tool).toEqual([]);
+      await p45.click(`[data-testid=rail-${tool}]`);
+    }
+    await p45.click('[data-testid=rail-captions]');
+    expect(await p45.locator('[data-testid=flyout] .preset-row').first().innerText()).not.toMatch(/Bold pop/);
+    await p45.click('[data-testid=rail-captions]');
   });
 
   it('no button label overflows in Dutch', async () => {

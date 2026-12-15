@@ -126,9 +126,9 @@ function TextTab() {
       </label>
       <div className="preset-grid">
         {Object.entries(TEXT_STYLE_PRESETS).map(([name, p]) => (
-          <button key={name} className="preset-card" title={p.description} onClick={() => add(name, name === 'subtitle' ? s.text.defaultSubtitle : s.text.placeholder)} data-testid={`text-${name}`}>
+          <button key={name} className="preset-card" title={copyOf(s.presets.text, name, p.description).hint} onClick={() => add(name, name === 'subtitle' ? s.text.defaultSubtitle : s.text.placeholder)} data-testid={`text-${name}`}>
             <span className="preset-sample" style={{ fontFamily: String(p.style.fontFamily ?? 'Inter'), fontWeight: Number(p.style.fontWeight ?? 700), textTransform: p.style.uppercase ? 'uppercase' : undefined, color: String(p.style.color ?? '#fff') }}>Aa</span>
-            <span className="preset-name">{humanize(name)}</span>
+            <span className="preset-name">{copyOf(s.presets.text, name, p.description).name}</span>
           </button>
         ))}
       </div>
@@ -150,8 +150,8 @@ function CaptionsTab() {
       <div className="preset-list">
         {Object.entries(CAPTION_STYLE_PRESETS).map(([name, p]) => (
           <button key={name} className={`preset-row ${preset === name ? 'on' : ''}`} onClick={() => setPreset(name)}>
-            <span className="preset-name" title={name}>{humanize(name)}</span>
-            <span className="hint">{p.description}</span>
+            <span className="preset-name" title={name}>{copyOf(s.presets.captions, name, p.description).name}</span>
+            <span className="hint">{copyOf(s.presets.captions, name, p.description).hint}</span>
           </button>
         ))}
       </div>
@@ -177,7 +177,7 @@ function TemplateForm({ name, onDone }: { name: string; onDone: () => void }) {
       void project;
     }}>
       {Object.entries(info.params).map(([k, desc]) => (
-        <label key={k}><span>{k}</span><input placeholder={desc} value={params[k] ?? ''} onChange={(e) => setParams({ ...params, [k]: e.target.value })} onKeyDown={(e) => e.stopPropagation()} /></label>
+        <label key={k}><span title={k}>{paramCopy(s.presets.templates, name, k, desc).label}</span><input placeholder={paramCopy(s.presets.templates, name, k, desc).hint} value={params[k] ?? ''} onChange={(e) => setParams({ ...params, [k]: e.target.value })} onKeyDown={(e) => e.stopPropagation()} /></label>
       ))}
       <div className="row-btns"><button type="button" className="btn ghost small" onClick={onDone}>{s.common.cancel}</button><button className="btn small">{s.elements.add}</button></div>
     </form>
@@ -202,7 +202,7 @@ function ElementsTab() {
         {Object.entries(TEMPLATES).map(([name, t]) => (
           <div key={name}>
             <button className={`preset-row ${open === name ? 'on' : ''}`} onClick={() => setOpen(open === name ? null : name)} data-testid={`template-${name}`}>
-              <span className="preset-name" title={name}>{humanize(name)}</span><span className="hint">{t.description}</span>
+              <span className="preset-name" title={name}>{copyOf(s.presets.templates, name, t.description).name}</span><span className="hint">{copyOf(s.presets.templates, name, t.description).hint}</span>
             </button>
             {open === name && <TemplateForm name={name} onDone={() => setOpen(null)} />}
           </div>
@@ -217,14 +217,26 @@ function ElementsTab() {
       </div>
       <h4>{s.elements.scenes}</h4>
       <div className="preset-list">
-        {Object.entries(BUILTIN_SCENES).map(([name, s]) => (
+        {Object.entries(BUILTIN_SCENES).map(([name, scene]) => (
           <button key={name} className="preset-row" onClick={() => addClip({ type: 'three', scene: name, params: name === 'builtin:extruded-text' ? { text: 'LYNK' } : {} })} data-testid={`scene-${name}`}>
-            <span className="preset-name">{name.replace('builtin:', '')}</span><span className="hint">{s.description}</span>
+            <span className="preset-name" title={name}>{copyOf(s.presets.scenes, name, scene.description).name}</span><span className="hint">{copyOf(s.presets.scenes, name, scene.description).hint}</span>
           </button>
         ))}
       </div>
     </div>
   );
+}
+
+interface PresetCopy { name: string; hint: string; params?: Record<string, { label: string; hint: string }> }
+
+/** The name and hint of a style, template or scene in the current language; an id that has none yet falls back to core's text. */
+function copyOf(group: object, id: string, description: string): PresetCopy {
+  return (group as Record<string, PresetCopy | undefined>)[id] ?? { name: humanize(id.replace('builtin:', '')), hint: description };
+}
+
+/** The label and hint of a template field in the current language, falling back to its key and core's text. */
+function paramCopy(group: object, template: string, key: string, description: string) {
+  return copyOf(group, template, '').params?.[key] ?? { label: key, hint: description };
 }
 
 /** "lowerThird" / "bold-title" → "Lower third" / "Bold title". The id stays in the tooltip for talking to agents. */

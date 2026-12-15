@@ -21,6 +21,75 @@ export const nl: Strings = {
     style: 'Ondertitelstijl', words: 'Woorden per beeld',
   },
   elements: { templates: 'Sjablonen', shapes: 'Vormen', scenes: '3D-scènes', add: 'Toevoegen' },
+  presets: {
+    text: {
+      'bold-title': { name: 'Grote titel', hint: 'Grote, opvallende kop in wit met een zachte schaduw.' },
+      'clean-subtitle': { name: 'Rustige ondertitel', hint: 'Neutrale regel op een half doorzichtig donker vak.' },
+      'lower-third': { name: 'Naambalk', hint: 'Een naam of titel op een donkere pil.' },
+      'impact-caps': { name: 'Dikke hoofdletters', hint: 'Witte hoofdletters met een dikke zwarte rand, zoals in een meme.' },
+      'label': { name: 'Label', hint: 'Klein label in hoofdletters op een geel vak.' },
+      'quote': { name: 'Citaat', hint: 'Sierlijk citaat, schuin en in het midden.' },
+    },
+    captions: {
+      'bold-pop': { name: 'Opvallend', hint: 'Witte hoofdletters met een zwarte rand. Het woord dat je hoort, springt er geel uit.' },
+      'karaoke': { name: 'Karaoke', hint: 'De hele regel staat in beeld en de gesproken woorden lichten op.' },
+      'highlight-box': { name: 'Woord in een vak', hint: 'Het woord dat je hoort, krijgt een gekleurd vak erachter.' },
+      'one-word': { name: 'Eén woord', hint: 'Steeds één groot woord tegelijk, met veel kracht.' },
+      'subtitle': { name: 'Klassiek', hint: 'Goed leesbare ondertitels op een half doorzichtig vak, zonder animatie.' },
+      'minimal': { name: 'Minimaal', hint: 'Kleine letters met een zachte schaduw. Het gesproken woord is iets helderder.' },
+    },
+    templates: {
+      lowerThird: {
+        name: 'Naambalk', hint: 'Naam en functie linksonder met een gekleurde streep. Schuift erin en vervaagt weer.',
+        params: {
+          title: { label: 'Naam', hint: 'Eerste regel (verplicht)' },
+          subtitle: { label: 'Functie', hint: 'Tweede regel' },
+          accent: { label: 'Kleur streep', hint: 'Kleurcode, standaard #7C3AED' },
+        },
+      },
+      titleCard: {
+        name: 'Titelkaart', hint: 'Een gekleurd beeld met een grote titel en, als je wilt, een ondertitel.',
+        params: {
+          title: { label: 'Titel', hint: 'Titel (verplicht)' },
+          subtitle: { label: 'Ondertitel', hint: 'Regel onder de titel' },
+          background: { label: 'Achtergrond', hint: 'Kleurcode, standaard #111111' },
+          color: { label: 'Tekstkleur', hint: 'Kleurcode, standaard #ffffff' },
+        },
+      },
+      callToAction: {
+        name: 'Oproep', hint: 'Een zacht kloppende knop onderin beeld, bijvoorbeeld om mensen te vragen je te volgen.',
+        params: {
+          text: { label: 'Knoptekst', hint: 'Standaard "Follow for more"' },
+          accent: { label: 'Kleur knop', hint: 'Kleurcode, standaard #FFD60A' },
+          color: { label: 'Tekstkleur', hint: 'Kleurcode, standaard #111111' },
+        },
+      },
+      progressBar: {
+        name: 'Voortgangsbalk', hint: 'Een dunne balk die volloopt terwijl de video speelt. Loopt over de hele video, tenzij je dat verandert.',
+        params: {
+          color: { label: 'Kleur', hint: 'Kleurcode, standaard #ffffff' },
+          height: { label: 'Hoogte', hint: 'In pixels, standaard 10' },
+          position: { label: 'Plek', hint: 'top (boven) of bottom (onder), standaard top' },
+        },
+      },
+      highlightBox: {
+        name: 'Markering', hint: 'Een afgeronde rand die verschijnt rond iets in beeld en zacht klopt.',
+        params: {
+          x: { label: 'Midden x', hint: 'In pixels' },
+          y: { label: 'Midden y', hint: 'In pixels' },
+          width: { label: 'Breedte', hint: 'In pixels, standaard 500' },
+          height: { label: 'Hoogte', hint: 'In pixels, standaard 200' },
+          color: { label: 'Kleur', hint: 'Kleurcode, standaard #FFD60A' },
+        },
+      },
+    },
+    scenes: {
+      'builtin:particles': { name: 'Deeltjes', hint: 'Zwevende, gloeiende deeltjes op een doorzichtige achtergrond. Mooi over je video heen.' },
+      'builtin:gradient-orbs': { name: 'Kleurbollen', hint: 'Zachte, vage kleurbollen die langzaam bewegen. Bedoeld als achtergrond.' },
+      'builtin:extruded-text': { name: '3D-tekst', hint: 'Tekst die in 3D ronddraait.' },
+      'builtin:confetti': { name: 'Confetti', hint: 'Confetti die van boven naar beneden valt, op een doorzichtige achtergrond.' },
+    },
+  },
   inspector: {
     empty: 'Kies een clip om hem aan te passen. Tip: klik op het beeld of de tijdlijn.', timing: 'Timing', start: 'Begin', duration: 'Duur', end: 'Einde',
     transform: 'Plaats en vorm', x: 'X', y: 'Y', scale: 'Schaal', rotation: 'Draaiing', opacity: 'Doorzichtigheid', keyframe: 'Keyframe op afspeelpositie',

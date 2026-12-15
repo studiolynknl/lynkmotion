@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BUILTIN_SCENES, CAPTION_STYLE_PRESETS, TEMPLATES, TEXT_STYLE_PRESETS } from '@lynkmotion/core';
 import { en, nl, getLang, setLang, t } from '../src/strings/index.ts';
 
 const EM_DASH = String.fromCharCode(0x2014);
@@ -51,6 +52,25 @@ describe('strings', () => {
   it('has no em dash', () => {
     for (const table of [en, nl]) {
       for (const l of leaves(table)) for (const o of outputs(l)) expect(o.includes(EM_DASH), l.path).toBe(false);
+    }
+  });
+
+  it('names and explains every text style, caption style, template and 3D scene the panels show, in both languages', () => {
+    const keys = (o: object) => Object.keys(o).sort();
+    for (const table of [en, nl]) {
+      expect(keys(table.presets.text)).toEqual(keys(TEXT_STYLE_PRESETS));
+      expect(keys(table.presets.captions)).toEqual(keys(CAPTION_STYLE_PRESETS));
+      expect(keys(table.presets.scenes)).toEqual(keys(BUILTIN_SCENES));
+      expect(keys(table.presets.templates)).toEqual(keys(TEMPLATES));
+      for (const [id, info] of Object.entries(TEMPLATES)) {
+        const t = (table.presets.templates as Record<string, { params: object }>)[id];
+        expect(keys(t.params), id).toEqual(keys(info.params));
+      }
+    }
+    // Dutch copy is its own, not the English core text
+    const english = new Set([...Object.values(TEXT_STYLE_PRESETS), ...Object.values(CAPTION_STYLE_PRESETS), ...Object.values(BUILTIN_SCENES), ...Object.values(TEMPLATES)].map((p) => p.description));
+    for (const group of [nl.presets.text, nl.presets.captions, nl.presets.scenes, nl.presets.templates]) {
+      for (const [id, p] of Object.entries(group as Record<string, { hint: string }>)) expect(english.has(p.hint), id).toBe(false);
     }
   });
 

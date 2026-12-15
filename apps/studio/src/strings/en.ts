@@ -22,6 +22,76 @@ export const en = {
     style: 'Caption style', words: 'Words per page',
   },
   elements: { templates: 'Templates', shapes: 'Shapes', scenes: '3D scenes', add: 'Add' },
+  /** Names and hints for the styles, templates and 3D scenes in the tool panels, by their id in core. */
+  presets: {
+    text: {
+      'bold-title': { name: 'Bold title', hint: 'Big, punchy headline in white with a soft shadow.' },
+      'clean-subtitle': { name: 'Clean subtitle', hint: 'Neutral line on a see-through dark box.' },
+      'lower-third': { name: 'Name bar', hint: 'A name or title on a dark pill.' },
+      'impact-caps': { name: 'Impact caps', hint: 'White capitals with a thick black outline, meme style.' },
+      'label': { name: 'Label', hint: 'Small capital label on a yellow box.' },
+      'quote': { name: 'Quote', hint: 'Elegant quote, italic and centred.' },
+    },
+    captions: {
+      'bold-pop': { name: 'Bold pop', hint: 'White capitals with a black outline. The word you hear pops out in yellow.' },
+      'karaoke': { name: 'Karaoke', hint: 'The whole line stays on screen and the spoken words light up.' },
+      'highlight-box': { name: 'Highlighted word', hint: 'The word you hear gets a coloured box behind it.' },
+      'one-word': { name: 'One word', hint: 'One big word at a time, punchy.' },
+      'subtitle': { name: 'Classic', hint: 'Easy to read subtitles on a see-through box, without animation.' },
+      'minimal': { name: 'Minimal', hint: 'Lowercase captions with a soft shadow. The spoken word is a little brighter.' },
+    },
+    templates: {
+      lowerThird: {
+        name: 'Name bar', hint: 'Name and role at the bottom left with a coloured stripe. Slides in and fades out.',
+        params: {
+          title: { label: 'Name', hint: 'First line (required)' },
+          subtitle: { label: 'Role', hint: 'Second line' },
+          accent: { label: 'Stripe colour', hint: 'Colour code, default #7C3AED' },
+        },
+      },
+      titleCard: {
+        name: 'Title card', hint: 'A full-screen coloured card with a big title and, if you like, a subtitle.',
+        params: {
+          title: { label: 'Title', hint: 'Title (required)' },
+          subtitle: { label: 'Subtitle', hint: 'Line under the title' },
+          background: { label: 'Background', hint: 'Colour code, default #111111' },
+          color: { label: 'Text colour', hint: 'Colour code, default #ffffff' },
+        },
+      },
+      callToAction: {
+        name: 'Call to action', hint: 'A gently pulsing button near the bottom, for example to ask people to follow you.',
+        params: {
+          text: { label: 'Button text', hint: 'Default "Follow for more"' },
+          accent: { label: 'Button colour', hint: 'Colour code, default #FFD60A' },
+          color: { label: 'Text colour', hint: 'Colour code, default #111111' },
+        },
+      },
+      progressBar: {
+        name: 'Progress bar', hint: 'A thin bar that fills up while the video plays. It spans the whole video unless you change it.',
+        params: {
+          color: { label: 'Colour', hint: 'Colour code, default #ffffff' },
+          height: { label: 'Height', hint: 'In pixels, default 10' },
+          position: { label: 'Place', hint: 'top or bottom, default top' },
+        },
+      },
+      highlightBox: {
+        name: 'Highlight', hint: 'A rounded outline that pops in around something in the picture and pulses softly.',
+        params: {
+          x: { label: 'Centre x', hint: 'In pixels' },
+          y: { label: 'Centre y', hint: 'In pixels' },
+          width: { label: 'Width', hint: 'In pixels, default 500' },
+          height: { label: 'Height', hint: 'In pixels, default 200' },
+          color: { label: 'Colour', hint: 'Colour code, default #FFD60A' },
+        },
+      },
+    },
+    scenes: {
+      'builtin:particles': { name: 'Particles', hint: 'Drifting, glowing particles on a transparent background. Nice on top of your video.' },
+      'builtin:gradient-orbs': { name: 'Colour orbs', hint: 'Soft, blurred colour orbs that move slowly. Meant as a background.' },
+      'builtin:extruded-text': { name: '3D text', hint: 'Text that turns in 3D.' },
+      'builtin:confetti': { name: 'Confetti', hint: 'Confetti falling from the top, on a transparent background.' },
+    },
+  },
   inspector: {
     empty: 'Select a clip to edit it. Tip: click the viewer or the timeline.', timing: 'Timing', start: 'Start', duration: 'Duration', end: 'End',
     transform: 'Transform', x: 'X', y: 'Y', scale: 'Scale', rotation: 'Rotation', opacity: 'Opacity', keyframe: 'Keyframe at playhead',

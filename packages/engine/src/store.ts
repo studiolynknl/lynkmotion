@@ -33,9 +33,9 @@ interface Step { id: string; snap: Snapshot }
  */
 interface UndoFile { version: typeof UNDO_VERSION; at: number; undo: string[]; redo: string[] }
 const UNDO_VERSION = 3;
-const STEP_ID = /^[a-z0-9]+$/;
+const STEP_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 let stepSeq = 0;
-const newStepId = () => `${Date.now().toString(36)}${process.pid.toString(36)}${(++stepSeq).toString(36)}`;
+const newStepId = () => `${Date.now().toString(36)}-${process.pid.toString(36)}-${(++stepSeq).toString(36)}`;
 const isStepIds = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string' && STEP_ID.test(x));
 
 export interface ChangeEvent { project: Project; source: string; revision: number; transcriptsChanged: string[]; kind: 'ops' | 'undo' | 'redo' | 'reload' }
@@ -302,24 +302,40 @@ export class ProjectStore extends EventEmitter {
    * Write the history for the current revision, before the lock is released, so another process never
    * finds it behind project.json: the new steps' files, then undo.json (a list of ids), then remove
    * the files of steps that left the history.
+   *
+   * Runs after the edit is on disk, so it never throws: a failed write leaves the history in memory
+   * (other processes then start a new one) and logs a warning; the edit itself stands.
    */
   private async saveUndoState() {
     while (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
     while (this.redoStack.length > UNDO_LIMIT) this.redoStack.shift();
     this.undoAt = this.project.revision;
     const ids = new Set([...this.undoStack, ...this.redoStack].map((s) => s.id));
-    await mkdir(this.stepsDir, { recursive: true });
-    for (const s of [...this.undoStack, ...this.redoStack]) {
-      if (this.stepsOnDisk.has(s.id)) continue;
-      // written before undo.json names it, so a reader never finds a half-written step
-      await writeFile(this.stepPath(s.id), JSON.stringify(s.snap));
+    try {
+      await mkdir(this.stepsDir, { recursive: true });
+      for (const s of [...this.undoStack, ...this.redoStack]) {
+        if (this.stepsOnDisk.has(s.id)) continue;
+        // written before undo.json names it, so a reader never finds a half-written step
+        await writeFile(this.stepPath(s.id), JSON.stringify(s.snap));
+      }
+      const file: UndoFile = { version: UNDO_VERSION, at: this.undoAt, undo: this.undoStack.map((s) => s.id), redo: this.redoStack.map((s) => s.id) };
+      this.undoSig = await writeAtomic(this.paths.undo, JSON.stringify(file));
+      this.stepsOnDisk = ids;
+    } catch (e) {
+      console.warn(`[lynk] could not save the undo history: ${(e as Error).message}`);
+      return;
     }
-    const file: UndoFile = { version: UNDO_VERSION, at: this.undoAt, undo: this.undoStack.map((s) => s.id), redo: this.redoStack.map((s) => s.id) };
-    this.undoSig = await writeAtomic(this.paths.undo, JSON.stringify(file));
-    this.stepsOnDisk = ids;
-    // Only writers holding the lock add steps, so any other file is no longer used (or left by a crash).
-    for (const f of await readdir(this.stepsDir)) {
-      if (!ids.has(f.replace(/\.json$/, ''))) await rm(join(this.stepsDir, f), { force: true });
+    // Best effort: only writers holding the lock add steps, so any other file is no longer used (or left
+    // by a crash). One that cannot be removed now (held open on Windows) is tried again after the next edit.
+    let files: string[] = [];
+    try {
+      files = await readdir(this.stepsDir);
+    } catch { /* nothing to clean */ }
+    for (const f of files) {
+      if (ids.has(f.replace(/\.json$/, ''))) continue;
+      try {
+        await rm(join(this.stepsDir, f), { force: true });
+      } catch { /* left for the next edit */ }
     }
   }
 

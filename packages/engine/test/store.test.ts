@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { readdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ProjectStore, probe } from '../src/index.ts';
@@ -363,6 +363,51 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     expect(steps()).toBe(3);
     for (let i = 0; i < 105; i++) await s.apply([{ op: 'marker.add', t: i % 10 }], { source: 'test' });
     expect(steps()).toBe(100);
+    s.close();
+  });
+
+  it('an edit stands when its undo history cannot be written', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Start' });
+    // a file where the step folder should be: every write of the history fails, even as root
+    mkdirSync(join(dir, '.cache'), { recursive: true });
+    writeFileSync(join(dir, '.cache', 'undo'), '');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const events: { kind: string; project: { name: string } }[] = [];
+    s.on('change', (e) => events.push(e));
+    try {
+      const r = await s.apply([{ op: 'project.update', name: 'Edited' }], { source: 'mcp' });
+      expect(r.ok).toBe(true);
+      expect(events.map((e) => [e.kind, e.project.name])).toEqual([['ops', 'Edited']]);
+      expect(JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8')).name).toBe('Edited');
+      expect(readFileSync(join(dir, 'history.jsonl'), 'utf8')).toContain('"source":"mcp"');
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/could not save the undo history/));
+      // the history still works in this process
+      expect(await s.undo('studio')).toBe(true);
+      expect(s.project.name).toBe('Start');
+      expect(events.at(-1)?.kind).toBe('undo');
+    } finally {
+      warn.mockRestore();
+      s.close();
+    }
+  });
+
+  it('removes old step files on a best-effort basis', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Start' });
+    await s.apply([{ op: 'project.update', name: 'One' }], { source: 'test' });
+    // something that rm cannot remove (as a file held open on Windows cannot be)
+    mkdirSync(join(dir, '.cache', 'undo', 'stuck.json'));
+    const events: string[] = [];
+    s.on('change', (e: { kind: string }) => events.push(e.kind));
+    expect((await s.apply([{ op: 'project.update', name: 'Two' }], { source: 'test' })).ok).toBe(true);
+    expect(events).toEqual(['ops']);
+    // the history on disk is complete: another process can undo both edits
+    const other = await ProjectStore.open(dir);
+    expect(await other.undo('cli')).toBe(true);
+    expect(await other.undo('cli')).toBe(true);
+    expect(other.project.name).toBe('Start');
+    other.close();
     s.close();
   });
 

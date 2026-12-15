@@ -98,6 +98,7 @@ When the studio is open, edits from an agent appear in it live, and you can undo
 | `lynk project <dir>` | Print `project.json`. |
 | `lynk ops <dir> '<json>'` | Apply an atomic batch of ops. Also `--file ops.json` or `-` for stdin. |
 | `lynk undo <dir>` / `lynk redo <dir>` | Undo or redo the last batch. |
+| `lynk progress <dir> --steps "A\|B\|C" --current 0` | Tell the person your plan and advance the current step (`--done`, `--eta <seconds>`). Kept in `.cache/progress.json`, not in the project. |
 | `lynk frame <dir> <time>` | Render one frame as PNG, exactly as the export will look. |
 | `lynk sheet <dir>` | Contact sheet: a grid of frames with timecodes. |
 | `lynk export <dir>` | Render and encode an MP4 (`--preset`, `--quality`, `--target-size`, `--range`, `-o`). |
@@ -107,7 +108,7 @@ When the studio is open, edits from an agent appear in it live, and you can undo
 | `lynk presets` | Export platforms and quality levels. |
 | `lynk providers` | Which transcription and cut-out providers are configured. |
 | `lynk studio [dir]` | Open the editor in your browser, with live sync. |
-| `lynk mcp [dir]` | Run the MCP server on stdio. |
+| `lynk mcp [dir]` | Run the MCP server on stdio. Without a folder, tools edit the project open in the studio. |
 
 Most commands take `--json` for machine-readable output. Times can be written as seconds (`1.5`), `"1.5s"`, a timecode (`"00:00:01:15"`) or `"m:ss.s"`.
 

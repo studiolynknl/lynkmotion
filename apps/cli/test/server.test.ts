@@ -1,11 +1,15 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { promisify } from 'node:util';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
-import { startStudioServer } from '../src/server.ts';
+import { defaultAgentConfig, startStudioServer } from '../src/server.ts';
 
 afterAll(async () => { await closeRenderers(); });
 
@@ -133,6 +137,165 @@ describe('studio server', () => {
       expect(dl.headers.get('content-type')).toBe('video/mp4');
       ws.close();
     } finally {
+      await srv.close();
+    }
+  });
+
+  it('broadcasts progress to studio clients', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Progress' });
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      const hello = await nextMessage(ws, (m) => m.type === 'hello');
+      expect(hello.progress).toBeNull();
+      expect(hello.progressAt).toBeNull();
+      // an agent in another process reports its plan
+      const got = nextMessage(ws, (m) => m.type === 'progress' && m.progress !== null);
+      const agent = await ProjectStore.open(dir);
+      agent.setProgress({ steps: ['Cut', 'Captions'], current: 1, done: false }, 'mcp');
+      const m = await got;
+      expect(m.progress).toMatchObject({ steps: ['Cut', 'Captions'], current: 1, source: 'mcp' });
+      expect(typeof m.at).toBe('number');
+      agent.close();
+      ws.close();
+      const late = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      const lateHello = await nextMessage(late, (x) => x.type === 'hello');
+      expect(lateHello.progress).toMatchObject({ current: 1 });
+      expect(lateHello.progressAt).toBe(m.at);
+      late.close();
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('sends one progress message for a write from the server process itself', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Progress' });
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      await nextMessage(ws, (m) => m.type === 'hello');
+      const seen: unknown[] = [];
+      ws.on('message', (d) => { const m = JSON.parse(String(d)); if (m.type === 'progress') seen.push(m); });
+      srv.store.setProgress({ steps: ['A', 'B'], current: 0, done: false }, 'test');
+      await new Promise((r) => setTimeout(r, 500));
+      expect(seen).toHaveLength(1);
+      ws.close();
+    } finally {
+      await srv.close();
+    }
+  });
+  it('serves the MCP config for this project', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Agent' });
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const r = await fetch(`${srv.url}/api/agent-config`);
+      expect(r.status).toBe(200);
+      const body = await r.json() as { config: { mcpServers: { lynkmotion: { command: string; args: string[] } } }; command: string };
+      const bin = join(import.meta.dirname, '..', 'bin', 'lynk.mjs');
+      expect(body.config).toEqual({ mcpServers: { lynkmotion: { command: process.execPath, args: [bin, 'mcp'] } } });
+      expect(existsSync(body.config.mcpServers.lynkmotion.args[0])).toBe(true);
+      expect(body.command).toContain(bin);
+      // another website cannot read it
+      expect((await fetch(`${srv.url}/api/agent-config`, { headers: { origin: 'https://evil.example' } })).status).toBe(403);
+    } finally {
+      await srv.close();
+    }
+    // `lynk studio` passes its own entry script; the desktop app's bundled CLI runs in Electron's Node mode
+    process.env.ELECTRON_RUN_AS_NODE = '1';
+    try {
+      expect(defaultAgentConfig('/app/dist/cli.mjs').config).toEqual({ mcpServers: { lynkmotion: { command: process.execPath, args: ['/app/dist/cli.mjs', 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } } } });
+    } finally {
+      delete process.env.ELECTRON_RUN_AS_NODE;
+    }
+    const config = { mcpServers: { lynkmotion: { command: 'C:\\Lynk Motion\\Lynk Motion.exe', args: ['cli.mjs', 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } } } };
+    const injected = await startStudioServer({ dir, port: 0, agentConfig: () => ({ config, command: '"lynk.cmd"' }) });
+    try {
+      expect(await (await fetch(`${injected.url}/api/agent-config`)).json()).toEqual({ config, command: '"lynk.cmd"' });
+    } finally {
+      await injected.close();
+    }
+  });
+
+  describe('imports, transcripts and cut-outs she starts in the studio', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      delete process.env.OPENAI_API_KEY;
+      delete process.env.REMOVEBG_API_KEY;
+    });
+
+    it('are tagged as the studio, not as an agent', async () => {
+      const m = testMedia();
+      const realFetch = globalThis.fetch;
+      // the providers' services answer from here; the test's own requests to the server go through
+      vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+        const u = String(url);
+        if (u.endsWith('/audio/transcriptions')) return Response.json({ language: 'nl', text: 'Hoi.', words: [{ word: 'Hoi', start: 0.1, end: 0.4 }] });
+        if (u.startsWith('https://api.remove.bg/')) return new Response(readFileSync(m.logo));
+        return realFetch(url, init);
+      });
+      process.env.OPENAI_API_KEY = 'test';
+      process.env.REMOVEBG_API_KEY = 'test';
+      const dir = tempDir();
+      await ProjectStore.init(dir, { name: 'Zelf' });
+      const srv = await startStudioServer({ dir, port: 0 });
+      try {
+        const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+        await nextMessage(ws, (x) => x.type === 'hello');
+        const sources: string[] = [];
+        ws.on('message', (d) => { const x = JSON.parse(String(d)); if (x.type === 'change') sources.push(x.source); });
+        const post = async (path: string, body: BodyInit, headers: Record<string, string> = { 'content-type': 'application/json' }) => {
+          const r = await realFetch(`${srv.url}${path}`, { method: 'POST', headers, body });
+          expect(r.status, `${path}: ${await r.clone().text()}`).toBe(200);
+          return r.json();
+        };
+        const talk = (await post('/api/import', readFileSync(m.talk), { 'x-filename': 'talk.mp4' })).asset.id as string;
+        const logo = (await post('/api/import', readFileSync(m.logo), { 'x-filename': 'logo.png' })).asset.id as string;
+        await post('/api/transcribe', JSON.stringify({ mediaId: talk, provider: 'openai' }));
+        await post('/api/cutout', JSON.stringify({ mediaId: logo, provider: 'removebg' }));
+        await new Promise((r) => setTimeout(r, 300));
+        expect(sources).toEqual(['studio', 'studio', 'studio', 'studio']);
+        ws.close();
+      } finally {
+        await srv.close();
+      }
+    });
+  });
+
+  it('names who made an edit in another process: the CLI as cli, Claude over MCP as mcp, a text editor as disk', async () => {
+    const LYNK = join(import.meta.dirname, '..', 'bin', 'lynk.mjs');
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Wie' });
+    const srv = await startStudioServer({ dir, port: 0 });
+    const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+    try {
+      await nextMessage(ws, (x) => x.type === 'hello');
+      const named = (name: string) => nextMessage(ws, (x) => x.type === 'change' && (x.project as { name: string }).name === name, 20_000);
+
+      const byCli = named('Van de CLI');
+      await promisify(execFile)(process.execPath, [LYNK, 'ops', dir, JSON.stringify([{ op: 'project.update', name: 'Van de CLI' }])]);
+      expect((await byCli).source).toBe('cli');
+
+      const byMcp = named('Van Claude');
+      const client = new Client({ name: 'test', version: '0' });
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [LYNK, 'mcp', dir], stderr: 'pipe' }));
+      try {
+        const r = await client.callTool({ name: 'apply_ops', arguments: { ops: [{ op: 'project.update', name: 'Van Claude' }] } });
+        expect(r.isError).toBeFalsy();
+        expect((await byMcp).source).toBe('mcp');
+      } finally {
+        await client.close();
+      }
+
+      // edited by hand: not the last writer's name
+      const byHand = named('Met de hand');
+      const file = join(dir, 'project.json');
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), name: 'Met de hand' }, null, 2));
+      expect((await byHand).source).toBe('disk');
+    } finally {
+      ws.close();
       await srv.close();
     }
   });

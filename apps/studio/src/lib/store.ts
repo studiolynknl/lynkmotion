@@ -1,10 +1,13 @@
 import { create } from 'zustand';
-import { findClip, projectDuration, snapTime, type Analysis, type Clip, type Project, type Transcript } from '@lynkmotion/core';
+import { findClip, projectDuration, snapTime, type Analysis, type Clip, type Progress, type Project, type Transcript } from '@lynkmotion/core';
+import { deriveStage, type Stage } from './stage.ts';
 import { api, connectEvents, type ExportJob, type OpError, type ServerEvent } from './api.ts';
 
 export interface Activity { id: number; source: string; kind: string; revision: number; at: number }
 
-export type LeftTab = 'media' | 'text' | 'captions' | 'elements';
+/** The tools in the rail at the left of the editor, in their fixed order. */
+export type RailTool = 'media' | 'text' | 'captions' | 'music' | 'shapes' | 'notes';
+export const RAIL_TOOLS: readonly RailTool[] = ['media', 'text', 'captions', 'music', 'shapes', 'notes'];
 export type RightTab = 'inspector' | 'transcript';
 
 interface Studio {
@@ -26,15 +29,42 @@ interface Studio {
   zoom: number;
   snapping: boolean;
   ripple: boolean;
-  leftTab: LeftTab;
+  /** The rail tool whose panel is open next to the rail (null = closed). */
+  railTool: RailTool | null;
+  /** A note being written: where it goes (seconds), null when none. */
+  noteDraft: number | null;
   rightTab: RightTab;
   exportOpen: boolean;
+  /** The export job the export dialog follows, so closing and reopening it during an export shows the progress. */
+  exportJob: string | null;
+  /** The last platform (engine preset id) and quality chosen in the export dialog. */
+  exportChoice: { preset: string; quality: string };
+  /** The open settings or "Claude koppelen" dialog (export has `exportOpen`). */
+  dialog: 'settings' | 'connect' | null;
+  /** An edit or progress report came in over MCP this session: Claude is connected. Never resets. */
+  claudeSeen: boolean;
   /** Edits that arrived from somewhere else (agents via MCP/CLI, other windows). */
   activity: Activity[];
   error: (OpError & { at: number }) | { message: string; at: number; code?: string; hint?: string } | null;
   busy: string | null;
 
+  /** The agent's announced plan (null = none) and when it last changed (0/null = unknown). */
+  progress: Progress | null;
+  progressAt: number | null;
+  /** Where she is in the journey, see lib/stage.ts. */
+  stage: Stage;
+  stoppedAt: { step: number; total: number } | null;
+  /** She chose "Toch zelf bewerken". */
+  skipped: boolean;
+  /** When the first hello arrived; null until then. */
+  openedAt: number | null;
+
+  skipToEditor(): void;
+  /** Close the export dialog; a finished job is forgotten, a running one is still followed. */
+  closeExport(): void;
+  finishHandover(): void;
   setTime(t: number): void;
+  startNote(): void;
   setPlaying(p: boolean): void;
   togglePlay(): void;
   select(ids: string[]): void;
@@ -65,13 +95,38 @@ export const useStudio = create<Studio>((set, get) => ({
   zoom: 80,
   snapping: true,
   ripple: false,
-  leftTab: 'media',
+  railTool: null,
+  noteDraft: null,
   rightTab: 'inspector',
   exportOpen: false,
+  exportJob: null,
+  exportChoice: { preset: 'tiktok', quality: 'balanced' },
+  dialog: null,
+  claudeSeen: false,
   activity: [],
   error: null,
   busy: null,
+  progress: null,
+  progressAt: null,
+  stage: 'waiting',
+  stoppedAt: null,
+  skipped: false,
+  openedAt: null,
 
+  closeExport() {
+    const { exportJob, jobs } = get();
+    const running = !!exportJob && jobs[exportJob]?.status === 'running';
+    set({ exportOpen: false, ...(running ? {} : { exportJob: null }) });
+  },
+  skipToEditor() {
+    set({ skipped: true, stage: 'editing' });
+  },
+  finishHandover() {
+    if (get().stage === 'handover') set({ stage: 'editing' });
+  },
+  startNote() {
+    if (get().project) set({ noteDraft: get().time });
+  },
   setTime(t) {
     const p = get().project;
     if (!p) return;
@@ -128,6 +183,35 @@ export const useStudio = create<Studio>((set, get) => ({
   },
 }));
 
+let evaluated = false;
+
+/** Re-derive the journey stage from the current store state. */
+export function evaluateStage(now = Date.now()) {
+  const s = useStudio.getState();
+  if (s.openedAt === null || !s.project) return;
+  const r = deriveStage({
+    hasClips: s.project.tracks.some((t) => t.clips.length > 0),
+    progress: s.progress,
+    lastAgentEditAt: s.activity[0]?.at ?? null,
+    lastProgressAt: s.progressAt,
+    openedAt: s.openedAt,
+    now,
+    skipped: s.skipped,
+    previous: evaluated ? s.stage : null,
+    previousStoppedAt: s.stoppedAt,
+  });
+  evaluated = true;
+  const stoppedAt = r.stoppedAt ?? null;
+  const same = s.stoppedAt?.step === stoppedAt?.step && s.stoppedAt?.total === stoppedAt?.total;
+  if (r.stage !== s.stage || !same) useStudio.setState({ stage: r.stage, stoppedAt });
+}
+
+/** Forget the journey so a remount (StrictMode, HMR) starts clean. */
+export function resetJourney() {
+  evaluated = false;
+  useStudio.setState({ openedAt: null, skipped: false, stage: 'waiting', stoppedAt: null, progress: null, progressAt: null });
+}
+
 /** Keep the newest project only (HTTP replies and WS events can cross). */
 function acceptProject(project: Project) {
   const cur = useStudio.getState().project;
@@ -138,14 +222,24 @@ function acceptProject(project: Project) {
   if (useStudio.getState().time > dur) useStudio.setState({ time: dur });
 }
 
-function onEvent(e: ServerEvent) {
+export function onEvent(e: ServerEvent) {
   switch (e.type) {
-    case 'hello':
+    case 'hello': {
+      const first = useStudio.getState().openedAt === null;
       useStudio.setState({
+        // A reconnect must not count as a fresh open: the handover never replays.
+        ...(first ? { openedAt: Date.now() } : {}),
+        progress: e.progress ?? null, progressAt: e.progressAt ?? null,
         loaded: true, project: e.project, transcripts: e.transcripts, analysis: e.analysis, analyzing: e.analyzing,
         canUndo: e.canUndo, canRedo: e.canRedo, fonts: e.fonts, jobs: Object.fromEntries(e.jobs.map((j) => [j.id, j])),
+        ...(e.progress?.source === 'mcp' ? { claudeSeen: true } : {}),
       });
+      // after a reload, follow an export that is still running (so a second one is not started by mistake)
+      const running = e.jobs.find((j) => j.status === 'running');
+      if (running && !useStudio.getState().exportJob) useStudio.setState({ exportJob: running.id });
+      evaluateStage();
       break;
+    }
     case 'change': {
       const transcripts = { ...useStudio.getState().transcripts };
       for (const [id, t] of Object.entries(e.transcripts)) {
@@ -157,8 +251,9 @@ function onEvent(e: ServerEvent) {
       acceptProject(e.project);
       if (e.source !== 'studio') {
         const a: Activity = { id: ++activityId, source: e.source, kind: e.kind, revision: e.revision, at: Date.now() };
-        useStudio.setState({ activity: [a, ...useStudio.getState().activity].slice(0, 20) });
+        useStudio.setState({ activity: [a, ...useStudio.getState().activity].slice(0, 20), ...(e.source === 'mcp' ? { claudeSeen: true } : {}) });
       }
+      evaluateStage();
       break;
     }
     case 'analysis': {
@@ -170,6 +265,10 @@ function onEvent(e: ServerEvent) {
       useStudio.setState({ analyzing: [...analyzing], analysis });
       break;
     }
+    case 'progress':
+      useStudio.setState({ progress: e.progress, progressAt: e.at, ...(e.progress?.source === 'mcp' ? { claudeSeen: true } : {}) });
+      evaluateStage();
+      break;
     case 'export': {
       const { type: _t, ...job } = e;
       useStudio.setState({ jobs: { ...useStudio.getState().jobs, [job.id]: job } });
@@ -179,7 +278,13 @@ function onEvent(e: ServerEvent) {
 }
 
 export function startSync() {
-  return connectEvents(onEvent, (connected) => useStudio.setState({ connected }));
+  const stop = connectEvents(onEvent, (connected) => useStudio.setState({ connected }));
+  const ticker = setInterval(() => evaluateStage(), 1000);
+  return () => {
+    clearInterval(ticker);
+    resetJourney();
+    stop();
+  };
 }
 
 // ---- helpers used across components ----

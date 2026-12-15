@@ -1,0 +1,36 @@
+/**
+ * The calls the app's pages may make into the main process. No Electron import here, so tests can
+ * check the shape without Electron; no Node import either, since the sandboxed preload cannot load one.
+ */
+
+/** The part of Electron's ipcRenderer the bridge needs. */
+export interface RendererIpc {
+  invoke(channel: string, ...args: unknown[]): Promise<unknown>;
+  on(channel: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener(channel: string, listener: (...args: unknown[]) => void): unknown;
+}
+
+/** What `window.lynkDesktop` holds in the app's pages (see preload.ts). */
+export function desktopBridge(ipc: RendererIpc, platform: string) {
+  return {
+    platform,
+    info: () => ipc.invoke('lynk:info'),
+    newProject: () => ipc.invoke('lynk:new'),
+    openProject: (dir?: string) => ipc.invoke('lynk:open', dir),
+    forget: (dir: string) => ipc.invoke('lynk:forget', dir),
+    welcome: () => ipc.invoke('lynk:welcome'),
+    /** Show an exported file in Explorer or Finder (files inside the open project only). */
+    showItemInFolder: (path: string) => ipc.invoke('lynk:show-item', path),
+    getAutoUpdate: () => ipc.invoke('lynk:get-auto-update'),
+    setAutoUpdate: (on: boolean) => ipc.invoke('lynk:set-auto-update', on),
+    /** The studio's settings (language, Rustige beweging, safe zones), the same for every project. */
+    getPrefs: () => ipc.invoke('lynk:get-prefs'),
+    setPrefs: (prefs: Record<string, unknown>) => ipc.invoke('lynk:set-prefs', prefs),
+    /** Help › Connect: the studio opens its own "Claude koppelen" dialog. Returns an unsubscribe. */
+    onOpenConnect: (cb: () => void) => {
+      const listener = () => cb();
+      ipc.on('lynk:open-connect', listener);
+      return () => { ipc.removeListener('lynk:open-connect', listener); };
+    },
+  };
+}

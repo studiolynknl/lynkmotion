@@ -1,16 +1,16 @@
 import { useMemo, useState } from 'react';
 import { groupSentences, timelineWords, toShortTime } from '@lynkmotion/core';
 import { useStudio } from '../lib/store.ts';
-import { strings } from '../strings.ts';
+import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
 
-const T = strings.transcript;
 
 /**
  * The words spoken on the timeline, in timeline order. Editing text here is
  * editing the video: select words and cut them, or correct a misheard word.
  */
 export function TranscriptPanel() {
+  const s = useStrings(); const T = s.transcript;
   const project = useStudio((s) => s.project)!;
   const transcripts = useStudio((s) => s.transcripts);
   const time = useStudio((s) => s.time);
@@ -22,7 +22,7 @@ export function TranscriptPanel() {
   const index = useMemo(() => new Map(words.map((w, i) => [w.id + w.clipId, i])), [words]);
 
   if (!words.length) {
-    return <div className="panel-empty">{T.empty} {Object.keys(transcripts).length ? 'The transcribed media is not on the timeline yet.' : 'Open Media and press Transcribe on a clip.'}</div>;
+    return <div className="panel-empty">{T.empty} {Object.keys(transcripts).length ? T.notOnTimeline : T.pressTranscribe}</div>;
   }
   const lo = sel ? Math.min(sel.a, sel.b) : -1;
   const hi = sel ? Math.max(sel.a, sel.b) : -1;
@@ -32,15 +32,15 @@ export function TranscriptPanel() {
     <div className="transcript" data-testid="transcript">
       <div className="transcript-bar">
         <span className="hint">{sel ? T.selected(selectedIds.length) : T.hint}</span>
-        <button className="btn small danger" disabled={!sel} data-testid="cut-words"
+        <button type="button" className="btn small" disabled={!sel} data-testid="cut-words"
           onClick={async () => { if (sel) { const r = await apply([{ op: 'timeline.removeWords', wordIds: selectedIds }]); if (r.ok) setSel(null); } }}>
-          <Icon name="scissors" size={14} /> {T.cut}
+          <Icon name="scissors" size={16} /> {T.cut}
         </button>
       </div>
       <div className="transcript-body">
         {sentences.map((s) => (
           <p key={s[0].id + s[0].clipId}>
-            <span className="ts mono" onClick={() => useStudio.getState().setTime(s[0].start)}>{toShortTime(s[0].start)}</span>
+            <span className="ts tabular" onClick={() => useStudio.getState().setTime(s[0].start)}>{toShortTime(s[0].start)}</span>
             {s.map((w) => {
               const i = index.get(w.id + w.clipId)!;
               const active = time >= w.start && time < w.end;

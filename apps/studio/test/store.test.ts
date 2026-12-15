@@ -1,0 +1,90 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Progress, Project } from '@lynkmotion/core';
+import { evaluateStage, onEvent, resetJourney, useStudio } from '../src/lib/store.ts';
+
+const steps = ['a', 'b', 'c', 'd', 'e', 'f'];
+const progress = (current: number, done = false): Progress => ({ steps, current: done ? 6 : current, done, source: 'mcp' });
+const project = (clips: number) => ({ revision: 1, tracks: [{ id: 't', clips: Array.from({ length: clips }, (_, i) => ({ id: `c${i}` })) }] }) as unknown as Project;
+const hello = (clips: number, p: Progress | null = null, at: number | null = null) =>
+  onEvent({ type: 'hello', project: project(clips), transcripts: {}, analysis: {}, analyzing: [], canUndo: false, canRedo: false, fonts: [], jobs: [], progress: p, progressAt: at } as never);
+
+beforeEach(() => resetJourney());
+
+describe('store journey', () => {
+  it('progress events update progress and progressAt', () => {
+    hello(0);
+    onEvent({ type: 'progress', progress: progress(1), at: 1234 });
+    expect(useStudio.getState().progress).toEqual(progress(1));
+    expect(useStudio.getState().progressAt).toBe(1234);
+  });
+
+  it('skipToEditor goes straight to editing', () => {
+    hello(0);
+    expect(useStudio.getState().stage).toBe('waiting');
+    useStudio.getState().skipToEditor();
+    expect(useStudio.getState().stage).toBe('editing');
+    evaluateStage(Date.now() + 5000);
+    expect(useStudio.getState().stage).toBe('editing');
+  });
+
+  it('finishHandover moves handover to editing and keeps stoppedAt on later ticks', () => {
+    const t0 = Date.now();
+    hello(1, progress(2), t0);
+    expect(useStudio.getState().stage).toBe('working');
+    evaluateStage(t0 + 130_000);
+    expect(useStudio.getState().stage).toBe('handover');
+    expect(useStudio.getState().stoppedAt).toEqual({ step: 3, total: 6 });
+    useStudio.getState().finishHandover();
+    expect(useStudio.getState().stage).toBe('editing');
+    evaluateStage(t0 + 131_000);
+    expect(useStudio.getState().stoppedAt).toEqual({ step: 3, total: 6 });
+  });
+
+  it('finishHandover does nothing outside handover', () => {
+    hello(0);
+    useStudio.getState().finishHandover();
+    expect(useStudio.getState().stage).toBe('waiting');
+  });
+});
+
+const change = (source: string, revision: number) =>
+  onEvent({ type: 'change', kind: 'ops', source, revision, project: { ...project(1), revision }, transcripts: {}, canUndo: true, canRedo: false } as never);
+const job = (id: string, status: 'running' | 'done' | 'error') => ({ id, status, stage: status === 'running' ? 'render' : 'done', progress: status === 'running' ? 0.4 : 1 });
+
+describe('store: Claude connected and export jobs', () => {
+  beforeEach(() => useStudio.setState({ claudeSeen: false, exportJob: null, exportOpen: false, activity: [], jobs: {} }));
+
+  it('remembers for the session that Claude connected, however many other edits follow', () => {
+    hello(1);
+    expect(useStudio.getState().claudeSeen).toBe(false);
+    change('mcp', 2);
+    for (let i = 0; i < 25; i++) change('cli', 3 + i);
+    expect(useStudio.getState().activity.some((a) => a.source === 'mcp')).toBe(false);
+    expect(useStudio.getState().claudeSeen).toBe(true);
+  });
+
+  it('counts a progress report over MCP as connected, one from the CLI does not', () => {
+    hello(1);
+    onEvent({ type: 'progress', progress: { ...progress(1), source: 'cli' }, at: 1 });
+    expect(useStudio.getState().claudeSeen).toBe(false);
+    onEvent({ type: 'progress', progress: progress(1), at: 2 });
+    expect(useStudio.getState().claudeSeen).toBe(true);
+  });
+
+  it('follows a running export again after a reload, not a finished one', () => {
+    onEvent({ type: 'hello', project: project(1), transcripts: {}, analysis: {}, analyzing: [], canUndo: false, canRedo: false, fonts: [], jobs: [job('old', 'done'), job('now', 'running')] } as never);
+    expect(useStudio.getState().exportJob).toBe('now');
+    useStudio.setState({ exportJob: null });
+    onEvent({ type: 'hello', project: project(1), transcripts: {}, analysis: {}, analyzing: [], canUndo: false, canRedo: false, fonts: [], jobs: [job('old', 'done')] } as never);
+    expect(useStudio.getState().exportJob).toBeNull();
+  });
+
+  it('closing the export dialog forgets a finished job but keeps a running one', () => {
+    useStudio.setState({ jobs: { a: job('a', 'running') as never }, exportJob: 'a', exportOpen: true });
+    useStudio.getState().closeExport();
+    expect(useStudio.getState()).toMatchObject({ exportOpen: false, exportJob: 'a' });
+    useStudio.setState({ jobs: { a: job('a', 'done') as never }, exportOpen: true });
+    useStudio.getState().closeExport();
+    expect(useStudio.getState()).toMatchObject({ exportOpen: false, exportJob: null });
+  });
+});

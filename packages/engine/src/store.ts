@@ -1,11 +1,12 @@
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { renameRetry } from './fs-retry.ts';
-import { existsSync, watch, type FSWatcher } from 'node:fs';
+import { renameRetry, renameRetrySync } from './fs-retry.ts';
+import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join, relative, resolve } from 'node:path';
 import {
-  AnalysisSchema, applyOps, createProject, newId, ProjectSchema, TranscriptSchema,
-  type Analysis, type ApplyResult, type MediaAsset, type Op, type OpInput, type Project, type Transcript,
+  AnalysisSchema, applyOps, createProject, newId, ProgressError, ProgressSchema, ProjectSchema, TranscriptSchema,
+  type Analysis, type ApplyResult, type MediaAsset, type Op, type OpInput, type Progress, type Project, type Transcript,
 } from '@lynkmotion/core';
 import { analyzeMedia } from './analysis.ts';
 import { detectFaces } from './faces.ts';
@@ -36,6 +37,8 @@ async function writeAtomic(path: string, data: string) {
 
 const UNDO_LIMIT = 100;
 
+const hashOf = (text: string) => createHash('sha1').update(text).digest('hex');
+
 async function sleep(ms: number) {
   await new Promise((r) => setTimeout(r, ms));
 }
@@ -51,6 +54,11 @@ export class ProjectStore extends EventEmitter {
   /** Revision the in-memory undo/redo stacks belong to. */
   private undoAt = -1;
   private watcher: FSWatcher | null = null;
+  private cacheWatcher: FSWatcher | null = null;
+  /** Transient agent progress. Lives in memory and in .cache/progress.json (so other processes see it), never in project.json. */
+  progress: Progress | null = null;
+  /** When the progress was last reported (ms since epoch, from the file); 0 if the file has no time; null when there is none. */
+  progressAt: number | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private lastWrittenRevision = -1;
   readonly analyzing = new Set<string>();
@@ -80,17 +88,35 @@ export class ProjectStore extends EventEmitter {
     const s = new ProjectStore(abs);
     await s.loadAll();
     await s.loadUndoState();
+    s.syncProgress();
     return s;
   }
 
   private async readProjectFile(): Promise<Project> {
-    const raw = JSON.parse(await readFile(this.paths.project, 'utf8'));
+    return (await this.readProjectFileText()).project;
+  }
+
+  private async readProjectFileText(): Promise<{ project: Project; text: string }> {
+    const text = await readFile(this.paths.project, 'utf8');
+    const raw = JSON.parse(text);
     const r = ProjectSchema.safeParse(raw);
     if (!r.success) {
       const i = r.error.issues[0];
       throw new Error(`project.json is invalid at ${i.path.join('.')}: ${i.message}`);
     }
-    return r.data;
+    return { project: r.data, text };
+  }
+
+  /**
+   * Who wrote this project.json: the source the writing process recorded next to it, when the file is
+   * still exactly what it wrote; otherwise 'disk' (a text editor, git, a copy).
+   */
+  private async writerOf(text: string): Promise<string> {
+    try {
+      const last = JSON.parse(await readFile(this.paths.lastEdit, 'utf8')) as { source?: unknown; hash?: unknown };
+      if (typeof last.source === 'string' && last.source && last.hash === hashOf(text)) return last.source;
+    } catch { /* no record */ }
+    return 'disk';
   }
 
   private async loadAll() {
@@ -146,14 +172,17 @@ export class ProjectStore extends EventEmitter {
 
   /** Re-read files if another process changed project.json. Returns true when something changed. */
   async reloadFromDisk(): Promise<boolean> {
+    this.syncProgress();
     if (!existsSync(this.paths.project)) return false;
     let disk: Project;
+    let text: string;
     try {
-      disk = await this.readProjectFile();
+      ({ project: disk, text } = await this.readProjectFileText());
     } catch {
       return false;
     }
     if (disk.revision === this.project.revision && JSON.stringify(disk) === JSON.stringify(this.project)) return false;
+    const source = await this.writerOf(text);
     const before = this.snapshot();
     await this.loadAll();
     // An older file put back (git checkout, an editor) must not go back in revision: clients
@@ -165,7 +194,7 @@ export class ProjectStore extends EventEmitter {
       this.redoStack = [];
       this.undoAt = this.project.revision;
     }
-    this.emitChange('reload', 'disk', []);
+    this.emitChange('reload', source, []);
     return true;
   }
 
@@ -209,8 +238,12 @@ export class ProjectStore extends EventEmitter {
     this.emit('change', ev);
   }
 
-  private async persist(changedTranscripts: string[]) {
-    await writeAtomic(this.paths.project, JSON.stringify(this.project, null, 2));
+  private async persist(changedTranscripts: string[], source: string) {
+    const text = JSON.stringify(this.project, null, 2);
+    // first the writer, then the file: a watcher that sees the new file finds who wrote it
+    await mkdir(this.paths.cache, { recursive: true });
+    await writeAtomic(this.paths.lastEdit, JSON.stringify({ source, revision: this.project.revision, hash: hashOf(text), at: Date.now() }));
+    await writeAtomic(this.paths.project, text);
     this.lastWrittenRevision = this.project.revision;
     for (const id of changedTranscripts) {
       const t = this.transcripts[id];
@@ -229,7 +262,7 @@ export class ProjectStore extends EventEmitter {
       if (!r.ok) return r;
       this.project = r.project;
       this.transcripts = r.transcripts;
-      await this.persist(r.changedTranscripts);
+      await this.persist(r.changedTranscripts, meta.source);
       this.undoStack.push(before);
       this.redoStack = [];
       await this.saveUndoState();
@@ -258,7 +291,7 @@ export class ProjectStore extends EventEmitter {
       const changed = new Set([...Object.keys(snap.transcripts), ...Object.keys(this.transcripts)].filter((id) => JSON.stringify(snap.transcripts[id]) !== JSON.stringify(this.transcripts[id])));
       this.project = { ...snap.project, revision: this.project.revision + 1 };
       this.transcripts = snap.transcripts;
-      await this.persist([...changed]);
+      await this.persist([...changed], source);
       await this.saveUndoState();
       await appendFile(this.paths.history, JSON.stringify({ ts: new Date().toISOString(), source, revision: this.project.revision, [kind]: true }) + '\n');
       this.emitChange(kind, source, [...changed]);
@@ -275,8 +308,11 @@ export class ProjectStore extends EventEmitter {
     return mediaAbsPath(this.dir, asset);
   }
 
-  /** Copy (or reference) a file into the project, probe it, register it and analyse it. */
-  async importMedia(file: string, opts: { copy?: boolean; analyze?: boolean; faces?: boolean; id?: string; name?: string } = {}): Promise<MediaAsset> {
+  /**
+   * Copy (or reference) a file into the project, probe it, register it and analyse it. `source` says who
+   * asked ('studio', 'mcp', 'cli'), so the studio can tell her own imports from an agent's; default 'import'.
+   */
+  async importMedia(file: string, opts: { copy?: boolean; analyze?: boolean; faces?: boolean; id?: string; name?: string; source?: string } = {}): Promise<MediaAsset> {
     const src = resolve(file);
     if (!existsSync(src)) throw new Error(`File not found: ${src}`);
     let info = await probe(src);
@@ -300,7 +336,7 @@ export class ProjectStore extends EventEmitter {
     }
     const { kind, ...p } = info;
     const asset: MediaAsset = { id: opts.id ?? newId('m'), kind, path: rel, name: opts.name ?? basename(src), probe: p };
-    const r = await this.apply([{ op: 'media.add', asset }], { source: 'import' });
+    const r = await this.apply([{ op: 'media.add', asset }], { source: opts.source ?? 'import' });
     if (!r.ok) throw new Error(r.error.message);
     if (opts.analyze !== false) await this.analyze(asset.id, { faces: opts.faces });
     return asset;
@@ -346,14 +382,74 @@ export class ProjectStore extends EventEmitter {
     }
   }
 
-  async saveTranscript(mediaId: string, transcript: Transcript): Promise<void> {
+  async saveTranscript(mediaId: string, transcript: Transcript, source = 'transcribe'): Promise<void> {
     const t = TranscriptSchema.parse({ ...transcript, mediaId });
     await this.serial(async () => {
       await mkdir(this.paths.transcripts, { recursive: true });
       await writeAtomic(this.paths.transcript(mediaId), JSON.stringify(t, null, 2));
       this.transcripts[mediaId] = t;
-      this.emitChange('ops', 'transcribe', [mediaId]);
+      this.emitChange('ops', source, [mediaId]);
     });
+  }
+
+  /** Set the plan or advance the step. Kept in memory and mirrored to .cache/progress.json; not undoable. */
+  setProgress(p: Omit<Progress, 'source'>, source: string): Progress {
+    const parsed = ProgressSchema.safeParse({ ...p, source });
+    if (!parsed.success) {
+      throw new ProgressError('INVALID', parsed.error.issues.map((i) => `${i.path.join('.') || 'progress'}: ${i.message}`).join('; '),
+        'Send 1 to 12 non-empty steps of at most 80 characters, current as a whole number of 0 or more, and etaSeconds (if any) as whole seconds of at most 86400.');
+    }
+    const progress = parsed.data;
+    const n = progress.steps.length;
+    if (progress.current > n || (!progress.done && progress.current >= n)) {
+      throw new ProgressError(
+        'PROGRESS_STEP_OUT_OF_RANGE',
+        `current is ${progress.current} but there are only ${n} steps (the last index is ${n - 1}).`,
+        'Send current as a 0-based index of a step, or pass done: true when the last step is finished.',
+      );
+    }
+    if (progress.done) progress.current = n;
+    // Strictly increasing, so a repeated identical report still counts as a new update.
+    const at = Math.max(Date.now(), (this.progressAt ?? 0) + 1);
+    this.progress = progress;
+    this.progressAt = at;
+    mkdirSync(this.paths.cache, { recursive: true });
+    const tmp = `${this.paths.progress}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ progress, at }));
+    renameRetrySync(tmp, this.paths.progress);
+    this.emit('progress', { progress, at });
+    return progress;
+  }
+
+  clearProgress(): void {
+    if (this.progress === null && !existsSync(this.paths.progress)) return;
+    this.progress = null;
+    this.progressAt = null;
+    rmSync(this.paths.progress, { force: true });
+    this.emit('progress', { progress: null, at: Date.now() });
+  }
+
+  /**
+   * Pick up progress written by another process (CLI while the studio is open). Emits when the
+   * content or its timestamp changed, so a repeated report (a heartbeat) refreshes `progressAt`.
+   * A missing file means cleared; a corrupt or half-written one keeps the last good value.
+   */
+  syncProgress(): void {
+    let next: Progress | null = null;
+    let at: number | null = null;
+    try {
+      const raw = JSON.parse(readFileSync(this.paths.progress, 'utf8')) as { progress?: unknown; at?: unknown };
+      const parsed = ProgressSchema.safeParse(raw.progress);
+      if (!parsed.success) return;
+      next = parsed.data;
+      at = typeof raw.at === 'number' ? raw.at : 0;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return;
+    }
+    if (JSON.stringify(next) === JSON.stringify(this.progress) && at === this.progressAt) return;
+    this.progress = next;
+    this.progressAt = at;
+    this.emit('progress', { progress: next, at: at ?? Date.now() });
   }
 
   /** Watch project.json for edits made by other processes (CLI, agents, text editors). */
@@ -364,6 +460,12 @@ export class ProjectStore extends EventEmitter {
       if (file !== 'project.json') return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => { void this.serial(() => this.reloadFromDisk()); }, 120);
+    });
+    // Progress is not in project.json; agents in other processes write .cache/progress.json.
+    mkdirSync(this.paths.cache, { recursive: true });
+    this.syncProgress();
+    this.cacheWatcher = watch(this.paths.cache, { persistent: false }, (_ev, file) => {
+      if (file === 'progress.json') this.syncProgress();
     });
   }
 
@@ -377,6 +479,8 @@ export class ProjectStore extends EventEmitter {
   close() {
     this.watcher?.close();
     this.watcher = null;
+    this.cacheWatcher?.close();
+    this.cacheWatcher = null;
     this.removeAllListeners();
   }
 }

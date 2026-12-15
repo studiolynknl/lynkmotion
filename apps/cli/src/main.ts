@@ -6,7 +6,7 @@ import { projectJsonSchema, referenceMarkdown, toTimecode } from '@lynkmotion/co
 import { closeRenderers, ProjectStore, type ExportOptions, type QualityLevel } from '@lynkmotion/engine';
 import {
   applyOpsAction, contextAction, cutoutAction, exportAction, formatOpError, frameAction, importAction,
-  presetsAction, providersAction, sheetAction, transcribeAction, validateAction, Workspace,
+  presetsAction, progressAction, providersAction, sheetAction, transcribeAction, validateAction, Workspace,
 } from './actions.ts';
 import { VERSION } from './version.ts';
 
@@ -52,7 +52,7 @@ program.command('import')
   .option('--json', 'machine-readable output')
   .action(async (dir: string, files: string[], o) => {
     const store = await ws.open(dir);
-    const assets = await importAction(store, files, { analyze: o.analyze, copy: !o.link, faces: o.faces === false ? false : undefined });
+    const assets = await importAction(store, files, { analyze: o.analyze, copy: !o.link, faces: o.faces === false ? false : undefined, source: 'cli' });
     print(o.json, assets, () => assets.map((a) => {
       const an = a.analysis;
       const facesNote = an?.faces !== undefined ? `, up to ${an.faces} face${an.faces === 1 ? '' : 's'}` : '';
@@ -91,7 +91,7 @@ program.command('transcribe')
   .option('--json', 'machine-readable output')
   .action(async (dir: string, mediaId: string, o) => {
     const store = await ws.open(dir);
-    const r = await transcribeAction(store, mediaId, { provider: o.provider, language: o.language, model: o.model, from: o.from, force: o.force });
+    const r = await transcribeAction(store, mediaId, { provider: o.provider, language: o.language, model: o.model, from: o.from, force: o.force, source: 'cli' });
     print(o.json, r, () => r.map((t) => t.skipped
       ? `${t.mediaId}: kept existing transcript (${t.words} words); use --force to replace it`
       : `${t.mediaId}: ${t.words} words (${t.provider}, ${t.language ?? '?'})\n  ${t.preview}…`).join('\n'));
@@ -154,6 +154,25 @@ for (const kind of ['undo', 'redo'] as const) {
       console.log(`✓ ${kind === 'undo' ? 'undone' : 'redone'} (revision ${store.project.revision})`);
     });
 }
+
+program.command('progress')
+  .description('Tell the person what you are about to do: announce your steps, then advance after each one')
+  .argument('<dir>', 'project folder')
+  .option('--steps <list>', 'your plan as step names separated by | (needed on the first call)')
+  .requiredOption('--current <n>', '0-based index of the step you are on', (v) => Number(v))
+  .option('--done', 'everything is finished')
+  .option('--eta <seconds>', 'rough seconds left', (v) => Number(v))
+  .action(async (dir: string, o) => {
+    const store = await ws.open(dir);
+    const steps = typeof o.steps === 'string' ? o.steps.split('|').map((x: string) => x.trim()).filter(Boolean) : undefined;
+    try {
+      const p = progressAction(store, { steps, current: o.current, done: o.done === true, etaSeconds: o.eta }, 'cli');
+      process.stdout.write(JSON.stringify(p, null, 2) + '\n');
+    } catch (e) {
+      console.error((e as Error).message);
+      process.exitCode = 1;
+    }
+  });
 
 program.command('frame')
   .description('Render one frame as PNG (what the export will look like)')
@@ -227,7 +246,7 @@ program.command('cutout')
   .option('--json', 'machine-readable output')
   .action(async (dir: string, mediaId: string, o) => {
     const store = await ws.open(dir);
-    const r = await cutoutAction(store, mediaId, o.provider);
+    const r = await cutoutAction(store, mediaId, o.provider, 'cli');
     print(o.json, r, () => `✓ ${r.asset.id} ${r.asset.name}\n  ${r.hint}`);
   });
 
@@ -298,8 +317,11 @@ program.command('studio')
   .option('--host <host>', 'host to bind', '127.0.0.1')
   .action(async (dir: string, o) => {
     if (!existsSync(join(resolve(dir), 'project.json'))) throw new Error(`No project.json in ${resolve(dir)}. Create one with \`lynk init ${dir}\`.`);
-    const { startStudioServer } = await import('./server.ts');
-    const srv = await startStudioServer({ dir, port: o.port, host: o.host });
+    const { defaultAgentConfig, startStudioServer } = await import('./server.ts');
+    const { currentProjectFile } = await import('./current.ts');
+    const entry = process.argv[1] ? resolve(process.argv[1]) : undefined;
+    // `lynk mcp` without a folder (the Connect dialog's config) edits this project
+    const srv = await startStudioServer({ dir, port: o.port, host: o.host, agentConfig: () => defaultAgentConfig(entry), currentProjectFile: currentProjectFile() });
     console.log(`Lynk Motion studio: ${srv.url}\nEditing ${resolve(dir)} — edits from the CLI/MCP appear live. Ctrl+C to stop.`);
     await new Promise<void>((r) => {
       process.once('SIGINT', r);
@@ -310,7 +332,7 @@ program.command('studio')
 
 program.command('mcp')
   .description('MCP server on stdio (for Claude and other agents)')
-  .argument('[dir]', 'default project folder for tools that take no project')
+  .argument('[dir]', 'default project folder for tools that take no project (default: the project open in the studio)')
   .action(async (dir?: string) => {
     const { runMcpStdio } = await import('./mcp.ts');
     await runMcpStdio(dir);

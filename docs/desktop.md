@@ -30,6 +30,8 @@ On every start the app checks the GitHub releases of this repository. When a new
 
 Only published releases count. Drafts and pre-releases are invisible to the updater.
 
+Switch off **Automatisch bijwerken** (**Update automatically**) in the editor's **Instellingen** (**Settings**) to skip the check on start; **Help → Check for updates** still works. The setting holds for every project.
+
 On macOS this needs a signed app: macOS only installs an update signed by the same developer. A Mac build without a Developer ID (see [Signing the Mac app](#signing-the-mac-app)) still checks on start, but offers to open the releases page instead of downloading. Install the new version by replacing the app in **Applications**; your settings and projects stay.
 
 ## What is in the app
@@ -66,7 +68,7 @@ Face detection runs offline too. The model and its WebAssembly files ship inside
 
 ## Connecting an AI agent
 
-**Help → Connect an AI agent** shows the MCP configuration for this installation and copies it to the clipboard. It looks like this:
+**Help → Connect Claude** shows the MCP configuration for this installation. With a project open it opens the editor's **Claude koppelen** dialog (**Connect Claude** in English), which copies the configuration for you; on the start screen a message box shows it and copies it to the clipboard. It looks like this:
 
 ```json
 {
@@ -82,7 +84,7 @@ Face detection runs offline too. The model and its WebAssembly files ship inside
 
 On a Mac the command is `/Applications/Lynk Motion.app/Contents/MacOS/Lynk Motion` and the first argument `/Applications/Lynk Motion.app/Contents/Resources/app/dist/cli.mjs`; the dialog shows the right paths for your installation.
 
-`ELECTRON_RUN_AS_NODE=1` makes the app's executable behave as Node.js, so agents need no separate Node installation. Paste the block into Claude Desktop's configuration, or the equivalent of another MCP client. Add a project folder after `"mcp"` to open that project for the agent, or let the agent pass one per call.
+`ELECTRON_RUN_AS_NODE=1` makes the app's executable behave as Node.js, so agents need no separate Node installation. Paste the block into Claude Desktop's configuration, or the equivalent of another MCP client. Without a folder the agent edits the project that is open in the app; add a project folder after `"mcp"` to always open that project, or let the agent pass one per call.
 
 For terminals, `resources\bin\lynk.cmd` is the full `lynk` CLI. Add the `bin` folder to your `PATH` to type `lynk` anywhere:
 

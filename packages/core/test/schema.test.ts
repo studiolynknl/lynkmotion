@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ProjectSchema, createProject, projectDuration, validateProject } from '../src/index.ts';
+import { ProgressSchema, ProjectSchema, createProject, projectDuration, validateProject } from '../src/index.ts';
 
 const example = {
   format: 'lynkmotion.project', version: 1, revision: 12,
@@ -31,6 +31,12 @@ describe('project schema', () => {
     expect(video.fit).toBe('cover');
   });
 
+  it('old markers without kind still validate', () => {
+    const p = ProjectSchema.parse({ ...example, markers: [{ id: 'mk_1', t: 2, label: 'beat' }] });
+    expect(p.markers[0].kind).toBe('marker');
+    expect(validateProject({ ...example, markers: [{ id: 'mk_1', t: 2, kind: 'other' }] }).ok).toBe(false);
+  });
+
   it('reports the path of an invalid field', () => {
     const bad = structuredClone(example);
     (bad.tracks[0].clips[0] as any).duration = -1;
@@ -49,5 +55,14 @@ describe('project schema', () => {
 
   it('computes duration as the end of the last clip', () => {
     expect(projectDuration(ProjectSchema.parse(example))).toBeCloseTo(6.5);
+  });
+});
+
+describe('progress', () => {
+  const p = { steps: ['Cut'], current: 0, source: 'mcp' };
+  it('caps etaSeconds at one day', () => {
+    expect(ProgressSchema.safeParse({ ...p, etaSeconds: 86_400 }).success).toBe(true);
+    expect(ProgressSchema.safeParse({ ...p, etaSeconds: 86_401 }).success).toBe(false);
+    expect(ProgressSchema.safeParse({ ...p, etaSeconds: 1e12 }).success).toBe(false);
   });
 });

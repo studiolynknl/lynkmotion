@@ -2,11 +2,17 @@
  * End-to-end: drive the real studio UI in Chromium against a real studio server and project.
  * Needs the studio bundle (`pnpm --filter @lynkmotion/studio build`), like server.test.ts.
  */
-import { existsSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
-import { clipBox, clipViewport, coverage, type Clip, type Project, type VisualClip } from '@lynkmotion/core';
+import { BUILTIN_SCENES, CAPTION_STYLE_PRESETS, clipBox, clipViewport, coverage, TEMPLATES, TEXT_STYLE_PRESETS, type Clip, type Project, type VisualClip } from '@lynkmotion/core';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { startStudioServer } from '../src/server.ts';
 
@@ -39,6 +45,8 @@ async function until(pred: (p: Project) => boolean, ms = 10_000): Promise<Projec
 }
 
 
+const focusedId = () => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null);
+
 async function serverOps(ops: unknown[]) {
   const r = await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops, source: 'test' }) });
   if (!r.ok) throw new Error(await r.text());
@@ -65,6 +73,196 @@ async function drag(from: { x: number; y: number }, to: { x: number; y: number }
   await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
   await page.mouse.move(to.x, to.y, { steps: 4 });
   await page.mouse.up();
+}
+
+interface Box { x: number; y: number; w: number; h: number }
+
+/** Bounding boxes of the editor's parts, by test id. */
+async function editorBoxes(p: Page): Promise<Record<string, Box | null>> {
+  return p.evaluate(() => {
+    const box = (sel: string) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height };
+    };
+    return {
+      topbar: box('header.topbar'), rail: box('[data-testid=tool-rail]'), viewer: box('[data-testid=viewer]'),
+      inspector: box('[data-testid=inspector-column]'), timeline: box('[data-testid=timeline]'),
+      video: box('[data-testid=viewer-canvas]'), stageTools: box('[data-testid=stage-tools]'),
+    };
+  });
+}
+
+const overlaps = (a: Box, b: Box) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
+const inside = (a: Box, b: Box) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.x + b.w + 0.5 && a.y + a.h <= b.y + b.h + 0.5;
+
+/** Wait until the video has a real size (> 1 px) that holds still across two animation frames. */
+async function waitForStableCanvas(p: Page) {
+  const stable = () => p.evaluate(() => new Promise<boolean>((resolve) => {
+    const c = document.querySelector('[data-testid=viewer-canvas]');
+    if (!c) { resolve(false); return; }
+    const a = c.getBoundingClientRect();
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const b = c.getBoundingClientRect();
+      resolve(a.width > 1 && a.height > 1 && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
+    }));
+  }));
+  // A plain loop, not expect.poll: this also runs in beforeAll hooks.
+  const end = Date.now() + 10_000;
+  while (!(await stable())) {
+    if (Date.now() > end) throw new Error('the video never got a stable size');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+/** Every panel inside the window, no two overlapping, the video whole inside its stage and clear of its tools. */
+async function expectEditorFits(p: Page, width: number, height: number, aspect: number) {
+  await waitForStableCanvas(p);
+  const b = await editorBoxes(p);
+  const win = { x: 0, y: 0, w: width, h: height };
+  const panels = ['topbar', 'rail', 'viewer', 'inspector', 'timeline'] as const;
+  for (const k of [...panels, 'video', 'stageTools'] as const) {
+    expect(b[k], k).not.toBeNull();
+    expect(inside(b[k]!, win), `${k} ${JSON.stringify(b[k])} inside ${width}x${height}`).toBe(true);
+  }
+  for (const [i, a] of panels.entries()) {
+    for (const c of panels.slice(i + 1)) expect(overlaps(b[a]!, b[c]!), `${a} overlaps ${c}`).toBe(false);
+  }
+  expect(inside(b.video!, b.viewer!), 'video inside the stage').toBe(true);
+  expect(overlaps(b.video!, b.stageTools!), 'video clear of the stage tools').toBe(false);
+  expect(b.video!.w / b.video!.h).toBeCloseTo(aspect, 1);
+  // The rail shows all six tools and the timeline at least its tools row, ruler and one track.
+  const clipped = await p.evaluate(() => {
+    const rail = document.querySelector('[data-testid=tool-rail]')!;
+    return rail.scrollHeight > rail.clientHeight + 1;
+  });
+  expect(clipped, 'rail clipped').toBe(false);
+  expect(b.timeline!.h).toBeGreaterThanOrEqual(56 + 22 + 36);
+  // The timeline tools row: every control and the timecode inside the row, none on top of another.
+  const tools = await p.evaluate(() => {
+    const row = document.querySelector('[data-testid=timeline] .tl-toolbar')!.getBoundingClientRect();
+    const items = [...document.querySelectorAll('[data-testid=timeline] .tl-toolbar :is(button, input, .timecode)')]
+      .filter((el) => el.getClientRects().length > 0)
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return { name: el.getAttribute('aria-label') ?? el.textContent ?? '', x: r.x, y: r.y, w: r.width, h: r.height };
+      });
+    return { row: { x: row.x, y: row.y, w: row.width, h: row.height }, items };
+  });
+  expect(tools.items.length).toBeGreaterThan(8);
+  for (const [i, a] of tools.items.entries()) {
+    expect(inside(a, tools.row), `${a.name} inside the tools row`).toBe(true);
+    for (const c of tools.items.slice(i + 1)) expect(overlaps(a, c), `${a.name} overlaps ${c.name}`).toBe(false);
+  }
+}
+
+/** The top bar's size and fit: clipped parts, how far undo and redo are off centre, room left to the right group. */
+async function topBarLayout(p: Page) {
+  return p.evaluate(() => {
+    const bar = document.querySelector('header.topbar')!;
+    const centre = bar.querySelector('.topbar-center')!.getBoundingClientRect();
+    const right = bar.querySelector('.topbar-right')!;
+    const items = [...right.children].map((el) => el.getBoundingClientRect());
+    const firstRight = Math.min(...items.map((r) => r.x));
+    const exp = bar.querySelector('[data-testid=export-open]')!;
+    const clipped = [...bar.querySelectorAll('.topbar-left, .topbar-right, .topbar-right > *, [data-testid=export-open]')]
+      .filter((el) => el.scrollWidth > el.clientWidth + 1)
+      .map((el) => `${el.className} "${el.textContent}" ${el.scrollWidth}>${el.clientWidth}`);
+    return {
+      height: bar.getBoundingClientRect().height,
+      exportText: exp.textContent,
+      exportHeight: exp.getBoundingClientRect().height,
+      clipped,
+      centreOffset: centre.x + centre.width / 2 - window.innerWidth / 2,
+      gapToRight: firstRight - (centre.x + centre.width),
+    };
+  });
+}
+
+/**
+ * Controls whose pointer target is under 32 px: for every visible control the 32 x 32 square around its
+ * centre (wider if the control is wider) must land on the control itself, so a hit area may be invisible.
+ */
+async function smallTargets(p: Page): Promise<string[]> {
+  return p.evaluate(() => {
+    const out: string[] = [];
+    const sel = 'button, [role=button], [role=radio], [role=switch], [role=tab], a[href], input, select, textarea';
+    for (const el of document.querySelectorAll<HTMLElement>(sel)) {
+      if (el.getClientRects().length === 0 || el.closest('.ui-offscreen') || el.classList.contains('ui-offscreen')) continue;
+      if (el.getBoundingClientRect().width >= 32 && el.getBoundingClientRect().height >= 32) continue;
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const r = el.getBoundingClientRect();
+      const cx = r.x + r.width / 2;
+      const cy = r.y + r.height / 2;
+      const own = (x: number, y: number) => { const hit = document.elementFromPoint(x, y); return !!hit && (hit === el || el.contains(hit)); };
+      if (!own(cx, cy)) continue; // covered or scrolled away: not reachable here
+      const hx = Math.max(16, r.width / 2) - 0.5;
+      const hy = Math.max(16, r.height / 2) - 0.5;
+      const corners = [[cx - hx, cy - hy], [cx + hx, cy - hy], [cx - hx, cy + hy], [cx + hx, cy + hy]];
+      if (!corners.every(([x, y]) => own(x, y))) out.push(`${el.dataset.testid ?? el.className} "${el.getAttribute('aria-label') ?? el.textContent ?? ''}" ${Math.round(r.width)}x${Math.round(r.height)}`);
+    }
+    return out;
+  });
+}
+
+/**
+ * Text under WCAG AA contrast (4.5:1, 3:1 for large text), visible text only. The background is every
+ * background colour from the page down to the text, laid over bg-000; on glass also over black and white,
+ * because the picture behind glass can be anything.
+ */
+async function lowContrast(p: Page): Promise<string[]> {
+  return p.evaluate(() => {
+    type C = { r: number; g: number; b: number; a: number };
+    const parse = (c: string): C | null => {
+      const m = /rgba?\(([^)]+)\)/.exec(c);
+      if (!m) return null;
+      const v = m[1].split(',').map((x) => parseFloat(x));
+      return { r: v[0], g: v[1], b: v[2], a: v.length > 3 ? v[3] : 1 };
+    };
+    const over = (t: C, u: C): C => ({ r: t.r * t.a + u.r * (1 - t.a), g: t.g * t.a + u.g * (1 - t.a), b: t.b * t.a + u.b * (1 - t.a), a: 1 });
+    const lum = (c: C) => {
+      const f = (v: number) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
+      return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+    };
+    const ratio = (a: C, b: C) => { const x = lum(a); const y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+    const out: string[] = [];
+    for (const el of document.querySelectorAll<HTMLElement>('body *')) {
+      const text = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent ?? '').join('').trim();
+      if (!text || el.getClientRects().length === 0 || el.closest('[aria-hidden=true], [inert], :disabled, [aria-disabled=true]')) continue;
+      const s = getComputedStyle(el);
+      if (s.visibility === 'hidden') continue;
+      const chain: C[] = [];
+      let glass = false;
+      let opacity = 1;
+      for (let a: HTMLElement | null = el; a; a = a.parentElement) {
+        const cs = getComputedStyle(a);
+        const bg = parse(cs.backgroundColor);
+        if (bg && bg.a > 0) chain.push(bg);
+        if (cs.backdropFilter !== 'none') glass = true;
+        opacity *= Number(cs.opacity);
+      }
+      if (opacity === 0) continue;
+      const fg = parse(s.color)!;
+      const bases: C[] = glass ? [{ r: 0, g: 0, b: 0, a: 1 }, { r: 255, g: 255, b: 255, a: 1 }, { r: 13, g: 14, b: 16, a: 1 }] : [{ r: 13, g: 14, b: 16, a: 1 }];
+      const worst = Math.min(...bases.map((base) => {
+        const bg = chain.reverse().reduce((c, layer) => over(layer, c), base);
+        chain.reverse();
+        return ratio(over({ ...fg, a: fg.a * opacity }, bg), bg);
+      }));
+      const size = parseFloat(s.fontSize);
+      const need = size >= 24 || (Number(s.fontWeight) >= 700 && size >= 18.66) ? 3 : 4.5;
+      if (worst < need) out.push(`${el.dataset.testid ?? el.className} "${text.slice(0, 30)}" ${worst.toFixed(2)}`);
+    }
+    return out;
+  });
+}
+
+/** Buttons whose label is wider than the button (visible ones only). */
+async function overflowingButtons(p: Page): Promise<string[]> {
+  return p.evaluate(() => [...document.querySelectorAll('button')]
+    .filter((el) => el.getClientRects().length > 0 && el.scrollWidth > el.clientWidth)
+    .map((el) => `${el.getAttribute('data-testid') ?? ''} "${el.textContent}" ${el.scrollWidth}>${el.clientWidth}`));
 }
 
 beforeAll(async () => {
@@ -121,6 +319,101 @@ describe('studio (e2e)', () => {
   it('loads the project into the timeline and viewer', async () => {
     expect(await page.textContent('[data-testid=project-name]')).toContain('E2E');
     for (const id of Object.values(ids)) expect(await page.isVisible(`[data-testid=clip-${id}]`)).toBe(true);
+  });
+
+  it('top bar shows the wordmark and the project name', async () => {
+    expect(await page.textContent('header.topbar .t-wordmark')).toContain('Lynk Motion');
+    expect(await page.textContent('[data-testid=project-name]')).toContain('E2E');
+    expect(await page.isVisible('[data-testid=export-open]')).toBe(true);
+    const h = await page.evaluate(() => document.querySelector('header.topbar')!.getBoundingClientRect().height);
+    expect(h).toBe(52);
+  });
+
+  it('reserves room for native window controls only inside the desktop app', async () => {
+    const pad = () => page.evaluate(() => {
+      const c = getComputedStyle(document.querySelector('header.topbar')!);
+      return { left: c.paddingLeft, right: c.paddingRight };
+    });
+    expect(await pad()).toEqual({ left: '16px', right: '16px' });
+    const win = await (await getBrowser()).newPage({ viewport: { width: 1600, height: 1000 } });
+    await win.addInitScript(() => { (window as unknown as { lynkDesktop: unknown }).lynkDesktop = { platform: 'win32' }; });
+    await win.goto(srv.url);
+    await win.waitForSelector('header.topbar');
+    expect(await win.evaluate(() => getComputedStyle(document.querySelector('header.topbar')!).paddingRight)).toBe('138px');
+    await win.close();
+    const mac = await (await getBrowser()).newPage({ viewport: { width: 1600, height: 1000 } });
+    await mac.addInitScript(() => { (window as unknown as { lynkDesktop: unknown }).lynkDesktop = { platform: 'darwin' }; });
+    await mac.goto(srv.url);
+    await mac.waitForSelector('header.topbar');
+    expect(await mac.evaluate(() => getComputedStyle(document.querySelector('header.topbar')!).paddingLeft)).toBe('76px');
+    await mac.close();
+  });
+
+  it('editor fits a 9:16 project at 1440x900', async () => {
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    await p.goto(srv.url);
+    await p.waitForSelector('[data-testid=viewer-canvas]');
+    await expectEditorFits(p, 1440, 900, 9 / 16);
+    await p.close();
+  });
+
+  it('editor fits a 9:16 project at the smallest desktop window, 1100x700', async () => {
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1100, height: 700 } });
+    await p.goto(srv.url);
+    await p.waitForSelector('[data-testid=viewer-canvas]');
+    await expectEditorFits(p, 1100, 700, 9 / 16);
+    // her frame is behind the editor
+    await expect.poll(() => p.isVisible('.backdrop-frame'), { timeout: 5000 }).toBe(true);
+    await p.close();
+  });
+
+  it('play button and active rail item are not lime', async () => {
+    const lime = 'rgb(201, 244, 92)';
+    await page.click('[data-testid=rail-media]');
+    expect(await page.getAttribute('[data-testid=rail-media]', 'aria-pressed')).toBe('true');
+    const look = (sel: string) => page.evaluate((s) => {
+      const c = getComputedStyle(document.querySelector(s)!);
+      return { bg: c.backgroundColor, fg: c.color, w: c.width, h: c.height };
+    }, sel);
+    const rail = await look('[data-testid=rail-media]');
+    expect(rail.bg).not.toBe(lime);
+    expect(rail.fg).not.toBe(lime);
+    const play = await look('[data-testid=play]');
+    expect(play.bg).not.toBe(lime);
+    expect(play.fg).not.toBe(lime);
+    expect(play.bg).toBe('rgb(233, 235, 238)');
+    expect([play.w, play.h]).toEqual(['44px', '44px']);
+    await page.click('[data-testid=rail-media]');
+  });
+
+  it('a rail tool opens its panel next to the rail and closes it again', async () => {
+    expect(await page.locator('[data-testid=flyout]').count()).toBe(0);
+    for (const tool of ['media', 'text', 'captions', 'music', 'shapes', 'notes']) {
+      await page.click(`[data-testid=rail-${tool}]`);
+      await page.locator(`[data-testid=flyout][data-tool=${tool}]`).waitFor();
+      for (const other of ['media', 'text', 'captions', 'music', 'shapes', 'notes']) {
+        expect(await page.getAttribute(`[data-testid=rail-${other}]`, 'aria-pressed')).toBe(String(other === tool));
+      }
+    }
+    // The panel floats next to the rail, over the stage edge.
+    const rail = (await page.locator('[data-testid=tool-rail]').boundingBox())!;
+    const fly = (await page.locator('[data-testid=flyout]').boundingBox())!;
+    expect(fly.x).toBeGreaterThanOrEqual(rail.x + rail.width);
+    await page.click('[data-testid=rail-notes]');
+    expect(await page.locator('[data-testid=flyout]').count()).toBe(0);
+  });
+
+  it('Escape closes the open tool panel first, then clears the selection', async () => {
+    await page.click(`[data-testid=clip-${ids.text}]`, { position: { x: 10, y: 10 } });
+    await page.locator('[data-testid=inspector]').waitFor();
+    await page.click('[data-testid=rail-media]');
+    await page.locator('[data-testid=flyout]').waitFor();
+    // focus is on the rail button, not inside the panel
+    await page.keyboard.press('Escape');
+    await page.locator('[data-testid=flyout]').waitFor({ state: 'detached' });
+    expect(await page.locator('[data-testid=inspector]').count()).toBe(1);
+    await page.keyboard.press('Escape');
+    await page.locator('[data-testid=inspector]').waitFor({ state: 'detached' });
   });
 
   it('moves a clip by dragging it on the timeline', async () => {
@@ -181,7 +474,8 @@ describe('studio (e2e)', () => {
   });
 
   it('undoes the last edit with the keyboard', async () => {
-    await page.click('[data-testid=viewer-canvas]', { position: { x: 2, y: 2 } }); // focus out of inputs
+    // focus out of inputs (12 px in: the video has rounded corners, so its very corner is the stage)
+    await page.click('[data-testid=viewer-canvas]', { position: { x: 12, y: 12 } });
     await page.keyboard.press('Control+z');
     await until((pr) => {
       const c = find(pr, ids.captions);
@@ -306,7 +600,12 @@ describe('studio (e2e)', () => {
       return { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f };
     });
     const at = await centre();
-    await page.mouse.move(at.x, at.y);
+    // The handle centre is fractional at fit zoom, but mouse events carry integer pixels, and zooming from
+    // fit (about 0.25) to 200% magnifies a sub-pixel gap by 8x or more. So the pointer sits on a rounded
+    // point and the expectation is computed from that same point: the layout of the stage does not matter.
+    const pointer = { x: Math.round(at.x), y: Math.round(at.y) };
+    const before = (await page.locator('[data-testid=viewer-canvas]').boundingBox())!.width;
+    await page.mouse.move(pointer.x, pointer.y);
     await page.keyboard.down('Control');
     for (let i = 0; i < 6 && (await page.inputValue('[data-testid=zoom]')) !== '2'; i++) {
       await page.mouse.wheel(0, -100);
@@ -319,8 +618,9 @@ describe('studio (e2e)', () => {
     expect(canvas.width).toBeCloseTo(2 * p.settings.width, -1);
     // Zooming keeps the point under the pointer: the handle is still there, outside the frame.
     const now = await centre();
-    expect(Math.abs(now.x - at.x)).toBeLessThan(4);
-    expect(Math.abs(now.y - at.y)).toBeLessThan(4);
+    const k = canvas.width / before;
+    expect(Math.abs(now.x - (pointer.x + (at.x - pointer.x) * k))).toBeLessThan(1);
+    expect(Math.abs(now.y - (pointer.y + (at.y - pointer.y) * k))).toBeLessThan(1);
     expect(now.x).toBeGreaterThan(canvas.x + canvas.width);
     const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.getAttribute('data-testid'), [now.x, now.y]);
     expect(hit).toBe('handle-e');
@@ -408,7 +708,113 @@ describe('studio (e2e)', () => {
     expect(top.viewport).toEqual({ x: 0, y: 0, width: p.settings.width, height: p.settings.height / 2 });
   });
 
-  it('exports an H.264 MP4 through the export dialog', async () => {
+  it('dialogs trap focus and close on Escape', async () => {
+    const inside = () => page.evaluate(() => !!document.activeElement?.closest('[role=dialog]'));
+    const focusedTestId = () => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null);
+    async function check(open: () => Promise<void>, testid: string, opener: string) {
+      await open();
+      const dlg = page.locator(`[data-testid=${testid}]`);
+      await dlg.waitFor();
+      expect(await dlg.getAttribute('role')).toBe('dialog');
+      expect(await dlg.getAttribute('aria-modal')).toBe('true');
+      const labelledBy = await dlg.getAttribute('aria-labelledby');
+      expect(await page.textContent(`[id="${labelledBy}"]`)).toBeTruthy();
+      expect(await inside(), `${testid}: focus moves in`).toBe(true);
+      for (let i = 0; i < 14; i++) { await page.keyboard.press('Tab'); expect(await inside(), `${testid}: Tab ${i}`).toBe(true); }
+      for (let i = 0; i < 14; i++) { await page.keyboard.press('Shift+Tab'); expect(await inside(), `${testid}: Shift+Tab ${i}`).toBe(true); }
+      // Escape closes the dialog only: the selection stays, the playhead does not move
+      const before = await page.evaluate(() => document.querySelectorAll('.clip.selected, [data-selected=true]').length);
+      await page.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'detached' });
+      expect(await focusedTestId(), `${testid}: focus returns`).toBe(opener);
+      expect(await page.evaluate(() => document.querySelectorAll('.clip.selected, [data-selected=true]').length)).toBe(before);
+    }
+    await check(() => page.click('[data-testid=export-open]'), 'export-dialog', 'export-open');
+    await check(() => page.click('[data-testid=settings-open]'), 'settings-dialog', 'settings-open');
+    // Opnieuw koppelen swaps settings for the connect dialog; closing it returns to the settings button
+    await check(async () => {
+      await page.click('[data-testid=settings-open]');
+      await page.click('[data-testid=settings-reconnect]');
+    }, 'connect-dialog', 'settings-open');
+    // the close button and a click on the scrim close too
+    await page.click('[data-testid=settings-open]');
+    await page.getByRole('dialog').getByRole('button', { name: 'Sluiten' }).click();
+    await page.locator('[data-testid=settings-dialog]').waitFor({ state: 'detached' });
+    await page.click('[data-testid=export-open]');
+    await page.mouse.click(5, 450);
+    await page.locator('[data-testid=export-dialog]').waitFor({ state: 'detached' });
+  });
+
+  it('switching to English changes the labels without reloading', async () => {
+    await page.evaluate(() => { (window as unknown as { __sameDocument: boolean }).__sameDocument = true; });
+    await page.click('[data-testid=settings-open]');
+    const dlg = page.locator('[data-testid=settings-dialog]');
+    await dlg.waitFor();
+    expect(await dlg.locator('h2').textContent()).toBe('Instellingen');
+    const english = dlg.getByRole('radio', { name: 'English' });
+    expect(await english.getAttribute('aria-checked')).toBe('false');
+    await english.click();
+    expect(await dlg.locator('h2').textContent()).toBe('Settings');
+    expect(await english.getAttribute('aria-checked')).toBe('true');
+    expect(await page.textContent('[data-testid=export-open]')).toBe('Export');
+    expect(await page.evaluate(() => document.documentElement.lang)).toBe('en');
+    expect(await page.evaluate(() => (window as unknown as { __sameDocument?: boolean }).__sameDocument)).toBe(true);
+    // the other settings: safe zones follow the viewer, calm motion is a radio group
+    const safe = dlg.getByRole('switch', { name: 'Show safe zones' });
+    expect(await safe.getAttribute('aria-checked')).toBe('true');
+    await safe.click();
+    expect(await safe.getAttribute('aria-checked')).toBe('false');
+    expect(await page.locator('[data-testid=safe-zone-toggle]').getAttribute('aria-pressed')).toBe('false');
+    expect(await page.evaluate(() => localStorage.getItem('lynk.safeZones'))).toBe('false');
+    await safe.click();
+    await dlg.getByRole('radio', { name: 'On' }).click();
+    expect(await page.evaluate(() => localStorage.getItem('lynk.motion'))).toBe('on');
+    expect(await page.locator('.app').getAttribute('data-reduced-motion')).not.toBeNull();
+    await dlg.getByRole('radio', { name: 'System' }).click();
+    // automatic updates only exist inside the desktop app
+    expect(await dlg.getByRole('switch', { name: 'Update automatically' }).count()).toBe(0);
+    expect(await dlg.textContent()).toMatch(/Lynk Motion \d+\.\d+\.\d+/);
+    // back to Dutch with the keyboard: arrows move the choice in the radio group
+    await english.focus();
+    await page.keyboard.press('ArrowLeft');
+    expect(await dlg.locator('h2').textContent()).toBe('Instellingen');
+    expect(await page.textContent('[data-testid=export-open]')).toBe('Exporteren');
+    await page.keyboard.press('Escape');
+    await dlg.waitFor({ state: 'detached' });
+  });
+
+  it('the spinner stands still under Rustige beweging and under the system setting', async () => {
+    const spin = (p: Page) => p.evaluate(() => {
+      const el = document.createElement('span');
+      el.className = 'spinner';
+      document.querySelector('.app')!.append(el);
+      const name = getComputedStyle(el).animationName;
+      el.remove();
+      return name;
+    });
+    expect(await spin(page)).toBe('spin');
+    await page.click('[data-testid=settings-open]');
+    const dlg = page.locator('[data-testid=settings-dialog]');
+    await dlg.waitFor();
+    await dlg.getByRole('radio', { name: 'Aan' }).click();
+    try {
+      expect(await spin(page)).toBe('none');
+    } finally {
+      await dlg.getByRole('radio', { name: 'Systeem' }).click();
+      await page.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'detached' });
+    }
+    const calm = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+    try {
+      await calm.goto(srv.url);
+      await calm.waitForSelector('.app');
+      expect(await spin(calm)).toBe('none');
+    } finally {
+      await calm.close();
+    }
+  });
+
+  it('export dialog: choosing Instagram Reels and Gebalanceerd starts an export and shows the done state', async () => {
     // Export the talking-head edit only: the landscape clips added above make the timeline
     // half as long again, which pushes the export past its time budget on slower CI runners.
     const p = await state();
@@ -420,19 +826,814 @@ describe('studio (e2e)', () => {
     ]);
     await until((pr) => !pr.tracks.some((t) => t.clips.some((c) => 'mediaId' in c && c.mediaId === 'm_wide')));
     await page.click('[data-testid=export-open]');
-    await page.waitForSelector('[data-testid=export-dialog]');
+    const dlg = page.locator('[data-testid=export-dialog]');
+    await dlg.waitFor();
+    expect(await dlg.locator('h2').textContent()).toBe('Exporteren');
+    // six platform cards in one radio group; arrow keys move the choice
+    const cards = dlg.getByRole('radiogroup', { name: 'Waar plaats je de video?' }).getByRole('radio');
+    expect(await cards.allTextContents()).toEqual(['TikTok9:16', 'Instagram Reels9:16', 'YouTube Shorts9:16', 'Instagram feed4:5', 'WhatsApp9:16 · max. 15 MB', 'Eigen instellingAlles zelf kiezen']);
+    await page.click('[data-testid=platform-instagram-reels]');
+    expect(await page.getAttribute('[data-testid=platform-instagram-reels]', 'aria-checked')).toBe('true');
+    await page.keyboard.press('ArrowRight');
+    expect(await page.getAttribute('[data-testid=platform-youtube-shorts]', 'aria-checked')).toBe('true');
+    expect(await focusedId()).toBe('platform-youtube-shorts');
+    await page.keyboard.press('ArrowLeft');
+    expect(await page.getAttribute('[data-testid=platform-instagram-reels]', 'aria-checked')).toBe('true');
+    const quality = dlg.getByRole('radiogroup', { name: 'Kwaliteit' });
+    await quality.getByRole('radio', { name: /Hoog/ }).click();
+    const high = await page.textContent('[data-testid=export-estimate]');
+    await quality.getByRole('radio', { name: /Gebalanceerd/ }).click();
+    expect(await quality.getByRole('radio', { name: /Gebalanceerd/ }).getAttribute('aria-checked')).toBe('true');
+    const info = await page.textContent('[data-testid=export-info]');
+    expect(info).toMatch(/^1080×1920 · 30 fps · 0:\d\d$/);
+    const estimate = await page.textContent('[data-testid=export-estimate]');
+    expect(estimate).toMatch(/^Geschat ± \d+ MB$/);
+    expect(Number(/\d+/.exec(estimate!)![0])).toBeLessThanOrEqual(Number(/\d+/.exec(high!)![0]));
     await page.click('[data-testid=export-start]');
+    // busy: a progress bar for the whole export, no stop button (the engine cannot cancel)
+    await page.locator('[data-testid=export-progress]').waitFor();
+    expect(await dlg.locator('h2').textContent()).toBe('Bezig met exporteren');
+    expect(await page.textContent('[data-testid=export-dialog]')).toContain('Je video wordt klaargemaakt voor Instagram Reels.');
+    expect(await dlg.getByRole('button', { name: 'Stoppen' }).count()).toBe(0);
+    // Sluiten hides the dialog, not the export: the top bar shows its progress and reopens it
+    await dlg.getByRole('button', { name: 'Sluiten', exact: true }).last().click();
+    await dlg.waitFor({ state: 'detached' });
+    expect(await page.textContent('[data-testid=export-open]')).toMatch(/^Exporteren \d+%$/);
+    // in the smallest window the running export fits the top bar: one line, nothing clipped, undo and redo stay centred
+    await page.setViewportSize({ width: 1100, height: 700 });
+    const bar = await topBarLayout(page);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    expect(bar.exportText).toMatch(/^Exporteren \d+%$/);
+    expect(bar.height).toBe(52);
+    expect(bar.exportHeight).toBe(32);
+    expect(bar.clipped, 'clipped in the top bar').toEqual([]);
+    expect(Math.abs(bar.centreOffset), 'undo and redo off centre').toBeLessThan(1);
+    expect(bar.gapToRight, 'centre group runs into the right group').toBeGreaterThanOrEqual(16);
+    await page.click('[data-testid=export-open]');
+    await dlg.waitFor();
+    expect(await dlg.locator('h2').textContent()).toMatch(/^(Bezig met exporteren|Je video is klaar)$/);
+    if (await page.locator('[data-testid=export-result]').count() === 0) {
+      await dlg.getByRole('button', { name: 'Sluiten', exact: true }).last().click();
+      await dlg.waitFor({ state: 'detached' });
+      // finished while the dialog was closed: a quiet notice opens the result
+      const notice = page.locator('[data-testid=export-notice]');
+      await notice.waitFor({ timeout: 110_000 });
+      expect(await notice.getAttribute('role')).toBe('status');
+      expect(await notice.textContent()).toContain('Je video is klaar');
+      expect(await page.textContent('[data-testid=export-open]')).toBe('Exporteren');
+      await notice.getByRole('button', { name: 'Bekijken' }).click();
+      expect(await notice.count()).toBe(0);
+    }
     await page.waitForSelector('[data-testid=export-result]', { timeout: 110_000 });
+    expect(await dlg.locator('h2').textContent()).toBe('Je video is klaar');
+    const result = await page.textContent('[data-testid=export-result]');
+    expect(result).toContain('Opgeslagen');
+    expect(result).toMatch(/\.mp4/);
+    expect(result).toMatch(/\d+,\d MB · 0:\d\d · 1080×1920/);
+    // in a plain browser the primary action downloads the file
     const href = await page.getAttribute('[data-testid=export-download]', 'href');
     expect(href).toMatch(/^\/project-files\/exports\/.+\.mp4$/);
+    expect(await page.getAttribute('[data-testid=export-download]', 'class')).toContain('primary');
     const file = join(dir, decodeURIComponent(href!.replace('/project-files/', '')));
     expect(existsSync(file)).toBe(true);
     expect(statSync(file).size).toBeGreaterThan(10_000);
     const res = await fetch(`${srv.url}${href}`, { method: 'HEAD' });
     expect(res.status).toBe(200);
+    expect(await dlg.getByRole('button', { name: 'Nog een versie maken' }).count()).toBe(1);
+    // once seen and closed, Exporteren opens a fresh choice (with the last choice kept), not the old result
+    await page.keyboard.press('Escape');
+    await dlg.waitFor({ state: 'detached' });
+    await page.click('[data-testid=export-open]');
+    await dlg.waitFor();
+    expect(await dlg.locator('h2').textContent()).toBe('Exporteren');
+    expect(await page.getAttribute('[data-testid=platform-instagram-reels]', 'aria-checked')).toBe('true');
+    await page.keyboard.press('Escape');
+    await dlg.waitFor({ state: 'detached' });
+  });
+
+  it('a note added in the studio appears in lynk context', async () => {
+    await seek(1);
+    await page.click('[data-testid=add-note]');
+    const field = page.locator('[data-testid=note-field]');
+    await field.waitFor();
+    expect(await field.evaluate((el) => el === document.activeElement)).toBe(true);
+    // Escape cancels, empty text cancels.
+    await page.keyboard.press('Escape');
+    expect(await page.locator('[data-testid=note-field]').count()).toBe(0);
+    await page.click('[data-testid=add-note]');
+    await page.keyboard.press('Enter');
+    expect(await page.locator('[data-testid=note-field]').count()).toBe(0);
+    expect((await state()).markers.length).toBe(0);
+    // Typed text survives a click elsewhere; Annuleren drops it; Bewaren saves it.
+    await page.click('[data-testid=add-note]');
+    await page.locator('[data-testid=note-field]').fill('Tijdelijk');
+    await page.click('[data-testid=viewer-canvas]', { position: { x: 5, y: 5 } });
+    expect(await page.locator('[data-testid=note-field]').inputValue()).toBe('Tijdelijk');
+    expect(await page.getAttribute('[data-testid=note-popover]', 'role')).toBe('dialog');
+    await page.click('[data-testid=note-cancel]');
+    expect(await page.locator('[data-testid=note-field]').count()).toBe(0);
+    expect((await state()).markers.length).toBe(0);
+    await page.click('[data-testid=add-note]');
+    await page.locator('[data-testid=note-field]').fill('Eerst bewaren');
+    await page.click('[data-testid=note-save]');
+    await until((x) => x.markers.some((m) => m.label === 'Eerst bewaren'));
+    await page.click('[data-testid=note-tag]');
+    await page.click('[data-testid=rail-notes]');
+    await page.click('[data-testid=note-delete]');
+    await until((x) => x.markers.length === 0);
+    await page.click('[data-testid=rail-notes]');
+    // Enter saves.
+    await page.click('[data-testid=add-note]');
+    await page.locator('[data-testid=note-field]').fill('  Maak deze titel iets groter  ');
+    await page.keyboard.press('Enter');
+    const p = await until((x) => x.markers.some((m) => m.kind === 'note'));
+    expect(p.markers[0].label).toBe('Maak deze titel iets groter');
+    // the server has it; the page shows it once the reply or the change event is in
+    await page.locator('[data-testid=note-tag]').waitFor();
+    expect(await page.locator('[data-testid=note-tag]').count()).toBe(1);
+    expect(await page.getAttribute('[data-testid=note-tag]', 'title')).toContain('Maak deze titel iets groter');
+    await page.locator('[data-testid=note-bubble]').waitFor();
+    expect(await page.locator('[data-testid=note-card]').innerText()).toContain('Maak deze titel iets groter');
+    const { stdout } = await pexec(process.execPath, [LYNK, 'context', dir]);
+    expect(stdout).toContain('Notes from the person');
+    expect(stdout).toContain('Maak deze titel iets groter');
+    // The tag moves the playhead; the rail list shows, jumps and deletes.
+    await seek(3);
+    expect(await page.locator('[data-testid=note-bubble]').count()).toBe(0);
+    await page.click('[data-testid=note-tag]');
+    await page.locator('[data-testid=note-bubble]').waitFor();
+    await seek(3);
+    await page.click('[data-testid=rail-notes]');
+    expect(await page.locator('[data-testid=note-row]').innerText()).toContain('Maak deze titel iets groter');
+    await page.click('[data-testid=note-jump]');
+    await page.locator('[data-testid=note-bubble]').waitFor();
+    await page.click('[data-testid=note-delete]');
+    await until((x) => x.markers.length === 0);
+    await page.locator('[data-testid=note-tag]').waitFor({ state: 'detached' });
+    await page.click('[data-testid=rail-notes]');
   });
 
   it('logged no errors in the page', () => {
     expect(errors).toEqual([]);
   });
+});
+
+describe('editor layout, 4:5 at 1280x800 (e2e)', () => {
+  let srv45: Server;
+  let p45: Page;
+
+  beforeAll(async () => {
+    const d = tempDir('lynk-e2e-45-');
+    const m = testMedia();
+    const store = await ProjectStore.init(d, { name: 'Wandeling Posbank', width: 1080, height: 1350 });
+    const talk = await store.importMedia(m.talk, { id: 'm_talk' });
+    const music = await store.importMedia(m.music, { id: 'm_music' });
+    const [main, overlay] = store.project.tracks;
+    const r = await store.apply([
+      { op: 'clip.add', trackId: main.id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } },
+      { op: 'clip.add', trackId: overlay.id, clip: { id: 'c_text', type: 'text', text: 'Welkom in mijn tuin', start: 0, duration: 3 } },
+      { op: 'track.add', kind: 'audio', id: 't_music', index: 0 },
+      { op: 'clip.add', trackId: 't_music', clip: { id: 'c_music', type: 'audio', mediaId: music.id, start: 0 } },
+    ]);
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    store.close();
+    srv45 = await startStudioServer({ dir: d, port: 0 });
+    p45 = await (await getBrowser()).newPage({ viewport: { width: 1280, height: 800 } });
+    await p45.goto(srv45.url);
+    await p45.waitForSelector('[data-testid=viewer-canvas]');
+    await p45.waitForSelector('[data-testid=clip-c_text]');
+    await waitForStableCanvas(p45);
+  });
+
+  afterAll(async () => {
+    await p45?.close();
+    await srv45?.close();
+  });
+
+  it('editor shows rail, stage, inspector and timeline at 1280x800 for a 4:5 project', async () => {
+    await expectEditorFits(p45, 1280, 800, 4 / 5);
+    // with a clip selected and a tool panel open it still fits
+    await p45.click('[data-testid=clip-c_text]', { position: { x: 10, y: 10 } });
+    await p45.click('[data-testid=rail-text]');
+    await expectEditorFits(p45, 1280, 800, 4 / 5);
+    await p45.click('[data-testid=rail-text]');
+  });
+
+  it('editor fits a 4:5 project at the smallest desktop window, 1100x700', async () => {
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1100, height: 700 } });
+    await p.goto(srv45.url);
+    await p.waitForSelector('[data-testid=viewer-canvas]');
+    await expectEditorFits(p, 1100, 700, 4 / 5);
+    expect(await overflowingButtons(p)).toEqual([]);
+    await p.close();
+  });
+
+  it('tool panels name and explain their styles, templates and scenes in Dutch, without em dashes', async () => {
+    const english = new Set([...Object.values(TEXT_STYLE_PRESETS), ...Object.values(CAPTION_STYLE_PRESETS), ...Object.values(BUILTIN_SCENES), ...Object.values(TEMPLATES)].map((p) => p.description));
+    for (const tool of ['text', 'captions', 'shapes'] as const) {
+      await p45.click(`[data-testid=rail-${tool}]`);
+      const panel = p45.locator(`[data-testid=flyout][data-tool=${tool}]`);
+      await panel.waitFor();
+      if (tool === 'shapes') {
+        await p45.click('[data-testid=template-lowerThird]');
+        await panel.locator('.template-form').waitFor();
+      }
+      const texts = await panel.evaluate((el) => [...el.querySelectorAll('*')].flatMap((e) => [
+        [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent ?? '').join('').trim(),
+        e.getAttribute('title') ?? '', e.getAttribute('placeholder') ?? '',
+      ]).filter(Boolean));
+      expect(texts.filter((x) => x.includes(String.fromCharCode(0x2014))), tool).toEqual([]);
+      expect(texts.filter((x) => english.has(x)), tool).toEqual([]);
+      await p45.click(`[data-testid=rail-${tool}]`);
+    }
+    await p45.click('[data-testid=rail-captions]');
+    expect(await p45.locator('[data-testid=flyout] .preset-row').first().innerText()).not.toMatch(/Bold pop/);
+    await p45.click('[data-testid=rail-captions]');
+  });
+
+  it('every pointer target is at least 32 px, in the editor and in Instellingen', async () => {
+    await p45.click('[data-testid=clip-c_text]', { position: { x: 10, y: 10 } });
+    await p45.waitForTimeout(150);
+    // the track buttons show on hover and keyboard focus
+    await p45.hover('.track-header');
+    expect(await smallTargets(p45)).toEqual([]);
+    await p45.click('[data-testid=clip-c_video]', { position: { x: 10, y: 10 } });
+    await p45.waitForTimeout(150);
+    expect(await smallTargets(p45)).toEqual([]);
+    await p45.click('[data-testid=settings-open]');
+    await p45.locator('[data-testid=settings-dialog]').waitFor();
+    expect(await smallTargets(p45)).toEqual([]);
+    await p45.keyboard.press('Escape');
+    await p45.locator('[data-testid=settings-dialog]').waitFor({ state: 'detached' });
+  });
+
+  it('text keeps AA contrast in the editor and in the export and settings dialogs, also on chosen options', async () => {
+    await p45.click('[data-testid=clip-c_text]', { position: { x: 10, y: 10 } });
+    await p45.waitForTimeout(150);
+    expect(await lowContrast(p45), 'editor').toEqual([]);
+    await p45.click('[data-testid=export-open]');
+    const dlg = p45.locator('[data-testid=export-dialog]');
+    await dlg.waitFor();
+    await p45.click('[data-testid=platform-instagram-feed]');
+    await p45.click('[data-testid=quality-balanced]');
+    await p45.waitForTimeout(250);
+    expect(await lowContrast(p45), 'export').toEqual([]);
+    await p45.keyboard.press('Escape');
+    await dlg.waitFor({ state: 'detached' });
+    await p45.click('[data-testid=settings-open]');
+    await p45.locator('[data-testid=settings-dialog]').waitFor();
+    await p45.waitForTimeout(250);
+    expect(await lowContrast(p45), 'settings').toEqual([]);
+    await p45.keyboard.press('Escape');
+    await p45.locator('[data-testid=settings-dialog]').waitFor({ state: 'detached' });
+  });
+
+  it('no button label overflows in Dutch', async () => {
+    expect(await p45.evaluate(() => document.documentElement.lang)).toBe('nl');
+    expect(await overflowingButtons(p45)).toEqual([]);
+    for (const clip of ['c_text', 'c_video', 'c_music']) {
+      await p45.click(`[data-testid=clip-${clip}]`, { position: { x: 10, y: 10 } });
+      await p45.waitForTimeout(150);
+      expect(await overflowingButtons(p45), clip).toEqual([]);
+    }
+    for (const tool of ['media', 'text', 'captions', 'music', 'shapes', 'notes']) {
+      await p45.click(`[data-testid=rail-${tool}]`);
+      await p45.locator(`[data-testid=flyout][data-tool=${tool}]`).waitFor();
+      expect(await overflowingButtons(p45), tool).toEqual([]);
+    }
+    await p45.click('[data-testid=rail-notes]');
+    await p45.click('[data-testid=tab-transcript]');
+    expect(await overflowingButtons(p45), 'transcript').toEqual([]);
+    await p45.click('[data-testid=tab-inspector]');
+    // the timeline tools row keeps its groups inside the row
+    const row = await p45.evaluate(() => [...document.querySelectorAll('[data-testid=timeline] .tl-toolbar > *')]
+      .filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className));
+    expect(row).toEqual([]);
+  });
+});
+
+const LYNK = resolve(import.meta.dirname, '..', 'bin', 'lynk.mjs');
+const pexec = promisify(execFile);
+
+/** Run the real `lynk` CLI in its own process, as an agent would. */
+async function lynk(...args: string[]) {
+  await pexec(process.execPath, [LYNK, ...args]);
+}
+
+/** An empty project (no media, no clips) and a studio server on it. */
+async function emptyProject(name: string): Promise<{ dir: string; srv: Server }> {
+  const d = tempDir('lynk-e2e-journey-');
+  const store = await ProjectStore.init(d, { name });
+  store.close();
+  return { dir: d, srv: await startStudioServer({ dir: d, port: 0 }) };
+}
+
+const stageOf = (p: Page) => p.evaluate(() => document.querySelector('.app')?.getAttribute('data-stage') ?? null);
+
+/**
+ * Sample the journey every animation frame until the editor shows: the stages seen, the computed transform
+ * of the animated panels and the progress card, the stage's transform, and the web animations that ran.
+ */
+function sampleHandover(p: Page) {
+  return p.evaluate(() => new Promise<{
+    stages: string[]; transforms: Record<string, string[]>; stage: string[];
+    animations: { duration: number; delay: number; transform: boolean }[]; sameCanvas: boolean;
+  }>((resolve, reject) => {
+    const canvas = document.querySelector('[data-testid=viewer-canvas]');
+    const stages: string[] = [];
+    const transforms: Record<string, string[]> = {};
+    const stage: string[] = [];
+    const seen = new Set<Animation>();
+    const animations: { duration: number; delay: number; transform: boolean }[] = [];
+    const started = performance.now();
+    const tick = () => {
+      const s = document.querySelector('.app')?.getAttribute('data-stage') ?? 'none';
+      if (stages[stages.length - 1] !== s) stages.push(s);
+      if (s === 'handover') {
+        for (const el of document.querySelectorAll<HTMLElement>('[data-panel], [data-testid=progress-card]')) {
+          const key = el.getAttribute('data-panel') ?? 'card';
+          (transforms[key] ??= []).push(getComputedStyle(el).transform);
+        }
+        const st = document.querySelector('[data-testid=viewer-stage]');
+        if (st) stage.push(getComputedStyle(st).transform);
+        for (const a of document.getAnimations()) {
+          if (seen.has(a) || a.constructor.name !== 'Animation') continue;
+          seen.add(a);
+          const effect = a.effect as KeyframeEffect;
+          const t = effect.getTiming();
+          animations.push({ duration: Number(t.duration), delay: Number(t.delay ?? 0), transform: effect.getKeyframes().some((k) => 'transform' in k) });
+        }
+      }
+      const rail = document.querySelector('[data-testid=tool-rail]');
+      if (s === 'editing' && rail && getComputedStyle(rail).visibility === 'visible') {
+        resolve({ stages, transforms, stage, animations, sameCanvas: document.querySelector('[data-testid=viewer-canvas]') === canvas });
+        return;
+      }
+      if (performance.now() - started > 20_000) { reject(new Error(`no editor after 20 s; stages ${stages.join(' > ')}`)); return; }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }));
+}
+
+const STEPS = 'Beelden bekeken|Stiltes weggeknipt|Ondertitels toevoegen';
+
+describe('journey: waiting, working and handover (e2e)', () => {
+  let jp: { dir: string; srv: Server };
+  let pj: Page;
+
+  beforeAll(async () => {
+    jp = await emptyProject('Nieuwe video');
+    pj = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    await pj.goto(jp.srv.url);
+  });
+
+  afterAll(async () => {
+    await pj?.close();
+    await jp?.srv.close();
+  });
+
+  it('shows the waiting screen for an empty project', async () => {
+    await pj.locator('[data-testid=waiting-screen]').waitFor();
+    expect(await stageOf(pj)).toBe('waiting');
+    expect(await pj.textContent('[data-testid=waiting-screen] h1')).toBe('Klaar voor Claude');
+    const drop = (await pj.locator('[data-testid=drop-zone]').boundingBox())!;
+    expect([drop.width, drop.height]).toEqual([300, 533]);
+    expect(await pj.getByRole('button', { name: 'Bestanden kiezen' }).isVisible()).toBe(true);
+    expect(await pj.getByRole('button', { name: 'Claude koppelen' }).isVisible()).toBe(true);
+    expect(await pj.getByRole('button', { name: 'Zelf beginnen' }).isVisible()).toBe(true);
+    expect(await pj.locator('[data-testid=waiting-screen] input[type=file]').count()).toBe(1);
+    expect(await pj.textContent('[data-testid=activity]')).toContain('Nog niet begonnen');
+    expect(await pj.locator('[data-testid=tool-rail]').count()).toBe(0);
+    expect(await pj.locator('[data-testid=export-open]').count()).toBe(0);
+  });
+
+  it('shows the progress card when an agent reports progress', async () => {
+    await lynk('progress', jp.dir, '--steps', STEPS, '--current', '0', '--eta', '120');
+    const card = pj.locator('[data-testid=progress-card]');
+    await card.waitFor();
+    expect(await stageOf(pj)).toBe('working');
+    expect(await card.textContent()).toContain('Claude bewerkt je video');
+    expect(await card.textContent()).toContain('Stap 1 van 3');
+    expect(await card.textContent()).toContain('Nog ongeveer 2 minuten');
+    expect(await card.locator('[role=progressbar]').getAttribute('aria-valuenow')).toBe('0');
+    expect(await card.locator('li').count()).toBe(3);
+    expect(await card.locator('li[aria-current=step]').textContent()).toContain('Beelden bekeken');
+    expect((await card.boundingBox())!.width).toBe(380);
+    // her video, without the editor around it
+    expect(await pj.isVisible('[data-testid=viewer-canvas]')).toBe(true);
+    expect(await pj.isVisible('[data-testid=tool-rail]')).toBe(false);
+    expect(await pj.isVisible('[data-testid=inspector-column]')).toBe(false);
+    expect(await pj.isVisible('[data-testid=timeline]')).toBe(false);
+    expect(await pj.isVisible('[data-testid=export-open]')).toBe(false);
+    expect(await pj.textContent('[data-testid=activity]')).toContain('Claude is bezig');
+    expect(await pj.getByRole('button', { name: 'Toch zelf bewerken' }).isVisible()).toBe(true);
+    // the next step moves the bar
+    await lynk('progress', jp.dir, '--current', '1');
+    await expect.poll(() => card.textContent()).toContain('Stap 2 van 3');
+    expect(await card.locator('[role=progressbar]').getAttribute('aria-valuenow')).toBe('33');
+  });
+
+  it('hands over to the editor when progress is done', async () => {
+    const sampled = sampleHandover(pj);
+    await lynk('progress', jp.dir, '--current', '2', '--done');
+    const r = await sampled;
+    expect(r.stages).toEqual(['working', 'handover', 'editing']);
+    // the panels slide in and the video moves: transforms ran
+    expect(r.transforms.rail?.some((t) => t !== 'none')).toBe(true);
+    expect(r.transforms.timeline?.some((t) => t !== 'none')).toBe(true);
+    expect(new Set(r.stage).size).toBeGreaterThan(2);
+    // one preview: the video did not reload
+    expect(r.sameCanvas).toBe(true);
+    expect(await pj.locator('[data-testid=progress-card]').count()).toBe(0);
+    expect(await pj.isVisible('[data-testid=timeline]')).toBe(true);
+    expect(await pj.isVisible('[data-testid=export-open]')).toBe(true);
+    expect(await pj.evaluate(() => getComputedStyle(document.querySelector('[data-testid=viewer-stage]')!).transform)).toBe('none');
+  });
+
+  it('under reduced motion the handover only fades', async () => {
+    const rp = await emptyProject('Rustig');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+    try {
+      await p.goto(rp.srv.url);
+      await p.locator('[data-testid=waiting-screen]').waitFor();
+      await lynk('progress', rp.dir, '--steps', STEPS, '--current', '1');
+      await p.locator('[data-testid=progress-card]').waitFor();
+      const before = await p.evaluate(() => getComputedStyle(document.querySelector('[data-testid=viewer-stage]')!).transform);
+      const sampled = sampleHandover(p);
+      await lynk('progress', rp.dir, '--current', '2', '--done');
+      const r = await sampled;
+      expect(r.stages).toEqual(['working', 'handover', 'editing']);
+      for (const [panel, ts] of Object.entries(r.transforms)) {
+        expect(ts.length, panel).toBeGreaterThan(0);
+        expect(ts.every((t) => t === 'none'), `${panel}: ${[...new Set(ts)].join(', ')}`).toBe(true);
+      }
+      // the video does not slide: it is where it was, or already in the editor
+      expect([...new Set(r.stage)].every((t) => t === before || t === 'none'), [...new Set(r.stage)].join(', ')).toBe(true);
+      expect(r.animations.length).toBeGreaterThan(0);
+      for (const a of r.animations) {
+        expect(a.transform).toBe(false);
+        expect(a.duration).toBeLessThanOrEqual(300);
+      }
+    } finally {
+      await p.close();
+      await rp.srv.close();
+    }
+  });
+
+  it('her video is watch only while Claude works: clicks, drags and keys change nothing', async () => {
+    const wp = await emptyProject('Kijken');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(wp.srv.url);
+      await p.locator('[data-testid=waiting-screen]').waitFor();
+      // an agent puts her footage in and announces its plan
+      const talk = await wp.srv.store.importMedia(testMedia().talk, { id: 'm_talk' });
+      const r = await wp.srv.store.apply([{ op: 'clip.add', trackId: wp.srv.store.project.tracks[0].id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } }], { source: 'cli' });
+      if (!r.ok) throw new Error(JSON.stringify(r.error));
+      await lynk('progress', wp.dir, '--steps', STEPS, '--current', '0');
+      await p.locator('[data-testid=progress-card]').waitFor();
+      await waitForStableCanvas(p);
+      // the viewer has drawn her frame (the backdrop copies it), so a click could hit the clip
+      await expect.poll(() => p.isVisible('.backdrop-frame'), { timeout: 10_000 }).toBe(true);
+      await p.waitForTimeout(300);
+      const before = (await state()).revision;
+      const c = (await p.locator('[data-testid=viewer-canvas]').boundingBox())!;
+      const mid = { x: c.x + c.width / 2, y: c.y + c.height / 2 };
+      const diag = () => p.evaluate(() => ({
+        handles: document.querySelectorAll('[data-testid=handles]').length,
+        focus: document.activeElement?.getAttribute('data-testid') ?? null,
+      }));
+      // a click does not select her video or put the focus on it
+      await p.mouse.click(mid.x, mid.y);
+      await p.waitForTimeout(200);
+      expect(await diag()).toEqual({ handles: 0, focus: null });
+      // a drag does not move it
+      await drag(mid, { x: mid.x + 60, y: mid.y + 40 });
+      await p.waitForTimeout(300);
+      expect((await state()).revision).toBe(before);
+      // keys do not nudge, crop or cut it, also with the stage focused by Tab
+      for (let i = 0; i < 12; i++) {
+        await p.keyboard.press('Tab');
+        expect((await diag()).focus, `tab ${i}`).not.toBe('viewer-stage');
+      }
+      for (const key of ['ArrowRight', 'ArrowDown', 'c', 'Delete', 's']) await p.keyboard.press(key);
+      await p.waitForTimeout(500);
+      expect(await stageOf(p)).toBe('working');
+      expect((await state()).revision).toBe(before);
+      expect((await diag()).handles).toBe(0);
+    } finally {
+      await p.close();
+      await wp.srv.close();
+    }
+
+    async function state() {
+      return (await (await fetch(`${wp.srv.url}/api/state`)).json()).project as Project;
+    }
+    async function drag(from: { x: number; y: number }, to: { x: number; y: number }) {
+      await p.mouse.move(from.x, from.y);
+      await p.mouse.down();
+      await p.mouse.move(to.x, to.y, { steps: 6 });
+      await p.mouse.up();
+    }
+  });
+
+  it('plays the handover when the stage goes straight from waiting to handover', async () => {
+    const hp = await emptyProject('Meteen klaar');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(hp.srv.url);
+      await p.locator('[data-testid=waiting-screen]').waitFor();
+      // a finished plan without any edit yet keeps the empty project waiting
+      await lynk('progress', hp.dir, '--steps', STEPS, '--current', '2', '--done');
+      await p.waitForTimeout(300);
+      expect(await stageOf(p)).toBe('waiting');
+      // its edit arrives after: the studio hands over directly
+      const sampled = sampleHandover(p);
+      const r = await fetch(`${hp.srv.url}/api/ops`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ source: 'cli', ops: [{ op: 'clip.add', trackId: hp.srv.store.project.tracks[0].id, clip: { id: 'c_text', type: 'text', text: 'Hallo', start: 0, duration: 2 } }] }),
+      });
+      expect(r.ok).toBe(true);
+      const s = await sampled;
+      expect(s.stages).toEqual(['waiting', 'handover', 'editing']);
+      // the choreography ran: the panels slid in
+      expect(s.transforms.rail?.some((t) => t !== 'none')).toBe(true);
+      expect(s.transforms.timeline?.some((t) => t !== 'none')).toBe(true);
+    } finally {
+      await p.close();
+      await hp.srv.close();
+    }
+  });
+
+  it('her own upload and transcript on the waiting screen do not start "Claude is bezig"', async () => {
+    const up = await emptyProject('Zelf uploaden');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    // a transcription service that answers at once
+    const asr = createServer((_req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ language: 'nl', text: 'Hoi.', words: [{ word: 'Hoi', start: 0.1, end: 0.4 }] })); });
+    await new Promise<void>((r) => asr.listen(0, '127.0.0.1', () => r()));
+    const env = { key: process.env.OPENAI_API_KEY, base: process.env.OPENAI_BASE_URL };
+    process.env.OPENAI_API_KEY = 'test';
+    process.env.OPENAI_BASE_URL = `http://127.0.0.1:${(asr.address() as AddressInfo).port}`;
+    try {
+      await p.goto(up.srv.url);
+      await p.locator('[data-testid=waiting-screen]').waitFor();
+      await p.setInputFiles('[data-testid=waiting-file-input]', testMedia().talk);
+      await p.locator('.drop-added', { hasText: '1 bestand toegevoegd' }).waitFor();
+      // the same request the studio's transcribe button sends
+      const mediaId = up.srv.store.project.media[0].id;
+      const r = await fetch(`${up.srv.url}/api/transcribe`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mediaId, provider: 'openai' }) });
+      expect(r.status, await r.clone().text()).toBe(200);
+      await p.waitForTimeout(1500);
+      expect(await stageOf(p)).toBe('waiting');
+      expect(await p.textContent('[data-testid=activity]')).toContain('Nog niet begonnen');
+      expect(await p.textContent('[data-testid=activity]')).not.toContain('Claude is bezig');
+    } finally {
+      process.env.OPENAI_API_KEY = env.key;
+      process.env.OPENAI_BASE_URL = env.base;
+      if (env.key === undefined) delete process.env.OPENAI_API_KEY;
+      if (env.base === undefined) delete process.env.OPENAI_BASE_URL;
+      asr.close();
+      await p.close();
+      await up.srv.close();
+    }
+  });
+
+  it('skip link opens the editor while Claude keeps working', async () => {
+    const sp = await emptyProject('Zelf');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(sp.srv.url);
+      await lynk('progress', sp.dir, '--steps', STEPS, '--current', '0');
+      await p.locator('[data-testid=progress-card]').waitFor();
+      await p.getByRole('button', { name: 'Toch zelf bewerken' }).click();
+      await p.locator('[data-testid=tool-rail]').waitFor({ state: 'visible' });
+      expect(await stageOf(p)).toBe('editing');
+      expect(await p.locator('[data-testid=progress-card]').count()).toBe(0);
+      // Claude was not stopped: the plan goes on and the status line stays live
+      expect(sp.srv.store.progress?.done).toBe(false);
+      expect(await p.textContent('[data-testid=activity]')).toContain('Claude is bezig');
+      await lynk('progress', sp.dir, '--current', '1');
+      await p.waitForTimeout(300);
+      expect(await stageOf(p)).toBe('editing');
+      // later agent edits still arrive live
+      const r = await fetch(`${sp.srv.url}/api/ops`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ source: 'cli', ops: [{ op: 'clip.add', trackId: sp.srv.store.project.tracks[0].id, clip: { id: 'c_late', type: 'text', text: 'Hallo', start: 0, duration: 2 } }] }),
+      });
+      expect(r.ok).toBe(true);
+      await p.locator('[data-testid=clip-c_late]').waitFor();
+      expect(await stageOf(p)).toBe('editing');
+    } finally {
+      await p.close();
+      await sp.srv.close();
+    }
+  });
+});
+
+describe('connect dialog (e2e)', () => {
+  it('copies the MCP config and notices when Claude connects', async () => {
+    const cp = await emptyProject('Koppelen');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(cp.srv.url);
+      await p.locator('[data-testid=waiting-screen]').waitFor();
+      const dlg = p.locator('[data-testid=connect-dialog]');
+      // Escape closes it and focus goes back to the button that opened it
+      await p.click('[data-testid=connect-claude]');
+      await dlg.waitFor();
+      await p.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'detached' });
+      expect(await p.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe('connect-claude');
+      await p.click('[data-testid=connect-claude]');
+      await dlg.waitFor();
+      expect(await dlg.locator('h2').textContent()).toBe('Claude koppelen');
+      expect(await dlg.locator('ol > li').count()).toBe(3);
+      expect(await p.textContent('[data-testid=connect-status]')).toContain('Nog niet gekoppeld');
+      await dlg.getByRole('button', { name: 'Koppeling kopiëren' }).click();
+      await dlg.getByRole('button', { name: 'Gekopieerd' }).waitFor();
+      const copied = JSON.parse(await p.inputValue('[data-testid=connect-config]'));
+      expect(copied).toEqual((await (await fetch(`${cp.srv.url}/api/agent-config`)).json()).config);
+      // Claude edits over MCP from its own process, as it does for real: the status changes by itself,
+      // and the dialog stays open while Claude starts
+      const claude = new Client({ name: 'claude', version: '0' });
+      await claude.connect(new StdioClientTransport({ command: process.execPath, args: [LYNK, 'mcp', cp.dir], stderr: 'pipe' }));
+      try {
+        const r = await claude.callTool({ name: 'apply_ops', arguments: { ops: [{ op: 'project.update', name: 'Koppelen door Claude' }] } });
+        expect(r.isError).toBeFalsy();
+      } finally {
+        await claude.close();
+      }
+      await p.locator('[data-testid=connect-status]', { hasText: 'Claude is gekoppeld.' }).waitFor();
+      expect(await dlg.getByRole('button', { name: 'Gekopieerd' }).count() + await dlg.getByRole('button', { name: 'Koppeling kopiëren' }).count()).toBe(1);
+      await dlg.getByRole('button', { name: 'Klaar' }).click();
+      await dlg.waitFor({ state: 'detached' });
+    } finally {
+      await p.close();
+      await cp.srv.close();
+    }
+  });
+});
+
+/**
+ * Screenshot mode, off by default: `LYNK_SCREENSHOTS=1` writes every stage at 1440x900 and 1280x800 in
+ * Dutch and English to docs/screenshots/, named after the canvas screens (02 to 11; 12 is 05 in English).
+ * Screen 01, the start screen, is in the desktop e2e.
+ */
+const SHOTS = process.env.LYNK_SCREENSHOTS === '1';
+const SHOT_DIR = resolve(import.meta.dirname, '..', '..', '..', 'docs', 'screenshots');
+const SHOT_SIZES = [[1440, 900], [1280, 800]] as const;
+const SHOT_COPY = {
+  nl: {
+    name: 'Mijn tuin', title: 'Welkom in mijn tuin', note: 'Maak deze titel iets groter',
+    words: ['dit', 'is', 'mijn', 'favoriete', 'plek'],
+    steps: ['Beelden bekeken', 'Stiltes weggeknipt', 'Ondertitels toevoegen', 'Titel maken', 'Muziek eronder zetten', 'Laatste controle'],
+  },
+  en: {
+    name: 'My garden', title: 'Welcome to my garden', note: 'Make this title a bit bigger',
+    words: ['this', 'is', 'my', 'favourite', 'spot'],
+    steps: ['Footage reviewed', 'Silences cut', 'Adding captions', 'Making a title', 'Adding music', 'Final check'],
+  },
+} as const;
+
+describe.runIf(SHOTS)('screenshots of every stage (LYNK_SCREENSHOTS=1)', () => {
+  beforeAll(() => { mkdirSync(SHOT_DIR, { recursive: true }); });
+
+  const shot = (p: Page, name: string, [w, h]: readonly [number, number], lang: string) =>
+    p.screenshot({ path: join(SHOT_DIR, `${name}-${w}x${h}-${lang}.png`) });
+
+  /** A fresh page in this language and size, with its fonts loaded. */
+  async function open(url: string, lang: string, [w, h]: readonly [number, number]) {
+    const p = await (await getBrowser()).newPage({ viewport: { width: w, height: h } });
+    await p.addInitScript((l) => { localStorage.setItem('lynk.lang', l); }, lang);
+    await p.goto(url);
+    await p.evaluate(() => document.fonts.ready.then(() => undefined));
+    return p;
+  }
+  const settle = (p: Page, ms = 400) => p.waitForTimeout(ms);
+  /** Playhead to `t` by clicking the ruler, then wait until her frame is drawn (the backdrop copies it). */
+  async function showFrame(p: Page, t: number) {
+    const ruler = (await p.locator('[data-testid=ruler]').boundingBox())!;
+    const zoom = await p.evaluate(() => Number((document.querySelector('input.zoom') as HTMLInputElement).value));
+    await p.mouse.click(ruler.x + zoom * t + 1, ruler.y + ruler.height / 2);
+    await waitForStableCanvas(p);
+    await expect.poll(() => p.isVisible('.backdrop-frame'), { timeout: 10_000 }).toBe(true);
+    await p.mouse.move(1, (p.viewportSize()?.height ?? 800) - 1);
+    await settle(p, 800);
+  }
+
+  for (const lang of ['nl', 'en'] as const) {
+    for (const size of SHOT_SIZES) {
+      it(`journey, editor, export, connect and settings at ${size[0]}x${size[1]} in ${lang}`, async () => {
+        const c = SHOT_COPY[lang];
+        const jp = await emptyProject(c.name);
+        const p = await open(jp.srv.url, lang, size);
+        try {
+          // 02 waiting, 10 connect (over the waiting screen)
+          await p.locator('[data-testid=waiting-screen]').waitFor();
+          await settle(p);
+          await shot(p, '02-klaar-voor-claude', size, lang);
+          await p.click('[data-testid=connect-claude]');
+          await p.locator('[data-testid=connect-dialog]').waitFor();
+          await settle(p);
+          await shot(p, '10-claude-koppelen', size, lang);
+          await p.keyboard.press('Escape');
+          await p.locator('[data-testid=connect-dialog]').waitFor({ state: 'detached' });
+
+          // 03 working: Claude announces a plan, brings in footage, title, captions, music and works on step 3
+          const store = jp.srv.store;
+          store.setProgress({ steps: [...c.steps], current: 0, done: false }, 'mcp');
+          await p.locator('[data-testid=progress-card]').waitFor();
+          const m = testMedia();
+          const talk = await store.importMedia(m.talk, { id: 'm_talk' });
+          await store.saveTranscript(talk.id, {
+            format: 'lynkmotion.transcript', version: 1, mediaId: talk.id, provider: 'fixture',
+            words: c.words.map((text, i) => ({ id: `w${i}`, text, start: 0.2 + i * 0.35, end: 0.5 + i * 0.35 })),
+          });
+          const music = await store.importMedia(m.music, { id: 'm_music' });
+          const [main, overlay] = store.project.tracks;
+          const r = await store.apply([
+            { op: 'clip.add', trackId: main.id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } },
+            { op: 'clip.add', trackId: overlay.id, clip: { id: 'c_text', type: 'text', text: c.title, start: 0.4, duration: 2.8, style: { fontSize: 90, color: '#ffffff' } } },
+            { op: 'captions.generate', preset: 'bold-pop' },
+            { op: 'clip.add', trackId: store.project.tracks.find((t) => t.kind === 'audio')!.id, clip: { id: 'c_music', type: 'audio', mediaId: music.id, start: 0, duration: 6 } },
+          ], { source: 'mcp' });
+          if (!r.ok) throw new Error(JSON.stringify(r.error));
+          store.setProgress({ steps: [...c.steps], current: 2, done: false, etaSeconds: 120 }, 'mcp');
+          await p.waitForSelector('[data-testid=progress-card] [role=progressbar][aria-valuenow="33"]');
+          await settle(p, 1500);
+          await shot(p, '03-claude-bewerkt', size, lang);
+
+          // 04 handover, frozen halfway through the choreography
+          store.setProgress({ steps: [...c.steps], current: 6, done: true }, 'mcp');
+          await p.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-stage') === 'handover', undefined, { polling: 'raf' });
+          await p.evaluate(() => { for (const a of document.getAnimations()) if (a.constructor.name === 'Animation') { a.pause(); a.currentTime = 850; } });
+          await settle(p, 120);
+          await shot(p, '04-overdracht', size, lang);
+          await p.evaluate(() => { for (const a of document.getAnimations()) if (a.constructor.name === 'Animation') a.play(); });
+
+          // 05 editing (12 is this one in English): her note on the title, the title selected
+          await p.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-stage') === 'editing', undefined, { timeout: 20_000 });
+          const n = await store.apply([{ op: 'marker.add', t: 1.2, label: c.note, kind: 'note' }], { source: 'studio' });
+          if (!n.ok) throw new Error(JSON.stringify(n.error));
+          await p.locator('[data-testid=note-tag]').waitFor();
+          await p.click('[data-testid=clip-c_text]', { position: { x: 10, y: 10 } });
+          await showFrame(p, 1.2);
+          await shot(p, '05-bewerken', size, lang);
+
+          // 11 settings
+          await p.click('[data-testid=settings-open]');
+          await p.locator('[data-testid=settings-dialog]').waitFor();
+          await settle(p);
+          await shot(p, '11-instellingen', size, lang);
+          await p.keyboard.press('Escape');
+          await p.locator('[data-testid=settings-dialog]').waitFor({ state: 'detached' });
+
+          // 07 choose, 08 busy, 09 done
+          await p.click('[data-testid=export-open]');
+          await p.locator('[data-testid=export-dialog]').waitFor();
+          await p.click('[data-testid=platform-instagram-reels]');
+          await p.click('[data-testid=quality-balanced]');
+          await settle(p);
+          await shot(p, '07-exporteren', size, lang);
+          await p.click('[data-testid=export-start]');
+          await p.waitForFunction(() => Number(document.querySelector('[data-testid=export-progress]')?.getAttribute('aria-valuenow') ?? 0) >= 30, undefined, { timeout: 120_000, polling: 50 });
+          await shot(p, '08-exporteren-bezig', size, lang);
+          await p.waitForSelector('[data-testid=export-result]', { timeout: 150_000 });
+          await settle(p);
+          await shot(p, '09-export-klaar', size, lang);
+          await p.keyboard.press('Escape');
+        } finally {
+          await p.close();
+          await jp.srv.close();
+        }
+
+        // 06 editing a 4:5 project that Claude finished earlier: it opens straight in the editor
+        const d = tempDir('lynk-shots-45-');
+        const s45 = await ProjectStore.init(d, { name: lang === 'nl' ? 'Wandeling Posbank' : 'Posbank walk', width: 1080, height: 1350 });
+        const m = testMedia();
+        const talk = await s45.importMedia(m.talk, { id: 'm_talk' });
+        const music = await s45.importMedia(m.music, { id: 'm_music' });
+        const [main, overlay] = s45.project.tracks;
+        const r = await s45.apply([
+          { op: 'clip.add', trackId: main.id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } },
+          { op: 'clip.add', trackId: overlay.id, clip: { id: 'c_text', type: 'text', text: c.title, start: 0.4, duration: 2.8 } },
+          { op: 'clip.add', trackId: s45.project.tracks.find((t) => t.kind === 'audio')!.id, clip: { id: 'c_music', type: 'audio', mediaId: music.id, start: 0, duration: 6 } },
+        ]);
+        if (!r.ok) throw new Error(JSON.stringify(r.error));
+        s45.close();
+        const srv45 = await startStudioServer({ dir: d, port: 0 });
+        const q = await open(srv45.url, lang, size);
+        try {
+          await q.waitForSelector('[data-testid=clip-c_text]');
+          await q.click('[data-testid=clip-c_text]', { position: { x: 10, y: 10 } });
+          await showFrame(q, 1.2);
+          await shot(q, '06-bewerken-4x5', size, lang);
+        } finally {
+          await q.close();
+          await srv45.close();
+        }
+      }, 400_000);
+    }
+  }
 });

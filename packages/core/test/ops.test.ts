@@ -324,6 +324,15 @@ describe('captions, transcript, animation, templates, markers', () => {
     expect(r2.project.markers[0].t).toBe(6);
   });
 
+  it('marker.add stores a note', () => {
+    const r = ok(fixtureProject(), [
+      { op: 'marker.add', t: 3, label: 'Maak deze titel iets groter', kind: 'note' },
+      { op: 'marker.add', t: 4, label: 'beat' },
+    ]);
+    expect(r.project.markers.map((m) => m.kind)).toEqual(['note', 'marker']);
+    expect(r.project.markers[0].label).toBe('Maak deze titel iets groter');
+  });
+
   it('track.remove refuses non-empty tracks unless forced', () => {
     expect(err(fixtureProject(), [{ op: 'track.remove', id: 't_main' }]).code).toBe('TRACK_NOT_EMPTY');
     expect(ok(fixtureProject(), [{ op: 'track.remove', id: 't_main', force: true }]).project.tracks.length).toBe(2);

@@ -5,10 +5,9 @@
  */
 import { clipEnd, type Project, type VisualClip } from '@lynkmotion/core';
 import { snapToFrame, useStudio } from '../lib/store.ts';
-import { strings } from '../strings.ts';
+import { useStrings } from '../strings/index.ts';
 import { ColorField, NumberField, Row, Section, Select, Toggle } from './fields.tsx';
 
-const S = strings.inspector;
 type Layout = 'fill' | 'fit-blur' | 'fit-color' | 'stacked';
 const LAYOUTS: Layout[] = ['fill', 'fit-blur', 'fit-color', 'stacked'];
 
@@ -28,6 +27,7 @@ function LayoutSketch({ layout }: { layout: Layout }) {
 
 /** Layout buttons for clips, or for every video clip on a track. */
 export function LayoutButtons({ target }: { target: { ids: string[] } | { track: string } }) {
+  const s = useStrings(); const S = s.inspector;
   const apply = useStudio((s) => s.apply);
   return (
     <div className="layout-grid wide">
@@ -52,6 +52,7 @@ const TRANSFORM_KEYS = ['x', 'y', 'scale', 'scaleX', 'scaleY', 'rotation'] as co
 
 /** Reset and align buttons for any clip with a transform. */
 export function FramingButtons({ clip, time }: { clip: VisualClip; time: number }) {
+  const s = useStrings(); const S = s.inspector;
   const apply = useStudio((s) => s.apply);
   const inside = time >= clip.start - 1e-6 && time < clipEnd(clip) - 1e-6;
   const keyed = (k: string) => !!clip.keyframes?.[k as keyof typeof clip.keyframes]?.length;
@@ -81,6 +82,7 @@ export function FramingButtons({ clip, time }: { clip: VisualClip; time: number 
 
 /** Layout, background and viewport for a video or image clip. */
 export function LayoutSection({ clip, ids }: { clip: Extract<VisualClip, { type: 'video' | 'image' }>; ids: string[] }) {
+  const s = useStrings(); const S = s.inspector;
   const project = useStudio((s) => s.project)!;
   const apply = useStudio((s) => s.apply);
   const update = (set: Record<string, unknown>) => apply([{ op: 'clip.update', id: clip.id, set }]);

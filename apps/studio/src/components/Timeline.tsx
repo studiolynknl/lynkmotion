@@ -1,17 +1,24 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { clipEnd, findMedia, projectDuration, snapTime, toShortTime, toTimecode, type Clip, type Project, type Track } from '@lynkmotion/core';
 import { api } from '../lib/api.ts';
+import { cssVar } from '../lib/cssVar.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
-import { strings } from '../strings.ts';
+import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
+import { NoteEditor } from './Notes.tsx';
 
-const TRACK_H = 56;
-const HEADER_W = 168;
 const SNAP_PX = 8;
+/** Height of the waveform drawn in an audio clip (video clips draw a thin one under their frames). */
+const WAVE_H = 20;
 
-export const CLIP_COLORS: Record<Clip['type'], string> = {
-  video: '#3d5a80', audio: '#2a6f6a', image: '#3f6c8f', text: '#8a6a2b', captions: '#6b7a2a', shape: '#7a3f63', three: '#5b4a8a',
-};
+/** Track header icon and name: what the track holds, in her words (the track's own name stays in the tooltip). */
+function trackRole(t: Track): 'text' | 'captions' | 'video' | 'music' {
+  if (t.kind === 'audio') return 'music';
+  if (t.clips.length && t.clips.every((c) => c.type === 'captions')) return 'captions';
+  if (t.clips.length && t.clips.every((c) => c.type === 'text' || c.type === 'shape' || c.type === 'three')) return 'text';
+  return 'video';
+}
+const ROLE_ICON = { text: 'text', captions: 'captions', video: 'media', music: 'music' } as const;
 
 export function clipLabel(project: Project, c: Clip): string {
   if (c.name) return c.name;
@@ -47,12 +54,14 @@ const Waveform = memo(function Waveform({ mediaId, inPoint, speed, duration, wid
     const c = ref.current;
     if (!c || !data) return;
     const w = Math.max(1, Math.min(8000, Math.round(width)));
-    const h = 22;
+    const h = WAVE_H;
     c.width = w;
     c.height = h;
     const ctx = c.getContext('2d')!;
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    // Neutral white at about a third: the waveform is texture, not a signal.
+    ctx.fillStyle = cssVar('--white', 'white');
+    ctx.globalAlpha = 0.32;
     for (let x = 0; x < w; x++) {
       const t0 = inPoint + (x / w) * duration * speed;
       const t1 = inPoint + ((x + 1) / w) * duration * speed;
@@ -68,7 +77,7 @@ const Waveform = memo(function Waveform({ mediaId, inPoint, speed, duration, wid
 const Filmstrip = memo(function Filmstrip({ mediaId, inPoint, speed, width, zoom, ready }: { mediaId: string; inPoint: number; speed: number; width: number; zoom: number; ready: boolean }) {
   const meta = useAsync(mediaId, () => api.filmstrip(mediaId), stripCache, ready);
   if (!meta) return null;
-  const h = 30;
+  const h = 36;
   const tw = (meta.tileWidth / meta.tileHeight) * h;
   const n = Math.min(200, Math.ceil(width / tw));
   const tiles = [];
@@ -102,6 +111,7 @@ function ClipView({ project, track, clip, zoom, selected, drag, onPointerDown, a
   project: Project; track: Track; clip: Clip; zoom: number; selected: boolean; drag: DragState | null;
   onPointerDown: (e: React.PointerEvent, kind: DragState['kind'], clip: Clip, track: Track) => void; analysisReady: (id: string) => boolean;
 }) {
+  const s = useStrings();
   let start = clip.start;
   let dur = clip.duration;
   if (drag && drag.clipId === clip.id) {
@@ -119,7 +129,7 @@ function ClipView({ project, track, clip, zoom, selected, drag, onPointerDown, a
   return (
     <div
       className={`clip type-${clip.type} ${selected ? 'selected' : ''} ${hiddenHere ? 'ghost' : ''}`}
-      style={{ left, width, background: CLIP_COLORS[clip.type] }}
+      style={{ left, width }}
       data-clip-id={clip.id}
       data-testid={`clip-${clip.id}`}
       onPointerDown={(e) => onPointerDown(e, 'move', clip, track)}
@@ -127,11 +137,11 @@ function ClipView({ project, track, clip, zoom, selected, drag, onPointerDown, a
     >
       {clip.type === 'video' && media && <Filmstrip mediaId={media} inPoint={inPoint} speed={speed} width={width} zoom={zoom} ready={analysisReady(media)} />}
       {'transitionIn' in clip && clip.transitionIn && <div className="transition" style={{ width: clip.transitionIn.duration * zoom }} title={`${clip.transitionIn.type} transition`} />}
-      <div className="clip-label">{clipLabel(project, clip)}</div>
+      <div className="clip-label">{clip.type === 'text' && <Icon name="text" size={14} />}<span>{clipLabel(project, clip)}</span></div>
       {(clip.type === 'audio' || clip.type === 'video') && media && findMedia(project, media)?.probe.hasAudio && (
         <Waveform mediaId={media} inPoint={inPoint} speed={speed} duration={dur} width={width} ready={analysisReady(media)} />
       )}
-      {kfTimes.map((t) => <span key={t} className="kf" style={{ left: t * zoom - 4 }} title={`Keyframe at ${t.toFixed(2)}s`}><Icon name="diamond" size={9} /></span>)}
+      {kfTimes.map((t) => <span key={t} className="kf" style={{ left: t * zoom - 4 }} title={s.timeline.keyframeAt(t.toFixed(2))}><Icon name="diamond" size={9} /></span>)}
       {!track.locked && <>
         <div className="handle l" onPointerDown={(e) => { e.stopPropagation(); onPointerDown(e, 'trim-l', clip, track); }} />
         <div className="handle r" onPointerDown={(e) => { e.stopPropagation(); onPointerDown(e, 'trim-r', clip, track); }} />
@@ -145,7 +155,7 @@ function Ruler({ duration, zoom, onScrub }: { duration: number; zoom: number; on
   const step = steps.find((s) => s * zoom >= 70) ?? 600;
   const ticks = [];
   for (let t = 0; t <= duration + step; t += step) {
-    ticks.push(<div key={t.toFixed(3)} className="tick" style={{ left: t * zoom }}><span className="mono">{step < 1 ? t.toFixed(2) : toShortTime(t).replace(/\.\d+$/, '')}</span></div>);
+    ticks.push(<div key={t.toFixed(3)} className="tick" style={{ left: t * zoom }}><span className="tabular">{step < 1 ? t.toFixed(2) : toShortTime(t).replace(/\.\d+$/, '')}</span></div>);
   }
   const ref = useRef<HTMLDivElement>(null);
   const scrub = (e: React.PointerEvent) => {
@@ -162,6 +172,7 @@ function Ruler({ duration, zoom, onScrub }: { duration: number; zoom: number; on
 }
 
 export function Timeline() {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const zoom = useStudio((s) => s.zoom);
   const time = useStudio((s) => s.time);
@@ -172,6 +183,8 @@ export function Timeline() {
   const apply = useStudio((s) => s.apply);
   const [drag, setDrag] = useState<DragState | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const headersRef = useRef<HTMLDivElement>(null);
+  const playing = useStudio((s) => s.playing);
   const duration = projectDuration(project);
   const fps = project.settings.fps;
   const width = Math.max(duration + 10, 30) * zoom;
@@ -269,42 +282,72 @@ export function Timeline() {
     return `${t.kind === 'audio' ? 'A' : 'V'}${same.indexOf(t) + 1}`;
   };
 
+  const removeSelected = () => {
+    if (selection.length) void apply(selection.map((id) => ({ op: 'clip.remove', id, ripple })));
+  };
+  // How far the zoom slider is filled (it is a plain range input from 4 to 600 px per second).
+  const zoomPct = Math.round(Math.min(1, Math.max(0, (zoom - 4) / 596)) * 100);
+
   return (
-    <section className="timeline" onPointerMove={onPointerMove} onPointerUp={onPointerUp}>
+    <section className="timeline glass" aria-label={s.timeline.label} data-testid="timeline" onPointerMove={onPointerMove} onPointerUp={onPointerUp}>
       <div className="tl-toolbar">
-        <button className="icon-btn" title={strings.timeline.split} onClick={splitAtPlayhead} data-testid="split"><Icon name="split" /></button>
-        <button className={`chip ${snapping ? 'on' : ''}`} onClick={() => useStudio.setState({ snapping: !snapping })} title={strings.timeline.snap}><Icon name="magnet" size={14} /> {strings.timeline.snap}</button>
-        <button className={`chip ${ripple ? 'on' : ''}`} onClick={() => useStudio.setState({ ripple: !ripple })} title={strings.timeline.rippleHint}><Icon name="ripple" size={14} /> {strings.timeline.ripple}</button>
-        <span className="tl-sep" />
-        <button className="icon-btn" title={strings.timeline.zoomOut} onClick={() => useStudio.getState().setZoom(zoom / 1.4)}><Icon name="zoomOut" /></button>
-        <input className="zoom" type="range" min={4} max={600} value={zoom} onChange={(e) => useStudio.getState().setZoom(Number(e.target.value))} aria-label={strings.common.zoom} />
-        <button className="icon-btn" title={strings.timeline.zoomIn} onClick={() => useStudio.getState().setZoom(zoom * 1.4)}><Icon name="zoomIn" /></button>
-        <span className="tl-sep" />
-        <button className="btn ghost small" onClick={() => void apply([{ op: 'timeline.removeSilences', minDuration: 0.5, padding: 0.12 }])} disabled={!Object.values(analysis).some((a) => a.silences.length)} data-testid="remove-silences">
-          <Icon name="wand" size={14} /> {strings.timeline.removeSilences}
-        </button>
-        <span className="grow" />
-        <button className="btn ghost small" onClick={() => void apply([{ op: 'track.add', kind: 'visual' }])}><Icon name="plus" size={14} /> Video track</button>
-        <button className="btn ghost small" onClick={() => void apply([{ op: 'track.add', kind: 'audio', index: 0 }])}><Icon name="plus" size={14} /> Audio track</button>
+        <div className="tl-group">
+          <button type="button" className="icon-btn" title={s.timeline.split} aria-label={s.timeline.split} onClick={splitAtPlayhead} data-testid="split"><Icon name="split" size={20} /></button>
+          <button type="button" className="icon-btn" title={s.timeline.delete} aria-label={s.timeline.delete} onClick={removeSelected} disabled={!selection.length} data-testid="delete"><Icon name="trash" size={20} /></button>
+          <button type="button" className="icon-btn" aria-pressed={snapping} onClick={() => useStudio.setState({ snapping: !snapping })} title={s.timeline.snap} aria-label={s.timeline.snap}><Icon name="magnet" size={20} /></button>
+          <button type="button" className="icon-btn" aria-pressed={ripple} onClick={() => useStudio.setState({ ripple: !ripple })} title={s.timeline.rippleHint} aria-label={s.timeline.ripple}><Icon name="ripple" size={20} /></button>
+          <span className="tl-sep" aria-hidden />
+          <button type="button" className="btn ghost small" onClick={() => void apply([{ op: 'timeline.removeSilences', minDuration: 0.5, padding: 0.12 }])} disabled={!Object.values(analysis).some((a) => a.silences.length)} data-testid="remove-silences"
+            aria-label={s.timeline.removeSilences} title={s.timeline.removeSilences}>
+            <Icon name="wand" size={16} /><span className="btn-label">{s.timeline.removeSilences}</span>
+          </button>
+          <button type="button" className="btn ghost small note-btn" onClick={() => useStudio.getState().startNote()} data-testid="add-note"
+            aria-label={s.timeline.noteForClaude} title={s.timeline.noteForClaude}>
+            <Icon name="note" size={16} /><span className="btn-label">{s.timeline.noteForClaude}</span>
+          </button>
+        </div>
+        <div className="tl-group tl-transport">
+          <button type="button" className="icon-btn" title={s.viewer.toStart} aria-label={s.viewer.toStart} onClick={() => useStudio.getState().setTime(0)}><Icon name="start" size={20} /></button>
+          <button type="button" className="icon-btn frame-step" title={s.viewer.prevFrame} aria-label={s.viewer.prevFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time - 1 / fps))}><Icon name="stepBack" size={18} /></button>
+          <button type="button" className="play-btn" title={s.viewer.play} aria-label={s.viewer.play} data-testid="play" onClick={() => useStudio.getState().togglePlay()}><Icon name={playing ? 'pause' : 'play'} size={20} /></button>
+          <button type="button" className="icon-btn frame-step" title={s.viewer.nextFrame} aria-label={s.viewer.nextFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time + 1 / fps))}><Icon name="stepFwd" size={18} /></button>
+          <button type="button" className="icon-btn" title={s.viewer.toEnd} aria-label={s.viewer.toEnd} onClick={() => useStudio.getState().setTime(duration)}><Icon name="end" size={20} /></button>
+          <span className="timecode t-timecode" data-testid="timecode">
+            <span className="now">{toTimecode(time, fps)}</span>
+            <span className="total"> / {toTimecode(duration, fps)}</span>
+          </span>
+        </div>
+        <div className="tl-group tl-right">
+          <button type="button" className="btn ghost small" title={`${s.timeline.addTrack}: ${s.timeline.addVideoTrack}`} aria-label={`${s.timeline.addTrack}: ${s.timeline.addVideoTrack}`} onClick={() => void apply([{ op: 'track.add', kind: 'visual' }])}><span className="ico-wide"><Icon name="plus" size={16} /></span><span className="ico-compact"><Icon name="media" size={20} /></span><span className="btn-label">{s.timeline.addVideoTrack}</span></button>
+          <button type="button" className="btn ghost small" title={`${s.timeline.addTrack}: ${s.timeline.addAudioTrack}`} aria-label={`${s.timeline.addTrack}: ${s.timeline.addAudioTrack}`} onClick={() => void apply([{ op: 'track.add', kind: 'audio', index: 0 }])}><span className="ico-wide"><Icon name="plus" size={16} /></span><span className="ico-compact"><Icon name="music" size={20} /></span><span className="btn-label">{s.timeline.addAudioTrack}</span></button>
+          <button type="button" className="icon-btn" title={s.timeline.zoomOut} aria-label={s.timeline.zoomOut} onClick={() => useStudio.getState().setZoom(zoom / 1.4)}><Icon name="zoomOut" size={20} /></button>
+          <input className="zoom" type="range" min={4} max={600} value={zoom} style={{ '--fill': `${zoomPct}%` } as React.CSSProperties}
+            onChange={(e) => useStudio.getState().setZoom(Number(e.target.value))} aria-label={s.timeline.zoom} />
+          <button type="button" className="icon-btn" title={s.timeline.zoomIn} aria-label={s.timeline.zoomIn} onClick={() => useStudio.getState().setZoom(zoom * 1.4)}><Icon name="zoomIn" size={20} /></button>
+        </div>
       </div>
       <div className="tl-body">
-        <div className="tl-headers">
-          <div className="ruler-spacer mono">{toTimecode(time, project.settings.fps)}</div>
-          {tracks.map((t) => (
-            <div className={`track-header ${t.kind}`} key={t.id} style={{ height: TRACK_H }}>
-              <span className="track-tag mono">{trackLabel(t)}</span>
-              <span className="track-name" title={t.id}>{t.name}</span>
-              <span className="track-btns">
-                {t.kind === 'visual'
-                  ? <button className={`mini ${t.hidden ? 'active' : ''}`} title={strings.timeline.hide} onClick={() => void apply([{ op: 'track.update', id: t.id, hidden: !t.hidden }])}><Icon name={t.hidden ? 'eyeOff' : 'eye'} size={14} /></button>
-                  : null}
-                <button className={`mini ${t.muted ? 'active' : ''}`} title={strings.timeline.mute} onClick={() => void apply([{ op: 'track.update', id: t.id, muted: !t.muted }])}><Icon name={t.muted ? 'mute' : 'volume'} size={14} /></button>
-                <button className={`mini ${t.locked ? 'active' : ''}`} title={strings.timeline.lock} onClick={() => void apply([{ op: 'track.update', id: t.id, locked: !t.locked }])}><Icon name={t.locked ? 'lock' : 'unlock'} size={14} /></button>
-              </span>
-            </div>
-          ))}
+        <div className="tl-headers" ref={headersRef}>
+          <div className="ruler-spacer" />
+          {tracks.map((t) => {
+            const role = trackRole(t);
+            return (
+              <div className={`track-header ${t.kind}`} key={t.id} title={`${trackLabel(t)} · ${t.name}`}>
+                <Icon name={ROLE_ICON[role]} size={16} />
+                <span className="track-name">{s.timeline.tracks[role]}</span>
+                <span className="track-btns">
+                  {t.kind === 'visual'
+                    ? <button type="button" className={`mini ${t.hidden ? 'active' : ''}`} aria-pressed={t.hidden} title={s.timeline.hide} aria-label={s.timeline.hide} onClick={() => void apply([{ op: 'track.update', id: t.id, hidden: !t.hidden }])}><Icon name={t.hidden ? 'eyeOff' : 'eye'} size={14} /></button>
+                    : null}
+                  <button type="button" className={`mini ${t.muted ? 'active' : ''}`} aria-pressed={t.muted} title={s.timeline.mute} aria-label={s.timeline.mute} onClick={() => void apply([{ op: 'track.update', id: t.id, muted: !t.muted }])}><Icon name={t.muted ? 'mute' : 'volume'} size={14} /></button>
+                  <button type="button" className={`mini ${t.locked ? 'active' : ''}`} aria-pressed={t.locked} title={s.timeline.lock} aria-label={s.timeline.lock} onClick={() => void apply([{ op: 'track.update', id: t.id, locked: !t.locked }])}><Icon name={t.locked ? 'lock' : 'unlock'} size={14} /></button>
+                </span>
+              </div>
+            );
+          })}
         </div>
         <div className="tl-scroll" ref={scrollRef}
+          onScroll={(e) => { if (headersRef.current) headersRef.current.scrollTop = e.currentTarget.scrollTop; }}
           onWheel={(e) => {
             if (!(e.ctrlKey || e.metaKey)) return;
             e.preventDefault();
@@ -312,10 +355,13 @@ export function Timeline() {
           }}>
           <div className="tl-content" style={{ width }}>
             <Ruler duration={Math.max(duration, 30)} zoom={zoom} onScrub={(t) => useStudio.getState().setTime(snapToFrame(t))} />
-            {project.markers.map((m) => <div key={m.id} className="marker" style={{ left: m.t * zoom, borderColor: m.color ?? undefined }} title={m.label} />)}
+            {project.markers.map((m) => m.kind === 'note'
+              ? <button key={m.id} type="button" className="note-tag" style={{ left: m.t * zoom }} title={`${s.notes.label}: ${m.label}`} aria-label={`${s.notes.label}: ${m.label}`} data-testid="note-tag"
+                  onPointerDown={(e) => e.stopPropagation()} onClick={() => useStudio.getState().setTime(m.t)}><Icon name="note" size={9} /></button>
+              : <div key={m.id} className="marker" style={{ left: m.t * zoom, borderColor: m.color ?? undefined }} title={m.label} />)}
             {tracks.map((t) => (
               <div key={t.id} className={`lane ${t.kind} ${t.locked ? 'locked' : ''} ${drag?.kind === 'move' && drag.targetTrack === t.id && drag.trackId !== t.id ? 'drop' : ''}`}
-                style={{ height: TRACK_H }} data-track-id={t.id}
+                data-track-id={t.id}
                 onPointerDown={(e) => { if (e.target === e.currentTarget) useStudio.getState().select([]); }}
                 onDragOver={(e) => { if (e.dataTransfer.types.includes('application/x-lynk-media')) e.preventDefault(); }}
                 onDrop={(e) => void onDropMedia(e, t)}>
@@ -324,16 +370,17 @@ export function Timeline() {
                 ))}
                 {drag?.kind === 'move' && drag.targetTrack === t.id && drag.trackId !== t.id && (() => {
                   const c = project.tracks.flatMap((x) => x.clips).find((x) => x.id === drag.clipId)!;
-                  return <div className="clip ghost-target" style={{ left: (c.start + drag.dt) * zoom, width: c.duration * zoom, background: CLIP_COLORS[c.type] }}><div className="clip-label">{clipLabel(project, c)}</div></div>;
+                  return <div className={`clip type-${c.type} ghost-target`} style={{ left: (c.start + drag.dt) * zoom, width: c.duration * zoom }}><div className="clip-label"><span>{clipLabel(project, c)}</span></div></div>;
                 })()}
               </div>
             ))}
-            {project.tracks.every((t) => t.clips.length === 0) && <div className="tl-empty">{strings.timeline.empty}</div>}
+            {project.tracks.every((t) => t.clips.length === 0) && <div className="tl-empty">{s.timeline.empty}</div>}
             {drag?.snapAt !== null && drag?.snapAt !== undefined && <div className="snapline" style={{ left: drag.snapAt * zoom }} />}
             <div className="playhead" style={{ left: time * zoom }} data-testid="playhead"><div className="playhead-cap" /></div>
           </div>
         </div>
       </div>
+      <NoteEditor />
     </section>
   );
 }

@@ -1,0 +1,92 @@
+/*
+ * The journey screens: 02 Klaar voor Claude (waiting), 03 Claude bewerkt (working) and the handover (04).
+ * Tokens only. Text on glass uses text-dim-glass; lime only for the primary action, progress and the logo.
+ */
+
+/* ---------- 02 waiting ---------- */
+.waiting {
+  position: relative; z-index: 2; min-height: 0; overflow: auto;
+  display: flex; align-items: center; justify-content: center; padding: var(--space-6);
+}
+.waiting-grid { display: grid; grid-template-columns: 300px 440px; gap: var(--space-18); align-items: center; }
+.drop-zone {
+  position: relative; width: 300px; height: 533px; max-height: calc(100vh - var(--topbar-height) - 2 * var(--space-6));
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-4);
+  padding: var(--space-6); text-align: center;
+  border: 1px dashed var(--line-strong); border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--bg-000) 30%, transparent);
+  transition: background var(--duration-fast), border-color var(--duration-fast);
+}
+.drop-zone.is-over { border-color: var(--text); background: var(--fill-subtle); }
+.drop-icon { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--fill-selected); color: var(--text); }
+.drop-types, .drop-added { color: var(--text-dim-glass); }
+.drop-added { position: absolute; left: 0; right: 0; bottom: var(--space-6); }
+.waiting-text { display: flex; flex-direction: column; gap: var(--space-7); }
+.waiting-intro { display: flex; flex-direction: column; gap: var(--space-4); }
+.waiting-intro h1 { margin: 0; }
+.waiting-intro p { margin: 0; color: var(--text-dim-glass); }
+.waiting-steps { list-style: none; margin: 0; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-5); }
+.waiting-steps li { display: flex; align-items: flex-start; gap: var(--space-4); }
+.waiting-step-n {
+  flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
+  background: var(--fill-selected); color: var(--text); font-size: 13px; font-weight: 600; line-height: 1;
+}
+.waiting-step-title { font-size: 15px; line-height: 22px; font-weight: 600; }
+.waiting-step-body { color: var(--text-dim-glass); }
+.waiting-actions { display: flex; align-items: center; gap: var(--space-3); }
+
+/* ---------- 03 working: drawn over the editor, whose panels are hidden ---------- */
+.app[data-stage='working'] [data-panel] { visibility: hidden; }
+/* The stage clips for zoomed views; at its working size that would cut the video's shadow into a box. */
+.app[data-stage='working'] .viewer-stage, .app[data-stage='handover'] .viewer-stage { overflow: visible; }
+/* Watch only: while Claude works and during the handover her video takes no clicks or keys (the Viewer is inert too). */
+.app[data-stage='working'] .viewer-stage, .app[data-stage='handover'] .viewer-stage { pointer-events: none; }
+.working { position: absolute; z-index: 4; left: 0; right: 0; top: var(--topbar-height); bottom: 0; pointer-events: none; }
+.working-layout {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  gap: var(--space-18); padding: var(--space-6) var(--space-6) var(--space-12);
+}
+.working-slot { flex: none; }
+.working .progress-card, .working .working-foot { pointer-events: auto; }
+.working.is-leaving .progress-card, .working.is-leaving .working-foot { pointer-events: none; }
+.working-foot {
+  position: absolute; left: 0; right: 0; bottom: var(--space-4);
+  display: flex; align-items: center; justify-content: center; gap: var(--space-3); flex-wrap: wrap;
+  color: var(--text-dim-glass); text-align: center;
+}
+.working-foot p { margin: 0; }
+.link-btn {
+  height: var(--target-sm); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-xs); background: transparent;
+  color: var(--text); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong);
+  transition: text-decoration-color var(--duration-fast);
+}
+.link-btn:hover:not(:disabled) { text-decoration-color: var(--text); }
+
+/* ---------- the progress card ---------- */
+.progress-card {
+  flex: none; width: 380px; padding: var(--space-6); border-radius: var(--radius-xl);
+  display: flex; flex-direction: column; gap: var(--space-5);
+}
+.progress-head { display: flex; align-items: center; gap: var(--space-4); }
+.progress-title { margin: 0; }
+.progress-sub { color: var(--text-dim-glass); }
+.progress-sub:empty { display: none; }
+.progress-meter { display: flex; flex-direction: column; gap: var(--space-2); }
+.progress-track { position: relative; height: 4px; border-radius: 2px; background: var(--fill-selected); overflow: hidden; }
+.progress-fill { height: 100%; width: 0; border-radius: 2px; background: var(--accent); transition: width var(--duration-panel) var(--ease-out); }
+.progress-track.is-indeterminate .progress-fill { position: absolute; width: 30%; animation: progress-wander var(--duration-breath) var(--ease-in-out) infinite alternate; }
+@keyframes progress-wander { from { left: 0; } to { left: 70%; } }
+.app[data-reduced-motion] .progress-track.is-indeterminate .progress-fill { animation: none; width: 100%; opacity: 0.4; }
+@media (prefers-reduced-motion: reduce) {
+  .progress-track.is-indeterminate .progress-fill { animation: none; width: 100%; opacity: 0.4; }
+}
+.progress-numbers { display: flex; justify-content: space-between; color: var(--text-dim-glass); font-weight: 400; }
+.progress-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.progress-step { display: flex; align-items: center; gap: var(--space-3); font-size: 15px; line-height: 22px; color: var(--text-dim-glass); }
+.progress-step.is-current { color: var(--text); font-weight: 600; }
+.progress-mark { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; color: var(--text-dim-glass); }
+.progress-step.is-current .progress-mark { border: 2px solid var(--accent-tint); border-top-color: var(--accent); }
+.progress-step.is-todo .progress-mark { border: 2px solid var(--fill-strong); }
+/* Where a stalled plan stopped: marked like the current step, but the ring has no moving accent arc. */
+.progress-step.is-stopped { color: var(--text); font-weight: 600; }
+.progress-step.is-stopped .progress-mark { border: 2px solid var(--line-strong); }

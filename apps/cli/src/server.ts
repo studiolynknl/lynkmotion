@@ -9,7 +9,7 @@ import { createWriteStream } from 'node:fs';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   ProjectStore, readBody, RenderRoutes, safeJoin, sendFile, sendJson, studioDist,
@@ -19,6 +19,7 @@ import {
   applyOpsAction, cutoutAction, exportAction, frameAction, presetsAction, providersAction, sheetAction, transcribeAction,
   type RenderHost,
 } from './actions.ts';
+import { clearCurrentProject, writeCurrentProject } from './current.ts';
 
 
 const MAX_UPLOAD = 16 * 1024 ** 3;
@@ -69,7 +70,32 @@ async function jsonBody<T>(req: IncomingMessage): Promise<T> {
   }
 }
 
-export async function startStudioServer(opts: { dir: string; port?: number; host?: string }): Promise<StudioServer> {
+/** How an agent starts Lynk Motion: an MCP config to paste into Claude, and the command for a terminal. */
+export interface AgentConfig { config: Record<string, unknown>; command: string }
+
+/**
+ * The `lynk` of this checkout or install, run by the Node that runs this server. `entry` is the script
+ * that started it (the CLI passes its own, which also covers the copy bundled in the desktop app).
+ */
+export function defaultAgentConfig(entry = resolve(import.meta.dirname, '..', 'bin', 'lynk.mjs')): AgentConfig {
+  // the desktop app's bundled CLI runs on the app's own executable in Node mode
+  const env = process.env.ELECTRON_RUN_AS_NODE ? { env: { ELECTRON_RUN_AS_NODE: '1' } } : {};
+  return {
+    config: { mcpServers: { lynkmotion: { command: process.execPath, args: [entry, 'mcp'], ...env } } },
+    command: `"${process.execPath}" "${entry}"`,
+  };
+}
+
+export async function startStudioServer(opts: {
+  dir: string; port?: number; host?: string;
+  /** The MCP config the studio's "Claude koppelen" dialog copies; the desktop app passes its own. */
+  agentConfig?: () => AgentConfig;
+  /**
+   * Where to note the open project for `lynk mcp` without a folder (see current.ts). `lynk studio` and the
+   * desktop app pass it; without it nothing is written.
+   */
+  currentProjectFile?: string;
+}): Promise<StudioServer> {
   const host = opts.host ?? '127.0.0.1';
   const store = await ProjectStore.open(opts.dir);
   store.watch();
@@ -92,6 +118,8 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
     canRedo: store.canRedo,
     fonts: (await routes.projectPayload()).fonts,
     jobs: [...jobs.values()],
+    progress: store.progress,
+    progressAt: store.progressAt,
   });
 
   const onChange = (ev: ChangeEvent) => {
@@ -104,6 +132,8 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
   };
   store.on('change', onChange);
   store.on('analysis', onAnalysis);
+  const onProgress = (ev: { progress: unknown; at: number }) => broadcast({ type: 'progress', progress: ev.progress, at: ev.at });
+  store.on('progress', onProgress);
 
   events.on('connection', (ws: WebSocket) => {
     void state().then((s) => ws.send(JSON.stringify({ type: 'hello', ...s })));
@@ -161,7 +191,8 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
       try {
         // Stream to disk: phone videos are often several GB.
         await pipeline(req, limitBytes(MAX_UPLOAD), createWriteStream(tmp));
-        const asset = await store.importMedia(tmp, { analyze: false, name });
+        // her own import: 'studio', so it never counts as Claude working
+        const asset = await store.importMedia(tmp, { analyze: false, name, source: 'studio' });
         sendJson(res, 200, { ok: true, asset });
         store.analyze(asset.id).catch(() => undefined);
       } finally {
@@ -176,12 +207,12 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
     }
     if (post && path === '/api/transcribe') {
       const body = await jsonBody<{ mediaId: string; provider?: string; language?: string; force?: boolean }>(req);
-      sendJson(res, 200, { ok: true, results: await transcribeAction(store, body.mediaId, { provider: body.provider, language: body.language, force: body.force === true }) });
+      sendJson(res, 200, { ok: true, results: await transcribeAction(store, body.mediaId, { provider: body.provider, language: body.language, force: body.force === true, source: 'studio' }) });
       return true;
     }
     if (post && path === '/api/cutout') {
       const body = await jsonBody<{ mediaId: string; provider?: string }>(req);
-      sendJson(res, 200, { ok: true, ...(await cutoutAction(store, body.mediaId, body.provider)) });
+      sendJson(res, 200, { ok: true, ...(await cutoutAction(store, body.mediaId, body.provider, 'studio')) });
       return true;
     }
     if (post && path === '/api/export') {
@@ -197,6 +228,10 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
     }
     if (req.method === 'GET' && path === '/api/presets') {
       sendJson(res, 200, presetsAction());
+      return true;
+    }
+    if (req.method === 'GET' && path === '/api/agent-config') {
+      sendJson(res, 200, (opts.agentConfig ?? defaultAgentConfig)());
       return true;
     }
     if (req.method === 'GET' && path === '/api/providers') {
@@ -276,13 +311,16 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
   const shown = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
   const url = `http://${shown.includes(':') ? `[${shown}]` : shown}:${port}`;
   renderHost = { routes, baseUrl: url };
+  if (opts.currentProjectFile) writeCurrentProject(opts.currentProjectFile, store.dir);
 
   return {
     url,
     store,
     async close() {
+      if (opts.currentProjectFile) clearCurrentProject(opts.currentProjectFile, store.dir);
       store.off('change', onChange);
       store.off('analysis', onAnalysis);
+      store.off('progress', onProgress);
       for (const c of events.clients) c.terminate();
       events.close();
       routes.dispose();

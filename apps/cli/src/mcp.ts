@@ -7,18 +7,21 @@ import { resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { referenceMarkdown } from '@lynkmotion/core';
+import { MAX_ETA_SECONDS, referenceMarkdown } from '@lynkmotion/core';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import {
   applyOpsAction, contextAction, cutoutAction, exportAction, formatOpError, frameAction, importAction,
-  presetsAction, providersAction, sheetAction, transcribeAction, Workspace,
+  presetsAction, progressAction, providersAction, sheetAction, transcribeAction, Workspace,
 } from './actions.ts';
+import { currentProjectFile, readCurrentProject } from './current.ts';
 import { VERSION } from './version.ts';
 
 const INSTRUCTIONS = `Lynk Motion edits short social videos as data.
 Workflow: get_context (ids, times, transcript, silences) → apply_ops (atomic JSON ops; see get_reference section "ops") → render_frame or render_contact_sheet to check → export.
+Call report_progress with all your steps before your first edit, again after each step, and with done: true at the end; the person watches these steps in the studio.
+The context lists "Notes from the person" (markers of kind "note"): act on each one, then remove it with the marker.remove op.
 Times are seconds on the timeline (snapped to frames). Track 0 is the bottom layer. A failed batch changes nothing and returns the failing op index, a code and a hint.
-Every tool takes an optional "project" folder; without it the server's default project is used.`;
+Every tool takes an optional "project" folder; without it the folder \`lynk mcp\` was started with is used, else the project open in the Lynk Motion studio.`;
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 
@@ -36,13 +39,19 @@ function tool<A>(fn: (args: A) => Promise<{ content: Content[]; isError?: boolea
   };
 }
 
-const project = z.string().optional().describe('Project folder. Default: the folder the server was started with (or the last created project).');
+const project = z.string().optional().describe('Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.');
 const time = z.union([z.number(), z.string()]).describe('Seconds (1.5) or a timecode ("00:00:01:15", "0:01.5").');
 
 export function createMcpServer(opts: { project?: string } = {}) {
   const ws = new Workspace(opts.project ? resolve(opts.project) : undefined);
   let defaultDir = ws.defaultDir;
-  const open = (dir?: string) => ws.open(dir ?? defaultDir);
+  // read on every call: Claude starts this server long before she opens a project
+  const openInStudio = () => {
+    const dir = readCurrentProject(currentProjectFile());
+    if (!dir) throw new Error('No project is open in Lynk Motion. Ask the person to open a project in Lynk Motion (or run `lynk studio <folder>`), or pass a project folder.');
+    return dir;
+  };
+  const open = (dir?: string) => ws.open(dir ?? defaultDir ?? openInStudio());
   const server = new McpServer({ name: 'lynk-motion', version: VERSION }, { instructions: INSTRUCTIONS });
 
   server.registerTool('create_project', {
@@ -110,7 +119,7 @@ export function createMcpServer(opts: { project?: string } = {}) {
       files: z.array(z.string()).min(1).describe('Absolute file paths.'),
       analyze: z.boolean().optional().describe('Default true.'),
     },
-  }, tool(async (a: { project?: string; files: string[]; analyze?: boolean }) => json(await importAction(await open(a.project), a.files, { analyze: a.analyze }))));
+  }, tool(async (a: { project?: string; files: string[]; analyze?: boolean }) => json(await importAction(await open(a.project), a.files, { analyze: a.analyze, source: 'mcp' }))));
 
   server.registerTool('transcribe', {
     description: 'Word-level transcript for a media id (or "all"). Providers: whisper (local), openai, deepgram, elevenlabs; or import a .srt/.vtt/.json with "from". Then use captions.generate and timeline.removeWords.',
@@ -122,7 +131,7 @@ export function createMcpServer(opts: { project?: string } = {}) {
       from: z.string().optional().describe('Path of an existing subtitle/transcript file to import.'),
       force: z.boolean().optional().describe('Replace an existing transcript. Without it, media that already has one is refused ("all" skips it), so hand corrections are kept.'),
     },
-  }, tool(async (a: { project?: string; mediaId: string; provider?: string; language?: string; from?: string; force?: boolean }) => json(await transcribeAction(await open(a.project), a.mediaId, a))));
+  }, tool(async (a: { project?: string; mediaId: string; provider?: string; language?: string; from?: string; force?: boolean }) => json(await transcribeAction(await open(a.project), a.mediaId, { ...a, source: 'mcp' }))));
 
   server.registerTool('render_frame', {
     description: 'Render the frame at a time exactly as the export will look, returned as a PNG image.',
@@ -161,6 +170,17 @@ export function createMcpServer(opts: { project?: string } = {}) {
     return json({ file: r.file, sizeMB: +(r.size / 1048576).toFixed(2), duration: r.duration, bitrateKbps: r.bitrateKbps, width: r.width, height: r.height, fps: r.fps, preset: r.preset, warnings: r.warnings });
   }));
 
+  server.registerTool('report_progress', {
+    description: 'Tell the person what you are about to do. Call once with all steps before your first edit, then after each step.',
+    inputSchema: {
+      project,
+      steps: z.array(z.string().min(1).max(80)).min(1).max(12).optional().describe('Your plan: 1 to 12 short step names, each at most 80 characters. Required on the first call and for new work after a finished plan; later calls of the same plan may leave it out.'),
+      current: z.number().int().min(0).describe('0-based index of the step you are on now.'),
+      done: z.boolean().optional().describe('Set true when everything is finished.'),
+      etaSeconds: z.number().int().min(0).max(MAX_ETA_SECONDS).optional().describe('Rough seconds left, if you know (at most 86400).'),
+    },
+  }, tool(async (a: { project?: string; steps?: string[]; current: number; done?: boolean; etaSeconds?: number }) => json(progressAction(await open(a.project), a, 'mcp'))));
+
   server.registerTool('list_presets', {
     description: 'Export platform presets and quality levels, plus configured transcription and cut-out providers.',
     inputSchema: {},
@@ -169,7 +189,7 @@ export function createMcpServer(opts: { project?: string } = {}) {
   server.registerTool('cutout', {
     description: 'Cut out the subject (person/product) of an image (remove.bg) or video (Replicate matting → green screen + chroma key). Imports the result and explains how to place it.',
     inputSchema: { project, mediaId: z.string(), provider: z.enum(['removebg', 'replicate']).optional() },
-  }, tool(async (a: { project?: string; mediaId: string; provider?: string }) => json(await cutoutAction(await open(a.project), a.mediaId, a.provider))));
+  }, tool(async (a: { project?: string; mediaId: string; provider?: string }) => json(await cutoutAction(await open(a.project), a.mediaId, a.provider, 'mcp'))));
 
   const close = server.close.bind(server);
   server.close = async () => {

@@ -168,4 +168,76 @@ describe('ProjectStore', () => {
     expect(s.transcripts[asset.id].words[0].text).toBe('helo');
     writeFileSync(join(dir, 'x'), '');
   });
+
+  it('keeps progress in memory and emits it', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'P' });
+    const seen: unknown[] = [];
+    s.on('progress', (e) => seen.push(e));
+    const before = readFileSync(join(dir, 'project.json'), 'utf8');
+    const p = s.setProgress({ steps: ['Cut', 'Captions'], current: 0, done: false }, 'test');
+    expect(p).toMatchObject({ steps: ['Cut', 'Captions'], current: 0, done: false, source: 'test' });
+    expect(s.progress).toEqual(p);
+    expect(seen).toHaveLength(1);
+    expect(readFileSync(join(dir, 'project.json'), 'utf8')).toBe(before);
+    expect(s.canUndo).toBe(false);
+    // another process sees it through .cache/progress.json
+    expect((await ProjectStore.open(dir)).progress).toEqual(p);
+    s.clearProgress();
+    expect(s.progress).toBeNull();
+    expect(existsSync(join(dir, '.cache', 'progress.json'))).toBe(false);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toMatchObject({ progress: null });
+  });
+
+  it('rejects current past the last step', async () => {
+    const s = await ProjectStore.init(tempDir(), { name: 'P' });
+    expect(() => s.setProgress({ steps: ['A', 'B'], current: 2, done: false }, 'test')).toThrow(/PROGRESS_STEP_OUT_OF_RANGE[\s\S]*hint/);
+    expect(() => s.setProgress({ steps: ['A', 'B'], current: 2, done: true }, 'test')).not.toThrow();
+  });
+
+  it('rejects an eta of more than a day', async () => {
+    const s = await ProjectStore.init(tempDir(), { name: 'P' });
+    expect(() => s.setProgress({ steps: ['A'], current: 0, done: false, etaSeconds: 86_401 }, 'test')).toThrow(/INVALID[\s\S]*etaSeconds/);
+  });
+
+  it('picks up progress written by another process when watching', async () => {
+    const dir = tempDir();
+    const studio = await ProjectStore.init(dir, { name: 'P' });
+    studio.watch();
+    const got = new Promise<{ progress: { current: number } | null }>((res) => studio.once('progress', res));
+    const cli = await ProjectStore.open(dir);
+    cli.setProgress({ steps: ['A', 'B'], current: 1, done: false }, 'cli');
+    expect((await got).progress?.current).toBe(1);
+    studio.close();
+  });
+
+  it('treats a repeated report from another process as an update and keeps the last good value on a corrupt file', async () => {
+    const dir = tempDir();
+    const studio = await ProjectStore.init(dir, { name: 'P' });
+    const seen: { at: number }[] = [];
+    studio.on('progress', (e) => seen.push(e));
+    const cli = await ProjectStore.open(dir);
+    const plan = { steps: ['A', 'B'], current: 0, done: false };
+    cli.setProgress(plan, 'cli');
+    studio.syncProgress();
+    cli.setProgress(plan, 'cli');
+    studio.syncProgress();
+    studio.syncProgress();
+    expect(seen).toHaveLength(2);
+    expect(seen[1].at).toBeGreaterThan(seen[0].at);
+    expect(studio.progressAt).toBe(seen[1].at);
+    writeFileSync(join(dir, '.cache', 'progress.json'), '{"progress":');
+    studio.syncProgress();
+    expect(studio.progress?.steps).toEqual(['A', 'B']);
+    expect(seen).toHaveLength(2);
+  });
+
+  it('reports invalid input in the structured style and clamps current when done', async () => {
+    const s = await ProjectStore.init(tempDir(), { name: 'P' });
+    expect(() => s.setProgress({ steps: [], current: 0, done: false }, 't')).toThrow(/INVALID[\s\S]*hint/);
+    expect(() => s.setProgress({ steps: ['x'.repeat(81)], current: 0, done: false }, 't')).toThrow(/INVALID/);
+    expect(() => s.setProgress({ steps: ['A', 'B'], current: 3, done: true }, 't')).toThrow(/PROGRESS_STEP_OUT_OF_RANGE/);
+    expect(s.setProgress({ steps: ['A', 'B'], current: 1, done: true }, 't').current).toBe(2);
+  });
 });

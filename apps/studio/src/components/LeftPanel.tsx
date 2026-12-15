@@ -4,9 +4,11 @@ import {
   type MediaAsset, type Project,
 } from '@lynkmotion/core';
 import { api } from '../lib/api.ts';
-import { snapToFrame, useStudio, type LeftTab } from '../lib/store.ts';
-import { strings } from '../strings.ts';
+import { snapToFrame, useStudio, type RailTool } from '../lib/store.ts';
+import { AUDIO_ACCEPT, draggingFiles, MEDIA_ACCEPT, useMediaUpload } from '../lib/upload.ts';
+import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
+import { NotesPanel } from './Notes.tsx';
 
 /** A visual track (above the main one) that is free in [start, start+dur]; creates one in the same batch if needed. */
 export function freeOverlayTrack(project: Project, start: number, dur: number): { trackId: string; ops: unknown[] } {
@@ -25,6 +27,7 @@ async function addAndSelect(ops: unknown[]) {
 }
 
 function MediaItem({ m }: { m: MediaAsset }) {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const analysis = useStudio((s) => s.analysis[m.id]);
   const analyzing = useStudio((s) => s.analyzing.includes(m.id));
@@ -54,25 +57,25 @@ function MediaItem({ m }: { m: MediaAsset }) {
       onDragStart={(e) => { e.dataTransfer.setData('application/x-lynk-media', m.id); e.dataTransfer.effectAllowed = 'copy'; }}>
       <div className={`thumb ${m.kind}`} style={thumb ? { backgroundImage: `url(${thumb})` } : undefined}>
         {!thumb && <Icon name={m.kind === 'audio' ? 'volume' : 'film'} size={18} />}
-        {m.probe.duration > 0 && <span className="dur mono">{toShortTime(m.probe.duration)}</span>}
+        {m.probe.duration > 0 && <span className="dur tabular">{toShortTime(m.probe.duration)}</span>}
       </div>
       <div className="media-meta">
         <div className="media-name" title={`${m.name} · ${m.id}`}>{m.name}</div>
         <div className="media-sub">
-          {analyzing ? <span className="pending"><span className="spinner" />{strings.media.analyzing}</span>
+          {analyzing ? <span className="pending"><span className="spinner" />{s.media.analyzing}</span>
             : <>
               {m.probe.width ? <span>{m.probe.width}×{m.probe.height}</span> : null}
-              {analysis?.silences.length ? <span>{strings.media.silences(analysis.silences.length)}</span> : null}
-              {transcript ? <span className="ok">{strings.media.words(transcript.words.length)}</span> : null}
+              {analysis?.silences.length ? <span>{s.media.silences(analysis.silences.length)}</span> : null}
+              {transcript ? <span className="ok">{s.media.words(transcript.words.length)}</span> : null}
             </>}
         </div>
         <div className="media-actions">
-          <button className="btn tiny" onClick={() => void addToTimeline()} data-testid={`add-${m.id}`}><Icon name="plus" size={12} /> {strings.media.addToTimeline}</button>
+          <button className="btn small" onClick={() => void addToTimeline()} data-testid={`add-${m.id}`}><Icon name="plus" size={12} /> {s.media.addToTimeline}</button>
           {m.kind !== 'image' && m.probe.hasAudio && (
-            <button className="btn tiny ghost" onClick={() => { if (transcript && !window.confirm(strings.media.retranscribeConfirm)) return; void run(strings.media.transcribing(m.name), () => api.transcribe(m.id, { force: !!transcript })); }}>{transcript ? strings.media.retranscribe : strings.media.transcribe}</button>
+            <button className="btn small ghost" onClick={() => { if (transcript && !window.confirm(s.media.retranscribeConfirm)) return; void run(s.media.transcribing(m.name), () => api.transcribe(m.id, { force: !!transcript })); }}>{transcript ? s.media.retranscribe : s.media.transcribe}</button>
           )}
           {m.kind !== 'audio' && (
-            <button className="btn tiny ghost" title={strings.media.cutoutHint} onClick={() => void run(strings.media.cuttingOut(m.name), () => api.cutout(m.id))}>{strings.media.cutout}</button>
+            <button className="btn small ghost" title={s.media.cutoutHint} onClick={() => void run(s.media.cuttingOut(m.name), () => api.cutout(m.id))}>{s.media.cutout}</button>
           )}
         </div>
       </div>
@@ -80,30 +83,31 @@ function MediaItem({ m }: { m: MediaAsset }) {
   );
 }
 
-function MediaTab() {
+/** Media, or only its audio (the Muziek tool). */
+function MediaTab({ audioOnly = false }: { audioOnly?: boolean }) {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
-  const run = useStudio((s) => s.run);
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
-  const upload = (files: FileList | File[]) => run('Importing…', async () => {
-    for (const f of Array.from(files)) await api.upload(f);
-  });
+  const media = audioOnly ? project.media.filter((m) => m.kind === 'audio') : project.media;
+  const upload = useMediaUpload();
   return (
     <div className={`media-tab ${over ? 'over' : ''}`}
-      onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }}
+      onDragOver={(e) => { if (draggingFiles(e)) { e.preventDefault(); setOver(true); } }}
       onDragLeave={() => setOver(false)}
       onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setOver(false); void upload(e.dataTransfer.files); } }}>
-      <button className="btn wide" onClick={() => input.current?.click()}><Icon name="upload" size={14} /> {strings.media.import}</button>
-      <input ref={input} type="file" multiple hidden accept="video/*,audio/*,image/*" data-testid="file-input" onChange={(e) => { if (e.target.files) void upload(e.target.files); e.target.value = ''; }} />
-      <p className="hint center">{strings.media.drop}</p>
-      {project.media.length === 0 ? <p className="panel-empty">{strings.media.empty}</p> : (
-        <ul className="media-list">{project.media.map((m) => <MediaItem key={m.id} m={m} />)}</ul>
+      <button className="btn wide" onClick={() => input.current?.click()}><Icon name="upload" size={18} /> {s.media.import}</button>
+      <input ref={input} type="file" multiple hidden accept={audioOnly ? AUDIO_ACCEPT : MEDIA_ACCEPT} data-testid="file-input" onChange={(e) => { if (e.target.files) void upload(e.target.files); e.target.value = ''; }} />
+      <p className="hint center">{s.media.drop}</p>
+      {media.length === 0 ? <p className="panel-empty">{audioOnly ? s.rail.musicEmpty : s.media.empty}</p> : (
+        <ul className="media-list">{media.map((m) => <MediaItem key={m.id} m={m} />)}</ul>
       )}
     </div>
   );
 }
 
 function TextTab() {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const [anim, setAnim] = useState('popIn');
   const add = (preset: string, text: string) => {
@@ -114,16 +118,17 @@ function TextTab() {
   };
   return (
     <div className="tab-pad">
-      <label className="field-inline">{strings.text.animations}
+      <label className="field">
+        <span className="field-label">{s.text.animations}</span>
         <select value={anim} onChange={(e) => setAnim(e.target.value)}>
           {['popIn', 'slideIn', 'riseIn', 'zoomIn', 'blurIn', 'wipeIn', 'typewriter', 'wordByWord', 'wordPop', 'wordRise', 'none'].map((a) => <option key={a}>{a}</option>)}
         </select>
       </label>
       <div className="preset-grid">
         {Object.entries(TEXT_STYLE_PRESETS).map(([name, p]) => (
-          <button key={name} className="preset-card" title={p.description} onClick={() => add(name, name === 'subtitle' ? 'Your subtitle here' : 'Your text')} data-testid={`text-${name}`}>
+          <button key={name} className="preset-card" title={copyOf(s.presets.text, name, p.description).hint} onClick={() => add(name, name === 'subtitle' ? s.text.defaultSubtitle : s.text.placeholder)} data-testid={`text-${name}`}>
             <span className="preset-sample" style={{ fontFamily: String(p.style.fontFamily ?? 'Inter'), fontWeight: Number(p.style.fontWeight ?? 700), textTransform: p.style.uppercase ? 'uppercase' : undefined, color: String(p.style.color ?? '#fff') }}>Aa</span>
-            <span className="preset-name">{humanize(name)}</span>
+            <span className="preset-name">{copyOf(s.presets.text, name, p.description).name}</span>
           </button>
         ))}
       </div>
@@ -132,6 +137,7 @@ function TextTab() {
 }
 
 function CaptionsTab() {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const transcripts = useStudio((s) => s.transcripts);
   const apply = useStudio((s) => s.apply);
@@ -140,24 +146,25 @@ function CaptionsTab() {
   const existing = project.tracks.flatMap((t) => t.clips).some((c) => c.type === 'captions');
   return (
     <div className="tab-pad">
-      {!has && <p className="hint">{strings.captions.needTranscript}</p>}
+      {!has && <p className="hint">{s.captions.needTranscript}</p>}
       <div className="preset-list">
         {Object.entries(CAPTION_STYLE_PRESETS).map(([name, p]) => (
           <button key={name} className={`preset-row ${preset === name ? 'on' : ''}`} onClick={() => setPreset(name)}>
-            <span className="preset-name" title={name}>{humanize(name)}</span>
-            <span className="hint">{p.description}</span>
+            <span className="preset-name" title={name}>{copyOf(s.presets.captions, name, p.description).name}</span>
+            <span className="hint">{copyOf(s.presets.captions, name, p.description).hint}</span>
           </button>
         ))}
       </div>
-      <button className="btn primary wide" disabled={!has} data-testid="generate-captions"
+      <button className="btn wide" disabled={!has} data-testid="generate-captions"
         onClick={async () => { const r = await apply([{ op: 'captions.generate', preset }]); if (r.ok && r.created?.length) useStudio.getState().select([r.created.find((x) => x.startsWith('c_'))!]); }}>
-        <Icon name="captions" size={14} /> {existing ? strings.captions.regenerate : strings.captions.generate}
+        <Icon name="captions" size={18} /> {existing ? s.captions.regenerate : s.captions.generate}
       </button>
     </div>
   );
 }
 
 function TemplateForm({ name, onDone }: { name: string; onDone: () => void }) {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const info = TEMPLATES[name];
   const [params, setParams] = useState<Record<string, string>>({});
@@ -170,14 +177,15 @@ function TemplateForm({ name, onDone }: { name: string; onDone: () => void }) {
       void project;
     }}>
       {Object.entries(info.params).map(([k, desc]) => (
-        <label key={k}><span>{k}</span><input placeholder={desc} value={params[k] ?? ''} onChange={(e) => setParams({ ...params, [k]: e.target.value })} onKeyDown={(e) => e.stopPropagation()} /></label>
+        <label key={k}><span title={k}>{paramCopy(s.presets.templates, name, k, desc).label}</span><input placeholder={paramCopy(s.presets.templates, name, k, desc).hint} value={params[k] ?? ''} onChange={(e) => setParams({ ...params, [k]: e.target.value })} onKeyDown={(e) => e.stopPropagation()} /></label>
       ))}
-      <div className="row-btns"><button type="button" className="btn ghost small" onClick={onDone}>Cancel</button><button className="btn primary small">{strings.elements.add}</button></div>
+      <div className="row-btns"><button type="button" className="btn ghost small" onClick={onDone}>{s.common.cancel}</button><button className="btn small">{s.elements.add}</button></div>
     </form>
   );
 }
 
 function ElementsTab() {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const [open, setOpen] = useState<string | null>(null);
   const { width: W, height: H } = project.settings;
@@ -189,34 +197,46 @@ function ElementsTab() {
   };
   return (
     <div className="tab-pad">
-      <h4>{strings.elements.templates}</h4>
+      <h4>{s.elements.templates}</h4>
       <div className="preset-list">
         {Object.entries(TEMPLATES).map(([name, t]) => (
           <div key={name}>
             <button className={`preset-row ${open === name ? 'on' : ''}`} onClick={() => setOpen(open === name ? null : name)} data-testid={`template-${name}`}>
-              <span className="preset-name" title={name}>{humanize(name)}</span><span className="hint">{t.description}</span>
+              <span className="preset-name" title={name}>{copyOf(s.presets.templates, name, t.description).name}</span><span className="hint">{copyOf(s.presets.templates, name, t.description).hint}</span>
             </button>
             {open === name && <TemplateForm name={name} onDone={() => setOpen(null)} />}
           </div>
         ))}
       </div>
-      <h4>{strings.elements.shapes}</h4>
+      <h4>{s.elements.shapes}</h4>
       <div className="preset-grid">
-        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'rect', width: W * 0.6, height: H * 0.12, radius: 24, fill: '#111111cc', animations: [{ preset: 'popIn' }] })}><span className="shape-ico rect" /><span className="preset-name">{strings.shapes.box}</span></button>
-        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'ellipse', width: 320, height: 320, fill: '#FFE600', animations: [{ preset: 'popIn' }, { preset: 'pulse' }] })}><span className="shape-ico ellipse" /><span className="preset-name">{strings.shapes.circle}</span></button>
-        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'line', width: W * 0.5, height: 8, fill: '#ffffff', animations: [{ preset: 'wipeIn' }] })}><span className="shape-ico line" /><span className="preset-name">{strings.shapes.line}</span></button>
-        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'progress', width: W, height: 12, fill: '#FFE600', transform: { y: H - 6 }, duration: Math.max(1, (() => { const d = Math.max(0, ...project.tracks.flatMap((t) => t.clips.map(clipEnd))); return d || 3; })()) })}><span className="shape-ico progress" /><span className="preset-name">{strings.shapes.progress}</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'rect', width: W * 0.6, height: H * 0.12, radius: 24, fill: '#111111cc', animations: [{ preset: 'popIn' }] })}><span className="shape-ico rect" /><span className="preset-name">{s.shapes.box}</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'ellipse', width: 320, height: 320, fill: '#FFE600', animations: [{ preset: 'popIn' }, { preset: 'pulse' }] })}><span className="shape-ico ellipse" /><span className="preset-name">{s.shapes.circle}</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'line', width: W * 0.5, height: 8, fill: '#ffffff', animations: [{ preset: 'wipeIn' }] })}><span className="shape-ico line" /><span className="preset-name">{s.shapes.line}</span></button>
+        <button className="preset-card" onClick={() => addClip({ type: 'shape', shape: 'progress', width: W, height: 12, fill: '#FFE600', transform: { y: H - 6 }, duration: Math.max(1, (() => { const d = Math.max(0, ...project.tracks.flatMap((t) => t.clips.map(clipEnd))); return d || 3; })()) })}><span className="shape-ico progress" /><span className="preset-name">{s.shapes.progress}</span></button>
       </div>
-      <h4>{strings.elements.scenes}</h4>
+      <h4>{s.elements.scenes}</h4>
       <div className="preset-list">
-        {Object.entries(BUILTIN_SCENES).map(([name, s]) => (
+        {Object.entries(BUILTIN_SCENES).map(([name, scene]) => (
           <button key={name} className="preset-row" onClick={() => addClip({ type: 'three', scene: name, params: name === 'builtin:extruded-text' ? { text: 'LYNK' } : {} })} data-testid={`scene-${name}`}>
-            <span className="preset-name">{name.replace('builtin:', '')}</span><span className="hint">{s.description}</span>
+            <span className="preset-name" title={name}>{copyOf(s.presets.scenes, name, scene.description).name}</span><span className="hint">{copyOf(s.presets.scenes, name, scene.description).hint}</span>
           </button>
         ))}
       </div>
     </div>
   );
+}
+
+interface PresetCopy { name: string; hint: string; params?: Record<string, { label: string; hint: string }> }
+
+/** The name and hint of a style, template or scene in the current language; an id that has none yet falls back to core's text. */
+function copyOf(group: object, id: string, description: string): PresetCopy {
+  return (group as Record<string, PresetCopy | undefined>)[id] ?? { name: humanize(id.replace('builtin:', '')), hint: description };
+}
+
+/** The label and hint of a template field in the current language, falling back to its key and core's text. */
+function paramCopy(group: object, template: string, key: string, description: string) {
+  return copyOf(group, template, '').params?.[key] ?? { label: key, hint: description };
 }
 
 /** "lowerThird" / "bold-title" → "Lower third" / "Bold title". The id stays in the tooltip for talking to agents. */
@@ -225,26 +245,32 @@ export function humanize(id: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-export function LeftPanel() {
-  const tab = useStudio((s) => s.leftTab);
-  const tabs: { id: LeftTab; icon: string }[] = [
-    { id: 'media', icon: 'film' }, { id: 'text', icon: 'text' }, { id: 'captions', icon: 'captions' }, { id: 'elements', icon: 'shapes' },
-  ];
+/** What a rail tool shows in its panel next to the rail. */
+function ToolContent({ tool }: { tool: RailTool }) {
+  const s = useStrings();
+  switch (tool) {
+    case 'media': return <MediaTab />;
+    case 'text': return <TextTab />;
+    case 'captions': return <CaptionsTab />;
+    case 'music': return <MediaTab audioOnly />;
+    case 'shapes': return <ElementsTab />;
+    case 'notes': return <NotesPanel />;
+  }
+}
+
+/**
+ * The open rail tool's panel: a glass flyout next to the rail that floats over the edge of the stage
+ * (it does not push the video). Escape closes it.
+ */
+export function ToolFlyout({ tool, onClose }: { tool: RailTool; onClose: () => void }) {
+  const s = useStrings();
   return (
-    <aside className="left">
-      <nav className="tabs fill">
-        {tabs.map((t) => (
-          <button key={t.id} className={`tab ${tab === t.id ? 'on' : ''}`} onClick={() => useStudio.setState({ leftTab: t.id })} data-testid={`tab-${t.id}`}>
-            <Icon name={t.icon} size={15} /><span>{strings.tabs[t.id]}</span>
-          </button>
-        ))}
-      </nav>
+    <section className="flyout glass" aria-label={s.rail[tool]} data-testid="flyout" data-tool={tool}
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}>
+      <header className="flyout-head"><h2 className="t-heading">{s.rail[tool]}</h2></header>
       <div className="panel-scroll">
-        {tab === 'media' && <MediaTab />}
-        {tab === 'text' && <TextTab />}
-        {tab === 'captions' && <CaptionsTab />}
-        {tab === 'elements' && <ElementsTab />}
+        <ToolContent tool={tool} />
       </div>
-    </aside>
+    </section>
   );
 }

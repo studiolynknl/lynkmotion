@@ -4,6 +4,10 @@ How to make a good short social video with Lynk Motion. Part one is the craft: w
 
 These are working guidelines for vertical talking-head and product videos, not laws. When the person gives you a brief, a brand style or an example they like, follow that instead.
 
+## Tell the person your plan
+
+Before your first edit, call `report_progress` once with all your steps (`lynk progress <dir> --steps "Cut|Captions|Export" --current 0`). Steps are short names, 1 to 12 of them. After each step, call it again with the next `current` (a 0-based index; `steps` can be left out). When everything is finished, send `done: true`. The progress is not saved in the project and is not part of undo.
+
 ## Part one: the craft
 
 ### Start with the point

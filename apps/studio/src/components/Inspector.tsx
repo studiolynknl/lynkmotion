@@ -4,16 +4,16 @@ import {
 } from '@lynkmotion/core';
 import { resolveTextStyle } from '@lynkmotion/renderer';
 import { selectedClip, useStudio } from '../lib/store.ts';
-import { strings } from '../strings.ts';
+import { useStrings } from '../strings/index.ts';
 import { ColorField, KeyframeButton, NumberField, Row, Section, Select, TextField, Toggle } from './fields.tsx';
 import { Icon } from './Icon.tsx';
 import { clipLabel } from './Timeline.tsx';
 import { FramingButtons, LayoutButtons, LayoutSection, trackUnderPlayhead } from './LayoutSection.tsx';
 
-const S = strings.inspector;
 const presetsOfKind = (kind: string) => Object.entries(ANIMATION_PRESETS).filter(([, p]) => p.kind === kind).map(([n]) => n);
 
 export function Inspector() {
+  const s = useStrings(); const S = s.inspector;
   const project = useStudio((s) => s.project)!;
   const selection = useStudio((s) => s.selection);
   const time = useStudio((s) => s.time);
@@ -25,7 +25,7 @@ export function Inspector() {
     const track = selection.length ? undefined : trackUnderPlayhead(project, time);
     return (
       <div className="inspector">
-        <div className="panel-empty">{selection.length > 1 ? `${selection.length} clips selected` : S.empty}</div>
+        <div className="panel-empty">{selection.length > 1 ? S.clipsSelected(selection.length) : S.empty}</div>
         {media.length > 0 && <Section title={S.layout}><LayoutButtons target={{ ids: media }} /></Section>}
         {track && (
           <Section title={S.layout} right={<span className="hint">{S.layoutTrack(track.name)}</span>}>
@@ -108,7 +108,7 @@ export function Inspector() {
           <>
             <Row label={S.captionMode}><Select value={r.mode} options={['subtitle', 'karaoke', 'wordPop', 'highlight', 'oneWord'] as const} onChange={(v) => setStyle({ mode: v })} /></Row>
             <Row label={S.activeColor} wide><ColorField value={r.activeColor} onChange={(v) => setStyle({ activeColor: v })} /></Row>
-            <Row label={strings.captions.words}><NumberField value={r.maxWordsPerPage} min={1} max={20} step={1} precision={0} onCommit={(v) => setStyle({ maxWordsPerPage: v })} /></Row>
+            <Row label={s.captions.words}><NumberField value={r.maxWordsPerPage} min={1} max={20} step={1} precision={0} onCommit={(v) => setStyle({ maxWordsPerPage: v })} /></Row>
           </>
         )}
       </Section>
@@ -117,16 +117,18 @@ export function Inspector() {
 
   return (
     <div className="inspector" data-testid="inspector">
-      <div className="insp-title">
-        <span className={`type-dot type-${clip.type}`} />
-        <span className="insp-name">{clipLabel(project, clip)}</span>
-        <span className="mono dim id" title={S.clipId}>{clip.id}</span>
-      </div>
+      <header className="insp-head">
+        <div className="insp-name">{clipLabel(project, clip)}</div>
+        <div className="insp-sub">
+          <span>{S.selectedOnTimeline}</span>
+          <span className="insp-id tabular" title={S.clipId}>{clip.id}</span>
+        </div>
+      </header>
 
       <Section title={S.timing}>
         <Row label={S.start}><NumberField value={clip.start} min={0} step={1 / fps} precision={3} suffix="s" testId="insp-start" onCommit={(v) => void apply([{ op: 'clip.move', id: clip.id, start: v }])} /></Row>
         <Row label={S.duration}><NumberField value={clip.duration} min={1 / fps} step={1 / fps} precision={3} suffix="s" testId="insp-duration" onCommit={(v) => void apply([{ op: 'clip.trim', id: clip.id, end: clip.start + v }])} /></Row>
-        <Row label={S.end} wide><span className="mono dim">{toTimecode(clip.start, fps)} → {toTimecode(clipEnd(clip), fps)}</span></Row>
+        <Row label={S.end} wide><span className="tabular dim">{toTimecode(clip.start, fps)} → {toTimecode(clipEnd(clip), fps)}</span></Row>
       </Section>
 
       {(clip.type === 'video' || clip.type === 'image') && <LayoutSection clip={clip} ids={[clip.id]} />}
@@ -173,7 +175,7 @@ export function Inspector() {
         <Section title={S.scene}>
           <Row label={S.scene} wide><TextField value={clip.scene} onCommit={(v) => void update({ scene: v })} /></Row>
           <Row label={S.params} wide>
-            <TextField multiline value={JSON.stringify(clip.params ?? {}, null, 1)} onCommit={(v) => { try { void update({ params: JSON.parse(v) }); } catch { useStudio.setState({ error: { message: 'Parameters must be JSON', at: Date.now() } }); } }} />
+            <TextField multiline value={JSON.stringify(clip.params ?? {}, null, 1)} onCommit={(v) => { try { void update({ params: JSON.parse(v) }); } catch { useStudio.setState({ error: { message: S.paramsInvalid, at: Date.now() } }); } }} />
           </Row>
         </Section>
       )}
@@ -214,8 +216,8 @@ export function Inspector() {
       )}
 
       <div className="insp-actions">
-        <button className="btn ghost small" onClick={() => void apply([{ op: 'clip.duplicate', id: clip.id }])}><Icon name="copy" size={14} /> {S.duplicate}</button>
-        <button className="btn danger small" onClick={() => void apply([{ op: 'clip.remove', id: clip.id, ripple: useStudio.getState().ripple }])}><Icon name="trash" size={14} /> {S.delete}</button>
+        <button type="button" className="btn ghost small" onClick={() => void apply([{ op: 'clip.duplicate', id: clip.id }])}><Icon name="copy" size={18} /> {S.duplicate}</button>
+        <button type="button" className="btn ghost small dim-btn" onClick={() => void apply([{ op: 'clip.remove', id: clip.id, ripple: useStudio.getState().ripple }])}><Icon name="trash" size={18} /> {S.delete}</button>
       </div>
     </div>
   );
@@ -223,6 +225,7 @@ export function Inspector() {
 
 /** Caption words, editable in place (for typos the transcription got wrong). */
 function CaptionWords({ clipId }: { clipId: string }) {
+  const s = useStrings(); const S = s.inspector;
   const project = useStudio((s) => s.project)!;
   const time = useStudio((s) => s.time);
   const apply = useStudio((s) => s.apply);

@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
-import { startStudioServer } from '../src/server.ts';
+import { defaultAgentConfig, startStudioServer } from '../src/server.ts';
 
 afterAll(async () => { await closeRenderers(); });
 
@@ -180,6 +180,38 @@ describe('studio server', () => {
       ws.close();
     } finally {
       await srv.close();
+    }
+  });
+  it('serves the MCP config for this project', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Agent' });
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const r = await fetch(`${srv.url}/api/agent-config`);
+      expect(r.status).toBe(200);
+      const body = await r.json() as { config: { mcpServers: { lynkmotion: { command: string; args: string[] } } }; command: string };
+      const bin = join(import.meta.dirname, '..', 'bin', 'lynk.mjs');
+      expect(body.config).toEqual({ mcpServers: { lynkmotion: { command: process.execPath, args: [bin, 'mcp'] } } });
+      expect(existsSync(body.config.mcpServers.lynkmotion.args[0])).toBe(true);
+      expect(body.command).toContain(bin);
+      // another website cannot read it
+      expect((await fetch(`${srv.url}/api/agent-config`, { headers: { origin: 'https://evil.example' } })).status).toBe(403);
+    } finally {
+      await srv.close();
+    }
+    // `lynk studio` passes its own entry script; the desktop app's bundled CLI runs in Electron's Node mode
+    process.env.ELECTRON_RUN_AS_NODE = '1';
+    try {
+      expect(defaultAgentConfig('/app/dist/cli.mjs').config).toEqual({ mcpServers: { lynkmotion: { command: process.execPath, args: ['/app/dist/cli.mjs', 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } } } });
+    } finally {
+      delete process.env.ELECTRON_RUN_AS_NODE;
+    }
+    const config = { mcpServers: { lynkmotion: { command: 'C:\\Lynk Motion\\Lynk Motion.exe', args: ['cli.mjs', 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } } } };
+    const injected = await startStudioServer({ dir, port: 0, agentConfig: () => ({ config, command: '"lynk.cmd"' }) });
+    try {
+      expect(await (await fetch(`${injected.url}/api/agent-config`)).json()).toEqual({ config, command: '"lynk.cmd"' });
+    } finally {
+      await injected.close();
     }
   });
 });

@@ -14,7 +14,7 @@ export function installShortcuts(): () => void {
     const s = useStudio.getState();
     const p = s.project;
     // Only the editor has shortcuts: not while Claude works or during the handover.
-    if (!p || s.exportOpen || s.stage !== 'editing') return;
+    if (!p || s.exportOpen || s.dialog || s.stage !== 'editing') return;
     const fps = p.settings.fps;
     const mod = e.metaKey || e.ctrlKey;
     const k = e.key;

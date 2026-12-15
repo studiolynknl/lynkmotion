@@ -8,7 +8,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { applyToolEnv, toolEnv } from './paths.ts';
-import { addRecent, loadSettings, removeRecent } from './settings.ts';
+import { agentConfigFor, insideFolder } from './agent.ts';
+import { addRecent, loadSettings, removeRecent, setAutoUpdate } from './settings.ts';
 import { windowOptions } from './window.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
 import type { StudioServer } from '../../cli/src/server.ts';
@@ -74,7 +75,7 @@ async function openProject(dir: string) {
   await stopServer();
   // loaded on first use, after the tool variables are set
   const { startStudioServer } = await import('../../cli/src/server.ts');
-  server = await startStudioServer({ dir, port: 0 });
+  server = await startStudioServer({ dir, port: 0, agentConfig: () => agentConfigFor(lynkLaunch()) });
   addRecent(userData, dir);
   win?.setTitle(`${server.store.project.name} — Lynk Motion`);
   await win?.loadURL(server.url);
@@ -141,11 +142,16 @@ function lynkLaunch(): { command: string; args: string[]; env?: Record<string, s
   return { command: 'node', args: [cli], shell: `node "${cli}"` };
 }
 
+/** Help › Connect: the open studio shows its own "Claude koppelen" dialog; the welcome screen gets the message box. */
 async function connectAgent() {
-  const l = lynkLaunch();
-  const cmd = l.shell;
-  // MCP clients start the server without a shell, so the config names the executable, not lynk.cmd
-  const config = JSON.stringify({ mcpServers: { lynkmotion: { command: l.command, args: [...l.args, 'mcp'], ...(l.env ? { env: l.env } : {}) } } }, null, 2);
+  const url = win?.webContents.getURL() ?? '';
+  if (win && server && url.startsWith(server.url)) {
+    win.webContents.send('lynk:open-connect');
+    return;
+  }
+  const a = agentConfigFor(lynkLaunch());
+  const cmd = a.command;
+  const config = JSON.stringify(a.config, null, 2);
   const r = await dialog.showMessageBox(win!, {
     type: 'info',
     title: 'Connect an AI agent',
@@ -223,7 +229,7 @@ function buildMenu() {
     {
       label: 'Help',
       submenu: [
-        { label: 'Connect an AI agent…', click: () => void fromMenu(connectAgent) },
+        { label: 'Connect Claude…', click: () => void fromMenu(connectAgent) },
         { label: 'Check for updates…', click: () => void fromMenu(checkForUpdates) },
         { type: 'separator' },
         { label: 'Documentation', click: () => void shell.openExternal(`${GITHUB}#readme`) },
@@ -271,6 +277,18 @@ function registerIpc() {
     buildMenu();
   }));
   ipcMain.handle('lynk:welcome', (e) => answer(e, showWelcome));
+  ipcMain.handle('lynk:show-item', (e, file: unknown) => {
+    if (!trusted(e) || !server || typeof file !== 'string' || !insideFolder(server.store.dir, file)) return false;
+    shell.showItemInFolder(resolve(file));
+    return true;
+  });
+  ipcMain.handle('lynk:get-auto-update', (e) => (trusted(e) ? loadSettings(userData).autoUpdate : null));
+  ipcMain.handle('lynk:set-auto-update', (e, on: unknown) => {
+    if (!trusted(e) || typeof on !== 'boolean') return null;
+    const s = setAutoUpdate(userData, on);
+    if (on) void updates?.check();
+    return s.autoUpdate;
+  });
 }
 
 function createWindow() {
@@ -313,7 +331,7 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
     if (app.isPackaged) {
       try {
-        updates = startUpdates({ updater: await loadAutoUpdater(), isPackaged: true, notify: (e) => void onUpdate(e) });
+        updates = startUpdates({ updater: await loadAutoUpdater(), isPackaged: true, notify: (e) => void onUpdate(e), enabled: () => loadSettings(userData).autoUpdate });
       } catch (e) {
         log(`updates unavailable: ${(e as Error).stack ?? e}`);
       }

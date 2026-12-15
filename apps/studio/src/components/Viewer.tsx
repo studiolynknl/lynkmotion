@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { setSafeZones, useSafeZones } from '../lib/prefs.ts';
 import {
   applyOps, boundsOf, clipEnd, clipViewport, coverage, evaluateClip, findClip, nodeBox, projectDuration, sizeFor, sourceDisplaySize,
   transformValueAt, type ImageClip, type Point, type Project, type Rect, type VideoClip, type VisualClip,
@@ -111,7 +112,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
   /** Offset of the frame's centre from the stage's centre, in screen pixels (zoomed views only). */
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [cropMode, setCropMode] = useState(false);
-  const [safe, setSafe] = useState(true);
+  const safe = useSafeZones();
   const [faces, setFaces] = useState(false);
   const spaceRef = useRef<{ held: boolean; used: boolean }>({ held: false, used: false });
   const panRef = useRef<{ x: number; y: number; pan: { x: number; y: number } } | null>(null);
@@ -516,7 +517,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
       </div>
       {measured && <NoteBubble right={Math.max(8, stage.w - (frameLeft + box.w) + 12)} top={Math.max(8, frameTop + 12)} />}
       <div className="stage-tools glass" role="group" aria-label={s.viewer.tools} data-testid="stage-tools" data-panel="tools">
-        <button type="button" className="chip" aria-pressed={safe} onClick={() => setSafe(!safe)} title={s.viewer.safeZoneHint}>{s.viewer.safeZone}</button>
+        <button type="button" className="chip" aria-pressed={safe} onClick={() => setSafeZones(!safe)} title={s.viewer.safeZoneHint} data-testid="safe-zone-toggle">{s.viewer.safeZone}</button>
         <button
           type="button" className="chip" aria-pressed={cropping} data-testid="crop-mode" disabled={!canCrop}
           title={canCrop ? s.viewer.cropHint : s.viewer.cropUnavailable} onClick={() => setCropMode(!cropMode)}

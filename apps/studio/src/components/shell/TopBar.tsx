@@ -33,7 +33,7 @@ function DefaultRight({ editorControls }: { editorControls: boolean }) {
     <>
       {busy && <span className="topbar-busy"><span className="spinner" />{busy}</span>}
       <StatusLine />
-      <button className="topbar-icon-btn" disabled aria-label={s.common.settings} title={s.common.settings}><Icon name="settings" size={20} /></button>
+      <button type="button" className="topbar-icon-btn" onClick={() => set({ dialog: 'settings' })} aria-label={s.common.settings} title={s.common.settings} data-testid="settings-open"><Icon name="settings" size={20} /></button>
       {editorControls && <button className="topbar-export" onClick={() => set({ exportOpen: true })} data-testid="export-open" data-panel="topbar">{s.common.export}</button>}
     </>
   );

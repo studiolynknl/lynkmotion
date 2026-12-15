@@ -41,6 +41,8 @@ async function until(pred: (p: Project) => boolean, ms = 10_000): Promise<Projec
 }
 
 
+const focusedId = () => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null);
+
 async function serverOps(ops: unknown[]) {
   const r = await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops, source: 'test' }) });
   if (!r.ok) throw new Error(await r.text());
@@ -601,7 +603,82 @@ describe('studio (e2e)', () => {
     expect(top.viewport).toEqual({ x: 0, y: 0, width: p.settings.width, height: p.settings.height / 2 });
   });
 
-  it('exports an H.264 MP4 through the export dialog', async () => {
+  it('dialogs trap focus and close on Escape', async () => {
+    const inside = () => page.evaluate(() => !!document.activeElement?.closest('[role=dialog]'));
+    const focusedTestId = () => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null);
+    async function check(open: () => Promise<void>, testid: string, opener: string) {
+      await open();
+      const dlg = page.locator(`[data-testid=${testid}]`);
+      await dlg.waitFor();
+      expect(await dlg.getAttribute('role')).toBe('dialog');
+      expect(await dlg.getAttribute('aria-modal')).toBe('true');
+      const labelledBy = await dlg.getAttribute('aria-labelledby');
+      expect(await page.textContent(`[id="${labelledBy}"]`)).toBeTruthy();
+      expect(await inside(), `${testid}: focus moves in`).toBe(true);
+      for (let i = 0; i < 14; i++) { await page.keyboard.press('Tab'); expect(await inside(), `${testid}: Tab ${i}`).toBe(true); }
+      for (let i = 0; i < 14; i++) { await page.keyboard.press('Shift+Tab'); expect(await inside(), `${testid}: Shift+Tab ${i}`).toBe(true); }
+      // Escape closes the dialog only: the selection stays, the playhead does not move
+      const before = await page.evaluate(() => document.querySelectorAll('.clip.selected, [data-selected=true]').length);
+      await page.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'detached' });
+      expect(await focusedTestId(), `${testid}: focus returns`).toBe(opener);
+      expect(await page.evaluate(() => document.querySelectorAll('.clip.selected, [data-selected=true]').length)).toBe(before);
+    }
+    await check(() => page.click('[data-testid=export-open]'), 'export-dialog', 'export-open');
+    await check(() => page.click('[data-testid=settings-open]'), 'settings-dialog', 'settings-open');
+    // Opnieuw koppelen swaps settings for the connect dialog; closing it returns to the settings button
+    await check(async () => {
+      await page.click('[data-testid=settings-open]');
+      await page.click('[data-testid=settings-reconnect]');
+    }, 'connect-dialog', 'settings-open');
+    // the close button and a click on the scrim close too
+    await page.click('[data-testid=settings-open]');
+    await page.getByRole('dialog').getByRole('button', { name: 'Sluiten' }).click();
+    await page.locator('[data-testid=settings-dialog]').waitFor({ state: 'detached' });
+    await page.click('[data-testid=export-open]');
+    await page.mouse.click(5, 450);
+    await page.locator('[data-testid=export-dialog]').waitFor({ state: 'detached' });
+  });
+
+  it('switching to English changes the labels without reloading', async () => {
+    await page.evaluate(() => { (window as unknown as { __sameDocument: boolean }).__sameDocument = true; });
+    await page.click('[data-testid=settings-open]');
+    const dlg = page.locator('[data-testid=settings-dialog]');
+    await dlg.waitFor();
+    expect(await dlg.locator('h2').textContent()).toBe('Instellingen');
+    const english = dlg.getByRole('radio', { name: 'English' });
+    expect(await english.getAttribute('aria-checked')).toBe('false');
+    await english.click();
+    expect(await dlg.locator('h2').textContent()).toBe('Settings');
+    expect(await english.getAttribute('aria-checked')).toBe('true');
+    expect(await page.textContent('[data-testid=export-open]')).toBe('Export');
+    expect(await page.evaluate(() => document.documentElement.lang)).toBe('en');
+    expect(await page.evaluate(() => (window as unknown as { __sameDocument?: boolean }).__sameDocument)).toBe(true);
+    // the other settings: safe zones follow the viewer, calm motion is a radio group
+    const safe = dlg.getByRole('switch', { name: 'Show safe zones' });
+    expect(await safe.getAttribute('aria-checked')).toBe('true');
+    await safe.click();
+    expect(await safe.getAttribute('aria-checked')).toBe('false');
+    expect(await page.locator('[data-testid=safe-zone-toggle]').getAttribute('aria-pressed')).toBe('false');
+    expect(await page.evaluate(() => localStorage.getItem('lynk.safeZones'))).toBe('false');
+    await safe.click();
+    await dlg.getByRole('radio', { name: 'On' }).click();
+    expect(await page.evaluate(() => localStorage.getItem('lynk.motion'))).toBe('on');
+    expect(await page.locator('.app').getAttribute('data-reduced-motion')).not.toBeNull();
+    await dlg.getByRole('radio', { name: 'System' }).click();
+    // automatic updates only exist inside the desktop app
+    expect(await dlg.getByRole('switch', { name: 'Update automatically' }).count()).toBe(0);
+    expect(await dlg.textContent()).toMatch(/Lynk Motion \d+\.\d+\.\d+/);
+    // back to Dutch with the keyboard: arrows move the choice in the radio group
+    await english.focus();
+    await page.keyboard.press('ArrowLeft');
+    expect(await dlg.locator('h2').textContent()).toBe('Instellingen');
+    expect(await page.textContent('[data-testid=export-open]')).toBe('Exporteren');
+    await page.keyboard.press('Escape');
+    await dlg.waitFor({ state: 'detached' });
+  });
+
+  it('export dialog: choosing Instagram Reels and Gebalanceerd starts an export and shows the done state', async () => {
     // Export the talking-head edit only: the landscape clips added above make the timeline
     // half as long again, which pushes the export past its time budget on slower CI runners.
     const p = await state();
@@ -613,16 +690,55 @@ describe('studio (e2e)', () => {
     ]);
     await until((pr) => !pr.tracks.some((t) => t.clips.some((c) => 'mediaId' in c && c.mediaId === 'm_wide')));
     await page.click('[data-testid=export-open]');
-    await page.waitForSelector('[data-testid=export-dialog]');
+    const dlg = page.locator('[data-testid=export-dialog]');
+    await dlg.waitFor();
+    expect(await dlg.locator('h2').textContent()).toBe('Exporteren');
+    // six platform cards in one radio group; arrow keys move the choice
+    const cards = dlg.getByRole('radiogroup', { name: 'Waar plaats je de video?' }).getByRole('radio');
+    expect(await cards.allTextContents()).toEqual(['TikTok9:16', 'Instagram Reels9:16', 'YouTube Shorts9:16', 'Instagram feed4:5', 'WhatsApp9:16 · max. 15 MB', 'Eigen instellingAlles zelf kiezen']);
+    await page.click('[data-testid=platform-instagram-reels]');
+    expect(await page.getAttribute('[data-testid=platform-instagram-reels]', 'aria-checked')).toBe('true');
+    await page.keyboard.press('ArrowRight');
+    expect(await page.getAttribute('[data-testid=platform-youtube-shorts]', 'aria-checked')).toBe('true');
+    expect(await focusedId()).toBe('platform-youtube-shorts');
+    await page.keyboard.press('ArrowLeft');
+    expect(await page.getAttribute('[data-testid=platform-instagram-reels]', 'aria-checked')).toBe('true');
+    const quality = dlg.getByRole('radiogroup', { name: 'Kwaliteit' });
+    await quality.getByRole('radio', { name: /Hoog/ }).click();
+    const high = await page.textContent('[data-testid=export-estimate]');
+    await quality.getByRole('radio', { name: /Gebalanceerd/ }).click();
+    expect(await quality.getByRole('radio', { name: /Gebalanceerd/ }).getAttribute('aria-checked')).toBe('true');
+    const info = await page.textContent('[data-testid=export-info]');
+    expect(info).toMatch(/^1080×1920 · 30 fps · 0:\d\d$/);
+    const estimate = await page.textContent('[data-testid=export-estimate]');
+    expect(estimate).toMatch(/^Geschat ± \d+ MB$/);
+    expect(Number(/\d+/.exec(estimate!)![0])).toBeLessThanOrEqual(Number(/\d+/.exec(high!)![0]));
     await page.click('[data-testid=export-start]');
+    // busy: a progress bar for the whole export, no stop button (the engine cannot cancel)
+    await page.locator('[data-testid=export-progress]').waitFor();
+    expect(await dlg.locator('h2').textContent()).toBe('Bezig met exporteren');
+    expect(await page.textContent('[data-testid=export-dialog]')).toContain('Je video wordt klaargemaakt voor Instagram Reels.');
+    expect(await dlg.getByRole('button', { name: 'Stoppen' }).count()).toBe(0);
     await page.waitForSelector('[data-testid=export-result]', { timeout: 110_000 });
+    expect(await dlg.locator('h2').textContent()).toBe('Je video is klaar');
+    const result = await page.textContent('[data-testid=export-result]');
+    expect(result).toContain('Opgeslagen');
+    expect(result).toMatch(/\.mp4/);
+    expect(result).toMatch(/\d+,\d MB · 0:\d\d · 1080×1920/);
+    // in a plain browser the primary action downloads the file
     const href = await page.getAttribute('[data-testid=export-download]', 'href');
     expect(href).toMatch(/^\/project-files\/exports\/.+\.mp4$/);
+    expect(await page.getAttribute('[data-testid=export-download]', 'class')).toContain('primary');
     const file = join(dir, decodeURIComponent(href!.replace('/project-files/', '')));
     expect(existsSync(file)).toBe(true);
     expect(statSync(file).size).toBeGreaterThan(10_000);
     const res = await fetch(`${srv.url}${href}`, { method: 'HEAD' });
     expect(res.status).toBe(200);
+    // another version goes back to the choice, with the last choice kept
+    await dlg.getByRole('button', { name: 'Nog een versie maken' }).click();
+    expect(await page.getAttribute('[data-testid=platform-instagram-reels]', 'aria-checked')).toBe('true');
+    await page.keyboard.press('Escape');
+    await dlg.waitFor({ state: 'detached' });
   });
 
   it('a note added in the studio appears in lynk context', async () => {
@@ -662,6 +778,8 @@ describe('studio (e2e)', () => {
     await page.keyboard.press('Enter');
     const p = await until((x) => x.markers.some((m) => m.kind === 'note'));
     expect(p.markers[0].label).toBe('Maak deze titel iets groter');
+    // the server has it; the page shows it once the reply or the change event is in
+    await page.locator('[data-testid=note-tag]').waitFor();
     expect(await page.locator('[data-testid=note-tag]').count()).toBe(1);
     expect(await page.getAttribute('[data-testid=note-tag]', 'title')).toContain('Maak deze titel iets groter');
     await page.locator('[data-testid=note-bubble]').waitFor();
@@ -1046,6 +1164,42 @@ describe('journey: waiting, working and handover (e2e)', () => {
     } finally {
       await p.close();
       await sp.srv.close();
+    }
+  });
+});
+
+describe('connect dialog (e2e)', () => {
+  it('copies the MCP config and notices when Claude connects', async () => {
+    const cp = await emptyProject('Koppelen');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(cp.srv.url);
+      await p.locator('[data-testid=waiting-screen]').waitFor();
+      const dlg = p.locator('[data-testid=connect-dialog]');
+      // Escape closes it and focus goes back to the button that opened it
+      await p.click('[data-testid=connect-claude]');
+      await dlg.waitFor();
+      await p.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'detached' });
+      expect(await p.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe('connect-claude');
+      await p.click('[data-testid=connect-claude]');
+      await dlg.waitFor();
+      expect(await dlg.locator('h2').textContent()).toBe('Claude koppelen');
+      expect(await dlg.locator('ol > li').count()).toBe(3);
+      expect(await p.textContent('[data-testid=connect-status]')).toContain('Nog niet gekoppeld');
+      await dlg.getByRole('button', { name: 'Koppeling kopiëren' }).click();
+      await dlg.getByRole('button', { name: 'Gekopieerd' }).waitFor();
+      const copied = JSON.parse(await p.inputValue('[data-testid=connect-config]'));
+      expect(copied).toEqual((await (await fetch(`${cp.srv.url}/api/agent-config`)).json()).config);
+      // an edit over MCP: the status changes by itself, and the dialog stays open while Claude starts
+      await cp.srv.store.apply([{ op: 'project.update', name: 'Koppelen' }], { source: 'mcp' });
+      await p.locator('[data-testid=connect-status]', { hasText: 'Claude is gekoppeld.' }).waitFor();
+      expect(await dlg.getByRole('button', { name: 'Gekopieerd' }).count() + await dlg.getByRole('button', { name: 'Koppeling kopiëren' }).count()).toBe(1);
+      await dlg.getByRole('button', { name: 'Klaar' }).click();
+      await dlg.waitFor({ state: 'detached' });
+    } finally {
+      await p.close();
+      await cp.srv.close();
     }
   });
 });

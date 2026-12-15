@@ -4,6 +4,8 @@ import { join } from 'node:path';
 export interface Settings {
   /** Project folders, most recent first. */
   recent: string[];
+  /** Download and install new versions in the background (Instellingen › Automatisch bijwerken). */
+  autoUpdate: boolean;
 }
 
 const MAX_RECENT = 10;
@@ -23,7 +25,7 @@ export function loadSettings(dataDir: string): Settings {
     raw = {};
   }
   const recent = Array.isArray(raw.recent) ? raw.recent.filter((d): d is string => typeof d === 'string' && isProject(d)) : [];
-  return { recent };
+  return { recent, autoUpdate: raw.autoUpdate !== false };
 }
 
 function save(dataDir: string, s: Settings): Settings {
@@ -40,4 +42,8 @@ export function addRecent(dataDir: string, projectDir: string): Settings {
 export function removeRecent(dataDir: string, projectDir: string): Settings {
   const s = loadSettings(dataDir);
   return save(dataDir, { ...s, recent: s.recent.filter((d) => d !== projectDir) });
+}
+
+export function setAutoUpdate(dataDir: string, on: boolean): Settings {
+  return save(dataDir, { ...loadSettings(dataDir), autoUpdate: on });
 }

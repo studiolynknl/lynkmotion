@@ -317,8 +317,9 @@ program.command('studio')
   .option('--host <host>', 'host to bind', '127.0.0.1')
   .action(async (dir: string, o) => {
     if (!existsSync(join(resolve(dir), 'project.json'))) throw new Error(`No project.json in ${resolve(dir)}. Create one with \`lynk init ${dir}\`.`);
-    const { startStudioServer } = await import('./server.ts');
-    const srv = await startStudioServer({ dir, port: o.port, host: o.host });
+    const { defaultAgentConfig, startStudioServer } = await import('./server.ts');
+    const entry = process.argv[1] ? resolve(process.argv[1]) : undefined;
+    const srv = await startStudioServer({ dir, port: o.port, host: o.host, agentConfig: () => defaultAgentConfig(entry) });
     console.log(`Lynk Motion studio: ${srv.url}\nEditing ${resolve(dir)} — edits from the CLI/MCP appear live. Ctrl+C to stop.`);
     await new Promise<void>((r) => {
       process.once('SIGINT', r);

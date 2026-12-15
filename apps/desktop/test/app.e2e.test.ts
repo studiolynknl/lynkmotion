@@ -3,7 +3,7 @@
  * Needs the studio bundle (`pnpm build`). On Linux without a display, an Xvfb server is started.
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { _electron, type ElectronApplication, type Page } from 'playwright-core';
@@ -86,7 +86,8 @@ describe('desktop app', () => {
     if (!r.ok) throw new Error(JSON.stringify(r.error));
     store.close();
 
-    const { app, page, errors } = await launch(tempDir('lynk-desktop-'), { LYNK_DESKTOP_TEST_PICK: dir });
+    const userData = tempDir('lynk-desktop-');
+    const { app, page, errors } = await launch(userData, { LYNK_DESKTOP_TEST_PICK: dir });
     try {
       await page.waitForSelector('[data-testid=welcome]');
       await page.click('[data-testid=open-project]');
@@ -99,6 +100,41 @@ describe('desktop app', () => {
       const files = existsSync(exports) ? (await import('node:fs')).readdirSync(exports).filter((f) => f.endsWith('.mp4')) : [];
       expect(files).toHaveLength(1);
       expect(statSync(join(exports, files[0])).size).toBeGreaterThan(10_000);
+      // inside the app the primary action shows the file in its folder
+      expect(await page.locator('[data-testid=export-download]').count()).toBe(0);
+      await app.evaluate(({ shell }) => {
+        const g = globalThis as unknown as { shown: string[] };
+        g.shown = [];
+        shell.showItemInFolder = (path: string) => { g.shown.push(path); };
+      });
+      await page.click('[data-testid=export-open-folder]');
+      await expect.poll(() => app.evaluate(() => (globalThis as unknown as { shown: string[] }).shown)).toEqual([join(exports, files[0])]);
+      // the page cannot ask to show files outside the project
+      expect(await page.evaluate(() => (window as unknown as { lynkDesktop: { showItemInFolder(p: string): Promise<boolean> } }).lynkDesktop.showItemInFolder('/etc/passwd'))).toBe(false);
+      await page.keyboard.press('Escape');
+      await page.locator('[data-testid=export-dialog]').waitFor({ state: 'detached' });
+
+      // Help › Connect Claude opens the dialog in the page
+      await app.evaluate(({ Menu }) => {
+        const help = Menu.getApplicationMenu()!.items.find((i) => i.label === 'Help')!;
+        const item = help.submenu!.items.find((i) => i.label === 'Connect Claude…')!;
+        (item.click as () => void)();
+      });
+      const connect = page.locator('[data-testid=connect-dialog]');
+      await connect.waitFor();
+      await expect.poll(() => page.inputValue('[data-testid=connect-config]')).not.toBe('');
+      // the app's own lynk: development runs use node and the CLI of this checkout
+      expect(JSON.parse(await page.inputValue('[data-testid=connect-config]')).mcpServers.lynkmotion).toEqual({ command: 'node', args: [resolve(ROOT, '..', 'cli', 'bin', 'lynk.mjs'), 'mcp'] });
+      await page.keyboard.press('Escape');
+      await connect.waitFor({ state: 'detached' });
+
+      // automatic updates: a switch in Instellingen, kept in the app's settings
+      await page.click('[data-testid=settings-open]');
+      const updates = page.locator('[data-testid=settings-auto-update]');
+      await updates.waitFor();
+      expect(await updates.getAttribute('aria-checked')).toBe('true');
+      await updates.click();
+      await expect.poll(() => JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf8')).autoUpdate).toBe(false);
       expect(errors).toEqual([]);
     } finally {
       await app.close();

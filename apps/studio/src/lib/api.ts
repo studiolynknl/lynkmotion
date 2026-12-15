@@ -47,12 +47,17 @@ export const api = {
   transcribe: (mediaId: string, opts: { provider?: string; language?: string; force?: boolean } = {}) => post<{ ok: boolean }>('/api/transcribe', { mediaId, ...opts }),
   cutout: (mediaId: string) => post<{ ok: boolean; hint: string }>('/api/cutout', { mediaId }),
   startExport: (opts: { preset: string; quality: string; targetSizeMB?: number }) => post<ExportJob>('/api/export', opts),
-  presets: async () => (await fetch('/api/presets')).json() as Promise<{ platforms: { id: string; label: string; aspects: string[]; maxLongSide: number; maxFps: number; targetSizeMB?: number; notes: string }[]; quality: { id: string; crf: number; maxrateKbps: number; label: string }[] }>,
+  presets: async () => (await fetch('/api/presets')).json() as Promise<{ platforms: { id: string; label: string; aspects: string[]; maxLongSide: number; maxFps: number; targetSizeMB?: number; audioKbps: number; notes: string }[]; quality: { id: string; crf: number; maxrateKbps: number; label: string }[] }>,
   async upload(file: File) {
     const r = await fetch('/api/import', { method: 'POST', headers: { 'x-filename': encodeURIComponent(file.name) }, body: file });
     const data = await r.json();
     if (!r.ok) throw new Error(data?.error?.message ?? `Upload failed (HTTP ${r.status})`);
     return data as { ok: true; asset: { id: string } };
+  },
+  agentConfig: async (): Promise<{ config: Record<string, unknown>; command: string }> => {
+    const r = await fetch('/api/agent-config');
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
   },
   waveform: async (mediaId: string): Promise<{ perSecond: number; peaks: number[] } | null> => {
     const r = await fetch(`/api/waveform/${mediaId}`);

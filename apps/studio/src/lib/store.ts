@@ -35,6 +35,12 @@ interface Studio {
   noteDraft: number | null;
   rightTab: RightTab;
   exportOpen: boolean;
+  /** The export job the export dialog follows, so closing and reopening it during an export shows the progress. */
+  exportJob: string | null;
+  /** The last platform (engine preset id) and quality chosen in the export dialog. */
+  exportChoice: { preset: string; quality: string };
+  /** The open settings or "Claude koppelen" dialog (export has `exportOpen`). */
+  dialog: 'settings' | 'connect' | null;
   /** Edits that arrived from somewhere else (agents via MCP/CLI, other windows). */
   activity: Activity[];
   error: (OpError & { at: number }) | { message: string; at: number; code?: string; hint?: string } | null;
@@ -89,6 +95,9 @@ export const useStudio = create<Studio>((set, get) => ({
   noteDraft: null,
   rightTab: 'inspector',
   exportOpen: false,
+  exportJob: null,
+  exportChoice: { preset: 'tiktok', quality: 'balanced' },
+  dialog: null,
   activity: [],
   error: null,
   busy: null,

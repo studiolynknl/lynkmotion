@@ -17,7 +17,7 @@ export type UpdateEvent =
  * Automatic updates from GitHub Releases: check on start, download in the background, install when
  * the app quits. Development builds never check. Failures are reported, never thrown.
  */
-export function startUpdates(opts: { updater: Updater; isPackaged: boolean; notify: (e: UpdateEvent) => void }) {
+export function startUpdates(opts: { updater: Updater; isPackaged: boolean; notify: (e: UpdateEvent) => void; enabled?: () => boolean }) {
   const { updater, isPackaged, notify } = opts;
   let manual = false;
   let errorReported = false;
@@ -41,7 +41,8 @@ export function startUpdates(opts: { updater: Updater; isPackaged: boolean; noti
       errorReported = true;
       notify({ type: 'error', message: e.message, manual });
     });
-    setImmediate(() => void check());
+    // switched off in Instellingen: no check on start; Help › Check for updates still works
+    setImmediate(() => { if (opts.enabled?.() !== false) void check(); });
   }
   return { check };
 }

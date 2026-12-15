@@ -90,6 +90,7 @@ export const nl: Strings = {
     frames: (done: number, total: number) => `Beelden maken · ${done} van ${total}`, stop: 'Stoppen',
     doneTitle: 'Je video is klaar', doneSubtitle: (platform: string) => `Je kunt hem nu op ${platform} plaatsen.`,
     saved: 'Opgeslagen', openFolder: 'Map openen', another: 'Nog een versie maken',
+    keepWatching: 'Je kunt ondertussen verder kijken.', download: 'Downloaden',
     quality_small: 'Klein bestand', quality_balanced: 'Gebalanceerd', quality_high: 'Hoge kwaliteit', again: 'Opnieuw exporteren',
   },
   viewer: {
@@ -154,15 +155,16 @@ export const nl: Strings = {
     copy: 'Koppeling kopiëren', copied: 'Gekopieerd', step3: 'Vraag Claude om je video te bewerken.',
     example: '"Bewerk mijn video in Lynk Motion voor Instagram."',
     notConnected: 'Nog niet gekoppeld. Dit venster ziet het vanzelf zodra Claude verbinding maakt.', done: 'Klaar',
+    connected: 'Claude is gekoppeld.', copyFailed: 'Kopiëren lukte niet. Selecteer de tekst en kopieer hem zelf.',
   },
   settings: {
     title: 'Instellingen', subtitle: 'Geldt voor al je projecten.',
-    language: 'Taal', languageSub: 'Language',
+    language: 'Taal', languageSub: 'Language', languages: { nl: 'Nederlands', en: 'English' },
     safeZones: 'Veilige zones tonen', safeZonesSub: 'Laat zien waar knoppen van TikTok en Instagram over je video vallen.',
     motion: 'Rustige beweging', motionSub: 'Minder animatie. Volgt standaard je systeeminstelling.',
     motionOptions: { system: 'Systeem', on: 'Aan', off: 'Uit' },
     updates: 'Automatisch bijwerken', updatesSub: 'Nieuwe versies worden op de achtergrond geïnstalleerd.',
-    claude: 'Claude', claudeSub: 'Gekoppeld via de Claude-app', reconnect: 'Opnieuw koppelen',
+    claude: 'Claude', claudeSub: 'Gekoppeld via de Claude-app', claudeNotConnected: 'Nog niet gekoppeld', reconnect: 'Opnieuw koppelen',
     done: 'Klaar', version: (v: string) => `Lynk Motion ${v}`,
   },
   start: {

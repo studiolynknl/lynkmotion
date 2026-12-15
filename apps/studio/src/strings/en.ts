@@ -90,6 +90,7 @@ export const en = {
     frames: (done: number, total: number) => `Making frames · ${done} of ${total}`, stop: 'Stop',
     doneTitle: 'Your video is ready', doneSubtitle: (platform: string) => `You can post it on ${platform} now.`,
     saved: 'Saved', openFolder: 'Open folder', another: 'Make another version',
+    keepWatching: 'You can keep watching in the meantime.', download: 'Download',
     quality_small: 'Small file', quality_balanced: 'Balanced', quality_high: 'High quality', again: 'Export again',
   },
   viewer: {
@@ -154,15 +155,16 @@ export const en = {
     copy: 'Copy link', copied: 'Copied', step3: 'Ask Claude to edit your video.',
     example: '"Edit my video in Lynk Motion for Instagram."',
     notConnected: "Not connected yet. This window notices as soon as Claude connects.", done: 'Done',
+    connected: 'Claude is connected.', copyFailed: 'Copying did not work. Select the text and copy it yourself.',
   },
   settings: {
     title: 'Settings', subtitle: 'Applies to all your projects.',
-    language: 'Language', languageSub: 'Taal',
+    language: 'Language', languageSub: 'Taal', languages: { nl: 'Nederlands', en: 'English' },
     safeZones: 'Show safe zones', safeZonesSub: 'Shows where TikTok and Instagram buttons cover your video.',
     motion: 'Calm motion', motionSub: 'Less animation. Follows your system setting by default.',
     motionOptions: { system: 'System', on: 'On', off: 'Off' },
     updates: 'Update automatically', updatesSub: 'New versions are installed in the background.',
-    claude: 'Claude', claudeSub: 'Connected via the Claude app', reconnect: 'Connect again',
+    claude: 'Claude', claudeSub: 'Connected via the Claude app', claudeNotConnected: 'Not connected yet', reconnect: 'Connect again',
     done: 'Done', version: (v: string) => `Lynk Motion ${v}`,
   },
   start: {

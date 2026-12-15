@@ -1,18 +1,21 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { LynkMark } from './components/brand/LynkMark.tsx';
 import { Backdrop } from './components/shell/Backdrop.tsx';
 import { ToolRail } from './components/shell/ToolRail.tsx';
 import { TopBar } from './components/shell/TopBar.tsx';
+import { ConnectDialog } from './components/ConnectDialog.tsx';
 import { ExportDialog } from './components/ExportDialog.tsx';
 import { Icon } from './components/Icon.tsx';
 import { Inspector } from './components/Inspector.tsx';
 import { ToolFlyout } from './components/LeftPanel.tsx';
 import { Timeline } from './components/Timeline.tsx';
 import { TranscriptPanel } from './components/TranscriptPanel.tsx';
+import { SettingsDialog } from './components/SettingsDialog.tsx';
 import { Viewer } from './components/Viewer.tsx';
 import { Handover } from './components/stage/Handover.tsx';
 import { WaitingScreen } from './components/stage/WaitingScreen.tsx';
 import { WorkingScreen } from './components/stage/WorkingScreen.tsx';
+import { desktop } from './lib/desktop.ts';
 import { useReducedMotion } from './lib/motion.ts';
 import { installShortcuts } from './lib/shortcuts.ts';
 import { startSync, useStudio } from './lib/store.ts';
@@ -82,23 +85,29 @@ export function App() {
   const connected = useStudio((s) => s.connected);
   const exportOpen = useStudio((s) => s.exportOpen);
   const stage = useStudio((s) => s.stage);
+  const dialog = useStudio((s) => s.dialog);
   const [frame, setFrame] = useState<HTMLCanvasElement | null>(null);
   const reducedMotion = useReducedMotion();
   useEffect(() => startSync(), []);
   useEffect(() => installShortcuts(), []);
+  // Help › Connect in the desktop app opens the dialog here
+  useEffect(() => desktop.onOpenConnect(() => useStudio.setState({ dialog: 'connect', exportOpen: false })), []);
   if (!loaded) return <div className="splash"><LynkMark size={40} breathing decorative /><span>{s.connecting}</span></div>;
+  // keyed, so an open dialog stays mounted when the stage (and with it the tree around it) changes
   const toasts = (
-    <>
+    <Fragment key="overlays">
       {!connected && <div className="toast">{s.disconnected}</div>}
       <ErrorToast />
-    </>
+      {dialog === 'settings' && <SettingsDialog />}
+      {dialog === 'connect' && <ConnectDialog />}
+    </Fragment>
   );
   if (stage === 'waiting') {
     return (
       <div className="app" data-stage={stage} data-reduced-motion={reducedMotion || undefined}>
         <Backdrop source={null} />
         <TopBar editorControls={false} />
-        <WaitingScreen />
+        <WaitingScreen onConnect={() => useStudio.setState({ dialog: 'connect' })} />
         {toasts}
       </div>
     );
@@ -113,7 +122,7 @@ export function App() {
       {journey && <WorkingScreen handover={stage === 'handover'} />}
       {stage === 'handover' && <Handover />}
       {toasts}
-      {exportOpen && stage === 'editing' && <ExportDialog />}
+      {exportOpen && stage === 'editing' && !dialog && <ExportDialog frame={frame} />}
     </div>
   );
 }

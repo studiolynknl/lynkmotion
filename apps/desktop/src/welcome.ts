@@ -68,8 +68,11 @@ export function projectName(dir: string): string {
   return nameOf(dir, readProject(dir));
 }
 
+/** Every clip that is an object: a hand-edited file may hold null or other junk in its lists. */
 function clips(p: ProjectFile) {
-  return (Array.isArray(p.tracks) ? p.tracks : []).flatMap((t) => (Array.isArray(t?.clips) ? t.clips : []));
+  return (Array.isArray(p.tracks) ? p.tracks : [])
+    .flatMap((t) => (Array.isArray(t?.clips) ? t.clips : []))
+    .filter((c): c is NonNullable<typeof c> => !!c && typeof c === 'object');
 }
 
 function ratio(w: number, h: number): string {
@@ -137,4 +140,28 @@ export function recentCard(dir: string, lang: WelcomeLang, now = Date.now()): Re
     // a vanished file has no date
   }
   return { dir, name, meta: metaOf(p), when, forget: startStrings(lang).forget(name), thumb: firstFrame(dir, p) };
+}
+
+/** A card as the page gets it: the first frame already turned into an image (or null). */
+export type RecentCardView = Omit<RecentCard, 'thumb'> & { thumb: string | null };
+
+/**
+ * One card per recent project. A project that cannot be read, or whose first frame fails, still gets a
+ * card with its folder name, so one bad project never empties the whole list.
+ */
+export function recentCards(dirs: string[], lang: WelcomeLang, now: number, thumbOf: (card: RecentCard) => string | null): RecentCardView[] {
+  return dirs.map((dir) => {
+    let card: RecentCard;
+    try {
+      card = recentCard(dir, lang, now);
+    } catch {
+      const name = basename(dir);
+      return { dir, name, meta: '', when: '', forget: startStrings(lang).forget(name), thumb: null };
+    }
+    try {
+      return { ...card, thumb: thumbOf(card) };
+    } catch {
+      return { ...card, thumb: null };
+    }
+  });
 }

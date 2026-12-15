@@ -242,6 +242,24 @@ describe('welcome screen', () => {
     expect(recentCard(dir, 'nl', NOW)).toMatchObject({ name: 'Kapot', meta: '', thumb: null });
   });
 
+  it('survives a null clip or track in a hand-edited project', async () => {
+    const { recentCard } = await import('../src/welcome.ts');
+    const dir = projectWith('Gaten', { tracks: [null, { id: 't', clips: [null, video('c', 'm_a', 0, 12)] }] });
+    expect(recentCard(dir, 'nl', NOW)).toMatchObject({ name: 'Gaten', meta: '9:16 · 0:12', thumb: null });
+  });
+
+  it('one recent project that cannot be read does not take the others off the list', async () => {
+    const { recentCards } = await import('../src/welcome.ts');
+    const good = projectWith('Goed');
+    const bad = projectWith('Slecht');
+    const cards = recentCards([bad, good], 'nl', NOW, (card) => {
+      if (card.dir === bad) throw new Error('broken filmstrip');
+      return 'data:image/png;base64,';
+    });
+    expect(cards.map((c) => [c.name, c.thumb])).toEqual([['Slecht', null], ['Goed', 'data:image/png;base64,']]);
+    expect(cards[0].forget).toContain('Slecht');
+  });
+
   it('dates older projects by day and month, adding the year when it is not this year', async () => {
     const { formatWhen } = await import('../src/welcome.ts');
     expect(formatWhen(new Date(2026, 11, 15, 8, 0).getTime(), 'nl', NOW)).toBe('Vandaag');

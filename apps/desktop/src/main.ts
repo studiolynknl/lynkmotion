@@ -11,7 +11,7 @@ import { applyToolEnv, toolEnv } from './paths.ts';
 import { agentConfigFor, insideFolder } from './agent.ts';
 import { addRecent, loadSettings, removeRecent, setAutoUpdate } from './settings.ts';
 import { windowOptions } from './window.ts';
-import { projectName, recentCard, startStrings, welcomeLang, welcomeStrings, type FirstFrame } from './welcome.ts';
+import { projectName, recentCards, startStrings, welcomeLang, welcomeStrings, type FirstFrame } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
 import type { StudioServer } from '../../cli/src/server.ts';
 
@@ -274,10 +274,7 @@ function registerIpc() {
       version: app.getVersion(),
       lang: l,
       strings: welcomeStrings(l),
-      recent: loadSettings(userData).recent.map((dir) => {
-        const card = recentCard(dir, l);
-        return { ...card, thumb: firstFrameImage(card.thumb) };
-      }),
+      recent: recentCards(loadSettings(userData).recent, l, Date.now(), (card) => firstFrameImage(card.thumb)),
     };
   });
   ipcMain.handle('lynk:new', (e) => answer(e, newProject));

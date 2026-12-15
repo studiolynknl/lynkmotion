@@ -153,6 +153,29 @@ async function expectEditorFits(p: Page, width: number, height: number, aspect: 
   }
 }
 
+/** The top bar's size and fit: clipped parts, how far undo and redo are off centre, room left to the right group. */
+async function topBarLayout(p: Page) {
+  return p.evaluate(() => {
+    const bar = document.querySelector('header.topbar')!;
+    const centre = bar.querySelector('.topbar-center')!.getBoundingClientRect();
+    const right = bar.querySelector('.topbar-right')!;
+    const items = [...right.children].map((el) => el.getBoundingClientRect());
+    const firstRight = Math.min(...items.map((r) => r.x));
+    const exp = bar.querySelector('[data-testid=export-open]')!;
+    const clipped = [...bar.querySelectorAll('.topbar-left, .topbar-right, .topbar-right > *, [data-testid=export-open]')]
+      .filter((el) => el.scrollWidth > el.clientWidth + 1)
+      .map((el) => `${el.className} "${el.textContent}" ${el.scrollWidth}>${el.clientWidth}`);
+    return {
+      height: bar.getBoundingClientRect().height,
+      exportText: exp.textContent,
+      exportHeight: exp.getBoundingClientRect().height,
+      clipped,
+      centreOffset: centre.x + centre.width / 2 - window.innerWidth / 2,
+      gapToRight: firstRight - (centre.x + centre.width),
+    };
+  });
+}
+
 /**
  * Controls whose pointer target is under 32 px: for every visible control the 32 x 32 square around its
  * centre (wider if the control is wider) must land on the control itself, so a hit area may be invisible.
@@ -801,6 +824,16 @@ describe('studio (e2e)', () => {
     await dlg.getByRole('button', { name: 'Sluiten', exact: true }).last().click();
     await dlg.waitFor({ state: 'detached' });
     expect(await page.textContent('[data-testid=export-open]')).toMatch(/^Exporteren \d+%$/);
+    // in the smallest window the running export fits the top bar: one line, nothing clipped, undo and redo stay centred
+    await page.setViewportSize({ width: 1100, height: 700 });
+    const bar = await topBarLayout(page);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    expect(bar.exportText).toMatch(/^Exporteren \d+%$/);
+    expect(bar.height).toBe(52);
+    expect(bar.exportHeight).toBe(32);
+    expect(bar.clipped, 'clipped in the top bar').toEqual([]);
+    expect(Math.abs(bar.centreOffset), 'undo and redo off centre').toBeLessThan(1);
+    expect(bar.gapToRight, 'centre group runs into the right group').toBeGreaterThanOrEqual(16);
     await page.click('[data-testid=export-open]');
     await dlg.waitFor();
     expect(await dlg.locator('h2').textContent()).toMatch(/^(Bezig met exporteren|Je video is klaar)$/);

@@ -196,6 +196,11 @@ describe('ProjectStore', () => {
     expect(() => s.setProgress({ steps: ['A', 'B'], current: 2, done: true }, 'test')).not.toThrow();
   });
 
+  it('rejects an eta of more than a day', async () => {
+    const s = await ProjectStore.init(tempDir(), { name: 'P' });
+    expect(() => s.setProgress({ steps: ['A'], current: 0, done: false, etaSeconds: 86_401 }, 'test')).toThrow(/INVALID[\s\S]*etaSeconds/);
+  });
+
   it('picks up progress written by another process when watching', async () => {
     const dir = tempDir();
     const studio = await ProjectStore.init(dir, { name: 'P' });

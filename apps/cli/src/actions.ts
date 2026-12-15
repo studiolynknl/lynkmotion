@@ -196,7 +196,7 @@ export async function providersAction() {
 
 /**
  * Announce a plan or advance the current step. The first call needs `steps`; later calls may send
- * only `current` and/or `done` and keep the steps already announced.
+ * only `current` and/or `done` and keep the steps already announced, while that plan is not done.
  */
 export function progressAction(
   store: ProjectStore,
@@ -204,6 +204,9 @@ export function progressAction(
   source: string,
 ): Progress {
   store.syncProgress();
+  if (!a.steps && store.progress?.done) {
+    throw new ProgressError('PROGRESS_PLAN_DONE', 'The last plan is already finished, so its steps are not reused.', 'Send steps (a list of short step names) for the new work you are starting.');
+  }
   const steps = a.steps ?? store.progress?.steps;
   if (!steps) {
     throw new ProgressError('PROGRESS_NO_STEPS', 'No plan has been announced yet, so there are no steps to advance.', 'Send steps (a list of short step names) with your first progress call.');

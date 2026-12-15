@@ -64,6 +64,20 @@ describe('MCP server', () => {
     await client.close();
   });
 
+  it('instructions name report_progress in the workflow and say to act on notes, then remove them', async () => {
+    const server = createMcpServer({ project: tempDir() });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test', version: '0' });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const instructions = client.getInstructions() ?? '';
+    expect(instructions).toMatch(/report_progress[^\n]*before your first edit/);
+    expect(instructions).toMatch(/Notes from the person[^\n]*marker\.remove/);
+    const ops = (await client.callTool({ name: 'get_reference', arguments: { section: 'ops' } }) as { content: TextContent[] }).content[0].text;
+    const markerAdd = ops.slice(ops.indexOf('## `marker.add`'), ops.indexOf('## `marker.remove`'));
+    expect(markerAdd).toContain('marker.remove');
+    await client.close();
+  });
+
   it('report_progress sets steps then advances current', async () => {
     const dir = tempDir();
     await ProjectStore.init(dir, { name: 'Progress' });
@@ -85,6 +99,15 @@ describe('MCP server', () => {
     expect((over.content as TextContent[])[0].text).toContain('PROGRESS_STEP_OUT_OF_RANGE');
     const done = await client.callTool({ name: 'report_progress', arguments: { current: 2, done: true } });
     expect(JSON.parse((done.content as TextContent[])[0].text).done).toBe(true);
+    // a finished plan is not reused: new work needs its own steps
+    const stale = await client.callTool({ name: 'report_progress', arguments: { current: 0 } });
+    expect(stale.isError).toBe(true);
+    expect((stale.content as TextContent[])[0].text).toContain('PROGRESS_PLAN_DONE');
+    expect((stale.content as TextContent[])[0].text).toContain('hint: Send steps');
+    const fresh = await client.callTool({ name: 'report_progress', arguments: { steps: ['Music'], current: 0 } });
+    expect(JSON.parse((fresh.content as TextContent[])[0].text)).toMatchObject({ steps: ['Music'], current: 0, done: false });
+    const eta = await client.callTool({ name: 'report_progress', arguments: { current: 0, etaSeconds: 86_401 } });
+    expect(eta.isError).toBe(true);
     await server.close();
   });
 });

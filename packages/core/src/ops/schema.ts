@@ -87,7 +87,7 @@ export const OP_DEFS = {
   'animation.remove': z.object({ clipId: z.string(), preset: z.string().optional() }).describe('Remove a preset (or all presets).'),
   'transition.set': z.object({ clipId: z.string(), transition: TransitionSchema.nullable() }).describe('Set (or clear with null) the transition into a clip from the previous clip on its track.'),
   'template.apply': z.object({ template: z.string(), start: Time.optional(), duration: Time.optional(), params: z.record(z.string(), z.unknown()).default({}) }).describe('Insert a ready-made motion graphic (lower third, title card, CTA, progress bar, highlight box). Uses free tracks above the main track.'),
-  'marker.add': z.object({ t: Time, label: z.string().default(''), color: ColorSchema.optional(), kind: z.enum(['marker', 'note']).default('marker'), id: z.string().optional() }).describe('Add a timeline marker. Use kind "note" for a note the person leaves for the agent.'),
+  'marker.add': z.object({ t: Time, label: z.string().default(''), color: ColorSchema.optional(), kind: z.enum(['marker', 'note']).default('marker'), id: z.string().optional() }).describe('Add a timeline marker. Kind "note" is a note the person leaves for the agent: act on it, then remove it with marker.remove.'),
   'marker.remove': z.object({ id: z.string() }).describe('Remove a marker.'),
 } as const;
 

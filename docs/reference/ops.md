@@ -320,7 +320,7 @@ Insert a ready-made motion graphic (lower third, title card, CTA, progress bar, 
 | `params` | object | `{}` |  |
 
 ## `marker.add`
-Add a timeline marker. Use kind "note" for a note the person leaves for the agent.
+Add a timeline marker. Kind "note" is a note the person leaves for the agent: act on it, then remove it with marker.remove.
 
 | field | type | default | description |
 |---|---|---|---|

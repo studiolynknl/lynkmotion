@@ -132,8 +132,6 @@ describe('lynk CLI', () => {
     const first = await lynk('progress', dir, '--steps', 'Cut|Captions|Export', '--current', '0');
     expect(first.code).toBe(0);
     expect(JSON.parse(first.stdout)).toMatchObject({ steps: ['Cut', 'Captions', 'Export'], current: 0, done: false, source: 'cli' });
-    const next = await lynk('progress', dir, '--current', '2', '--done', '--eta', '10');
-    expect(JSON.parse(next.stdout)).toMatchObject({ steps: ['Cut', 'Captions', 'Export'], current: 3, done: true, etaSeconds: 10 });
     const bad = await lynk('progress', dir, '--current', '5');
     expect(bad.code).toBe(1);
     expect(bad.stderr).toContain('PROGRESS_STEP_OUT_OF_RANGE');
@@ -143,5 +141,10 @@ describe('lynk CLI', () => {
     const nan = await lynk('progress', dir, '--current', 'abc');
     expect(nan.code).toBe(1);
     expect(nan.stderr).toContain('INVALID');
+    const next = await lynk('progress', dir, '--current', '2', '--done', '--eta', '10');
+    expect(JSON.parse(next.stdout)).toMatchObject({ steps: ['Cut', 'Captions', 'Export'], current: 3, done: true, etaSeconds: 10 });
+    const after = await lynk('progress', dir, '--current', '0');
+    expect(after.code).toBe(1);
+    expect(after.stderr).toContain('PROGRESS_PLAN_DONE');
   });
 });

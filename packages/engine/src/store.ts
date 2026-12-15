@@ -368,7 +368,7 @@ export class ProjectStore extends EventEmitter {
     const parsed = ProgressSchema.safeParse({ ...p, source });
     if (!parsed.success) {
       throw new ProgressError('INVALID', parsed.error.issues.map((i) => `${i.path.join('.') || 'progress'}: ${i.message}`).join('; '),
-        'Send 1 to 12 non-empty steps of at most 80 characters, and current as a whole number of 0 or more.');
+        'Send 1 to 12 non-empty steps of at most 80 characters, current as a whole number of 0 or more, and etaSeconds (if any) as whole seconds of at most 86400.');
     }
     const progress = parsed.data;
     const n = progress.steps.length;

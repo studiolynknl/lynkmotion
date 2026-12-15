@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { referenceMarkdown } from '@lynkmotion/core';
+import { MAX_ETA_SECONDS, referenceMarkdown } from '@lynkmotion/core';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import {
   applyOpsAction, contextAction, cutoutAction, exportAction, formatOpError, frameAction, importAction,
@@ -16,6 +16,8 @@ import {
 
 const INSTRUCTIONS = `Lynk Motion edits short social videos as data.
 Workflow: get_context (ids, times, transcript, silences) → apply_ops (atomic JSON ops; see get_reference section "ops") → render_frame or render_contact_sheet to check → export.
+Call report_progress with all your steps before your first edit, again after each step, and with done: true at the end; the person watches these steps in the studio.
+The context lists "Notes from the person" (markers of kind "note"): act on each one, then remove it with the marker.remove op.
 Times are seconds on the timeline (snapped to frames). Track 0 is the bottom layer. A failed batch changes nothing and returns the failing op index, a code and a hint.
 Every tool takes an optional "project" folder; without it the server's default project is used.`;
 
@@ -164,10 +166,10 @@ export function createMcpServer(opts: { project?: string } = {}) {
     description: 'Tell the person what you are about to do. Call once with all steps before your first edit, then after each step.',
     inputSchema: {
       project,
-      steps: z.array(z.string().min(1).max(80)).min(1).max(12).optional().describe('Your plan: 1 to 12 short step names, each at most 80 characters. Required on the first call; later calls may leave it out.'),
+      steps: z.array(z.string().min(1).max(80)).min(1).max(12).optional().describe('Your plan: 1 to 12 short step names, each at most 80 characters. Required on the first call and for new work after a finished plan; later calls of the same plan may leave it out.'),
       current: z.number().int().min(0).describe('0-based index of the step you are on now.'),
       done: z.boolean().optional().describe('Set true when everything is finished.'),
-      etaSeconds: z.number().int().min(0).optional().describe('Rough seconds left, if you know.'),
+      etaSeconds: z.number().int().min(0).max(MAX_ETA_SECONDS).optional().describe('Rough seconds left, if you know (at most 86400).'),
     },
   }, tool(async (a: { project?: string; steps?: string[]; current: number; done?: boolean; etaSeconds?: number }) => json(progressAction(await open(a.project), a, 'mcp'))));
 

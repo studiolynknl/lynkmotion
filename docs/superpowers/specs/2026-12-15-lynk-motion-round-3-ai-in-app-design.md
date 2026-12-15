@@ -1,6 +1,6 @@
 # Lynk Motion round 3: AI in the app
 
-Status: designs approved by Lars (Creative Director) on 15 Dec 2026. One decision is still open: where the chat sits in the editor (section 4).
+Status: designs approved by Lars (Creative Director) on 15 Dec 2026, including the chat placement (variant A, section 4).
 
 This builds on `2026-12-14-lynk-motion-brand-ui-design.md` and its plan. Everything in round 2 still holds unless it is changed here.
 
@@ -20,7 +20,7 @@ She never leaves the app, and she never sets up a connector.
   - `R3-01-Instellingen-start.png`: Settings opened from the start screen, AI tab.
   - `R3-02-Wat-wil-je-maken.png`: the new first screen of a project, replacing "Klaar voor Claude".
   - `R3-03-Claude-bewerkt.png`: the AI working, with its steps shown in the chat.
-  - `R3-05A-Bewerken-chat-links.png` and `R3-05B-Bewerken-chat-rechts.png`: the editor with the chat, in two variants. Lars picks one (section 4).
+  - `R3-05A-Bewerken-chat-links.png`: the editor with the chat (chosen). `R3-05B-Bewerken-chat-rechts.png` is the variant that was not chosen; keep it for reference only.
   - `R3-07-Exporteren.png`: the export dialog with nine platforms.
 - **Design system.** `design/lynk-motion/`.
   - `tokens.json` (also generated to `apps/studio/src/theme/tokens.css`).
@@ -118,12 +118,15 @@ The inspector ends level with the bottom of the video, as on the canvas. It is c
 - The lighter hint text on a chosen export card or quality option stays (AA contrast).
 - Track buttons stay 32 px.
 
-## 4. Open decision: where the chat sits in the editor
+## 4. Chat placement in the editor (decided: A)
 
-- **A (`R3-05A`).** The chat is its own panel between the tool rail and the video, about 360 px wide. The rail gets "Claude" as its first item. The inspector stays on the right.
-- **B (`R3-05B`).** The chat and the inspector share the right panel as two tabs, "Claude" and "Tekst aanpassen" (the tab name follows the selected item). The video gets more room.
-
-Lars chooses. Do not build the editor chat until he has chosen.
+Lars chose variant A (`R3-05A`):
+- **Placement.** The chat is its own glass panel, about 360 px wide, between the tool rail and the video.
+- **Tool rail.** "Claude" (chat icon) becomes the first item of the rail, above Media, with a thin divider under it. The label follows the chosen provider, so it reads "ChatGPT" when that is selected. Clicking it shows or hides the chat panel.
+- **Closing.** The panel has a close button. When it is closed, the video takes the space back.
+- **Inspector.** It stays on the right, at the short height of section 3.6.
+- **Narrow windows.** At 1280 × 800, and in 4:5 projects, the chat panel may narrow to 320 px. When it does not fit next to an open inspector, the chat overlays the stage as a floating glass panel rather than squeezing the video below a usable size. Keep the Review Focus rule: video, rail, inspector and timeline fit without clipping.
+- **Variant B is not built.**
 
 ## 5. Constraints (unchanged from round 2)
 

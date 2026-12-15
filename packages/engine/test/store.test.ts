@@ -1,8 +1,32 @@
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { ProjectStore, probe } from '../src/index.ts';
-import { tempDir, testMedia } from './fixtures.ts';
+import { longTranscriptProject, median, tempDir, testMedia } from './fixtures.ts';
+
+const ENGINE = resolve(import.meta.dirname, '..', 'src', 'index.ts');
+const REPO = resolve(import.meta.dirname, '..', '..', '..');
+
+/**
+ * Run `body` in a separate Node process with `store` open on `dir`. The child prints "ready" when
+ * done; with `stay` it then keeps running (like the MCP server) until it is killed.
+ */
+function inChild(dir: string, body: string, stay: boolean) {
+  const code = `const { ProjectStore } = await import(${JSON.stringify(ENGINE)});
+const store = await ProjectStore.open(${JSON.stringify(dir)});
+${body}
+console.log('ready');
+${stay ? 'setInterval(() => {}, 1000);' : ''}`;
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], { cwd: REPO, stdio: ['ignore', 'pipe', 'inherit'] });
+  const ready = new Promise<void>((res, rej) => {
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; if (out.includes('ready')) res(); });
+    child.on('exit', (c) => (c ? rej(new Error(`child exited with ${c}`)) : res()));
+  });
+  const exited = new Promise<void>((res) => child.on('exit', () => res()));
+  return { ready, exited, kill: () => child.kill() };
+}
 
 describe('ProjectStore', () => {
   it('init creates a project folder that open reads back', async () => {
@@ -59,6 +83,36 @@ describe('ProjectStore', () => {
     expect(studio.project.name).toBe('Agent edit');
     await studio.undo('studio');
     expect(studio.project.name).toBe('Start');
+  });
+
+  it('undo works in a second process after the first wrote', async () => {
+    const dir = tempDir();
+    (await ProjectStore.init(dir, { name: 'Start' })).close();
+    const twoEdits = `await store.apply([{ op: 'project.update', name: 'One' }], { source: 'mcp' });
+await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`;
+
+    // A long-running process (the MCP server) that edited a moment ago and keeps running.
+    const mcp = inChild(dir, twoEdits, true);
+    await mcp.ready;
+    const studio = await ProjectStore.open(dir);
+    expect(studio.project.name).toBe('Two');
+    expect(await studio.undo('studio')).toBe(true);
+    expect(studio.project.name).toBe('One');
+    expect(await studio.undo('studio')).toBe(true);
+    expect(studio.project.name).toBe('Start');
+    mcp.kill();
+    await mcp.exited;
+    studio.close();
+
+    // A process that edits and ends without closing its store (a CLI command).
+    const cli = inChild(dir, twoEdits, false);
+    await cli.exited;
+    const next = await ProjectStore.open(dir);
+    expect(next.project.name).toBe('Two');
+    expect(await next.undo('cli')).toBe(true);
+    expect(await next.undo('cli')).toBe(true);
+    expect(next.project.name).toBe('Start');
+    next.close();
   });
 
   it('ignores a stale undo history when project.json was edited by hand', async () => {
@@ -167,6 +221,128 @@ describe('ProjectStore', () => {
     await s.undo();
     expect(s.transcripts[asset.id].words[0].text).toBe('helo');
     writeFileSync(join(dir, 'x'), '');
+  });
+
+  it('undo restores a changed transcript and leaves the others untouched', async () => {
+    const dir = tempDir();
+    const { store: s, mediaIds: [a, b] } = await longTranscriptProject(dir, 20);
+    await s.apply([{ op: 'transcript.editWord', mediaId: a, wordId: 'w_1', text: 'Edited' }], { source: 'test' });
+    // b changes outside the history (a new transcription), after the edit of a
+    const fresh = { ...s.transcripts[b], provider: 'again', words: s.transcripts[b].words.map((w) => ({ ...w, text: 'new' })) };
+    await s.saveTranscript(b, fresh);
+    const bFile = join(dir, 'transcripts', `${b}.json`);
+    const bBefore = { text: readFileSync(bFile, 'utf8'), mtime: statSync(bFile).mtimeMs };
+    const events: string[][] = [];
+    s.on('change', (e: { transcriptsChanged: string[] }) => events.push(e.transcriptsChanged));
+
+    expect(await s.undo('test')).toBe(true);
+    expect(s.transcripts[a].words[0].text).toBe('so');
+    expect(JSON.parse(readFileSync(join(dir, 'transcripts', `${a}.json`), 'utf8')).words[0].text).toBe('so');
+    expect(s.transcripts[b].words[0].text).toBe('new');
+    expect({ text: readFileSync(bFile, 'utf8'), mtime: statSync(bFile).mtimeMs }).toEqual(bBefore);
+    expect(events.at(-1)).toEqual([a]);
+
+    expect(await s.redo('test')).toBe(true);
+    expect(s.transcripts[a].words[0].text).toBe('Edited');
+    expect(JSON.parse(readFileSync(join(dir, 'transcripts', `${a}.json`), 'utf8')).words[0].text).toBe('Edited');
+    expect(s.transcripts[b].words[0].text).toBe('new');
+    expect(events.at(-1)).toEqual([a]);
+    s.close();
+  });
+
+  it('undo of a change made outside lynk removes a transcript that change added, and redo brings it back', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Start' });
+    const raw = JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8'));
+    const t = { format: 'lynkmotion.transcript', version: 1, mediaId: 'm_x', provider: 'git', words: [{ id: 'w_1', text: 'hi', start: 0, end: 0.5 }] };
+    // a git checkout brings a transcript and a newer project.json
+    writeFileSync(join(dir, 'transcripts', 'm_x.json'), JSON.stringify(t));
+    writeFileSync(join(dir, 'project.json'), JSON.stringify({ ...raw, name: 'Checked out', revision: raw.revision + 5 }));
+    expect(await s.reloadFromDisk()).toBe(true);
+    expect(s.transcripts.m_x.words[0].text).toBe('hi');
+    expect(await s.undo('test')).toBe(true);
+    expect(s.project.name).toBe('Start');
+    expect(s.transcripts.m_x).toBeUndefined();
+    expect(existsSync(join(dir, 'transcripts', 'm_x.json'))).toBe(false);
+    expect(await s.redo('test')).toBe(true);
+    expect(s.project.name).toBe('Checked out');
+    expect(JSON.parse(readFileSync(join(dir, 'transcripts', 'm_x.json'), 'utf8')).words[0].text).toBe('hi');
+    s.close();
+  });
+
+  it('discards an undo history in the old format without failing', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Start' });
+    await s.apply([{ op: 'project.update', name: 'One' }], { source: 'cli' });
+    s.close();
+    const old = { at: 1, undo: [{ project: { ...s.project, name: 'Start', revision: 0 }, transcripts: {} }], redo: [] };
+    writeFileSync(join(dir, '.cache', 'undo.json'), JSON.stringify(old));
+    const b = await ProjectStore.open(dir);
+    expect(b.project.name).toBe('One');
+    expect(b.canUndo).toBe(false);
+    expect(await b.undo('cli')).toBe(false);
+    await b.apply([{ op: 'project.update', name: 'Two' }], { source: 'cli' });
+    expect(await b.undo('cli')).toBe(true);
+    expect(b.project.name).toBe('One');
+    b.close();
+  });
+
+  it('ignores its own write in the watcher', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Start' });
+    s.watch();
+    const reload = vi.spyOn(s, 'reloadFromDisk');
+    const kinds: string[] = [];
+    s.on('change', (e: { kind: string }) => kinds.push(e.kind));
+    await s.apply([{ op: 'project.update', name: 'Mine' }], { source: 'studio' });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(reload).not.toHaveBeenCalled();
+    expect(kinds).toEqual(['ops']);
+    // a write by someone else is still picked up
+    const other = await ProjectStore.open(dir);
+    await other.apply([{ op: 'project.update', name: 'Theirs' }], { source: 'mcp' });
+    await vi.waitFor(() => expect(s.project.name).toBe('Theirs'), { timeout: 3000 });
+    expect(reload).toHaveBeenCalled();
+    expect(kinds).toEqual(['ops', 'reload']);
+    other.close();
+    s.close();
+  });
+
+  describe('with three 6,000-word transcripts and a full undo history', () => {
+    const timed = async (fn: () => Promise<unknown>) => {
+      const t0 = performance.now();
+      await fn();
+      return performance.now() - t0;
+    };
+    const fill = async (dir: string) => {
+      const p = await longTranscriptProject(dir);
+      for (let i = 0; i < 100; i++) {
+        const r = await p.store.apply([{ op: 'transcript.editWord', mediaId: p.mediaIds[i % 3], wordId: `w_${i + 1}`, text: `fill${i}` }], { source: 'test' });
+        expect(r.ok).toBe(true);
+      }
+      return p;
+    };
+
+    it('an edit with three 6,000-word transcripts takes under 50 ms', async () => {
+      const { store: s, mediaIds } = await fill(tempDir());
+      const times: number[] = [];
+      for (let i = 0; i < 20; i++) {
+        times.push(await timed(() => s.apply([{ op: 'transcript.editWord', mediaId: mediaIds[i % 3], wordId: `w_${200 + i}`, text: `edit${i}` }], { source: 'test' })));
+      }
+      expect(median(times)).toBeLessThan(50);
+      s.close();
+    }, 600_000);
+
+    it('an undo and a redo with three 6,000-word transcripts take under 50 ms', async () => {
+      const { store: s } = await fill(tempDir());
+      const undos: number[] = [];
+      const redos: number[] = [];
+      for (let i = 0; i < 20; i++) undos.push(await timed(() => s.undo('test')));
+      for (let i = 0; i < 20; i++) redos.push(await timed(() => s.redo('test')));
+      expect(median(undos)).toBeLessThan(50);
+      expect(median(redos)).toBeLessThan(50);
+      s.close();
+    }, 600_000);
   });
 
   it('keeps progress in memory and emits it', async () => {

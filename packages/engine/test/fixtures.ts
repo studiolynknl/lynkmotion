@@ -99,3 +99,33 @@ export function faceVideo() {
   return cached('face.mp4', (out) => ff(['-loop', '1', '-i', portrait, '-t', '2', '-r', '25',
     '-vf', 'scale=-2:720,pad=1280:720:(ow-iw)/2:0:color=gray,format=yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', out]));
 }
+
+const WORDS = ['so', 'today', 'we', 'look', 'at', 'three', 'ways', 'to', 'cut', 'a', 'reel', 'that', 'people', 'actually', 'watch', 'until', 'the', 'end.'];
+
+/**
+ * A project like a long interview edit: three 40-minute sources, each with a 6,000-word transcript,
+ * and a clip of each on the main track. Built with the store's own API, so it works on any version.
+ */
+export async function longTranscriptProject(dir: string, words = 6000) {
+  const { ProjectStore } = await import('../src/index.ts');
+  const s = await ProjectStore.init(dir, { name: 'Long' });
+  const ids = ['m_long1', 'm_long2', 'm_long3'];
+  const main = s.project.tracks[0].id;
+  const r = await s.apply(ids.flatMap((id, i) => [
+    { op: 'media.add', asset: { id, kind: 'video', path: `media/${id}.mp4`, name: `${id}.mp4`, probe: { duration: 2400, width: 1080, height: 1920, fps: 30, hasVideo: true, hasAudio: true } } },
+    { op: 'clip.add', trackId: main, clip: { type: 'video', mediaId: id, start: i * 20, in: 0, duration: 20 } },
+  ]), { source: 'test' });
+  if (!r.ok) throw new Error(r.error.message);
+  for (const id of ids) {
+    await s.saveTranscript(id, {
+      format: 'lynkmotion.transcript', version: 1, mediaId: id, provider: 'test', language: 'en',
+      words: Array.from({ length: words }, (_, k) => ({ id: `w_${k + 1}`, text: WORDS[k % WORDS.length], start: k * 0.4, end: k * 0.4 + 0.3, confidence: 0.93 })),
+    });
+  }
+  return { store: s, mediaIds: ids };
+}
+
+export function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+}

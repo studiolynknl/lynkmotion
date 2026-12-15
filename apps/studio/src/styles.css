@@ -399,8 +399,11 @@ select option { background: var(--bg-200); color: var(--text); }
 
 /* Rustige beweging (system setting or Instellingen): nothing slides, colours only fade. */
 .app[data-reduced-motion] .toggle .knob::after { transition: background var(--duration-fast); }
+/* the spinner stands still: a 0.01 ms infinite spin would only jitter */
+.app[data-reduced-motion] .spinner { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation-duration: 0.01ms !important; }
+  .spinner { animation: none !important; }
 }
 
 /* ---------- notes for Claude ---------- */

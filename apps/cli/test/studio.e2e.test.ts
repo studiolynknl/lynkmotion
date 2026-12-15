@@ -779,6 +779,37 @@ describe('studio (e2e)', () => {
     await dlg.waitFor({ state: 'detached' });
   });
 
+  it('the spinner stands still under Rustige beweging and under the system setting', async () => {
+    const spin = (p: Page) => p.evaluate(() => {
+      const el = document.createElement('span');
+      el.className = 'spinner';
+      document.querySelector('.app')!.append(el);
+      const name = getComputedStyle(el).animationName;
+      el.remove();
+      return name;
+    });
+    expect(await spin(page)).toBe('spin');
+    await page.click('[data-testid=settings-open]');
+    const dlg = page.locator('[data-testid=settings-dialog]');
+    await dlg.waitFor();
+    await dlg.getByRole('radio', { name: 'Aan' }).click();
+    try {
+      expect(await spin(page)).toBe('none');
+    } finally {
+      await dlg.getByRole('radio', { name: 'Systeem' }).click();
+      await page.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'detached' });
+    }
+    const calm = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+    try {
+      await calm.goto(srv.url);
+      await calm.waitForSelector('.app');
+      expect(await spin(calm)).toBe('none');
+    } finally {
+      await calm.close();
+    }
+  });
+
   it('export dialog: choosing Instagram Reels and Gebalanceerd starts an export and shows the done state', async () => {
     // Export the talking-head edit only: the landscape clips added above make the timeline
     // half as long again, which pushes the export past its time budget on slower CI runners.

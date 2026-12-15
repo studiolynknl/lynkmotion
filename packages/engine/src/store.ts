@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
-import { renameRetry } from './fs-retry.ts';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
+import { renameRetry, renameRetrySync } from './fs-retry.ts';
+import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join, relative, resolve } from 'node:path';
 import {
@@ -387,7 +387,7 @@ export class ProjectStore extends EventEmitter {
     mkdirSync(this.paths.cache, { recursive: true });
     const tmp = `${this.paths.progress}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify({ progress, at }));
-    renameSync(tmp, this.paths.progress);
+    renameRetrySync(tmp, this.paths.progress);
     this.emit('progress', { progress, at });
     return progress;
   }

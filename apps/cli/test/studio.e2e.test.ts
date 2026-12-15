@@ -719,6 +719,25 @@ describe('studio (e2e)', () => {
     expect(await dlg.locator('h2').textContent()).toBe('Bezig met exporteren');
     expect(await page.textContent('[data-testid=export-dialog]')).toContain('Je video wordt klaargemaakt voor Instagram Reels.');
     expect(await dlg.getByRole('button', { name: 'Stoppen' }).count()).toBe(0);
+    // Sluiten hides the dialog, not the export: the top bar shows its progress and reopens it
+    await dlg.getByRole('button', { name: 'Sluiten', exact: true }).last().click();
+    await dlg.waitFor({ state: 'detached' });
+    expect(await page.textContent('[data-testid=export-open]')).toMatch(/^Exporteren \d+%$/);
+    await page.click('[data-testid=export-open]');
+    await dlg.waitFor();
+    expect(await dlg.locator('h2').textContent()).toMatch(/^(Bezig met exporteren|Je video is klaar)$/);
+    if (await page.locator('[data-testid=export-result]').count() === 0) {
+      await dlg.getByRole('button', { name: 'Sluiten', exact: true }).last().click();
+      await dlg.waitFor({ state: 'detached' });
+      // finished while the dialog was closed: a quiet notice opens the result
+      const notice = page.locator('[data-testid=export-notice]');
+      await notice.waitFor({ timeout: 110_000 });
+      expect(await notice.getAttribute('role')).toBe('status');
+      expect(await notice.textContent()).toContain('Je video is klaar');
+      expect(await page.textContent('[data-testid=export-open]')).toBe('Exporteren');
+      await notice.getByRole('button', { name: 'Bekijken' }).click();
+      expect(await notice.count()).toBe(0);
+    }
     await page.waitForSelector('[data-testid=export-result]', { timeout: 110_000 });
     expect(await dlg.locator('h2').textContent()).toBe('Je video is klaar');
     const result = await page.textContent('[data-testid=export-result]');
@@ -734,8 +753,13 @@ describe('studio (e2e)', () => {
     expect(statSync(file).size).toBeGreaterThan(10_000);
     const res = await fetch(`${srv.url}${href}`, { method: 'HEAD' });
     expect(res.status).toBe(200);
-    // another version goes back to the choice, with the last choice kept
-    await dlg.getByRole('button', { name: 'Nog een versie maken' }).click();
+    expect(await dlg.getByRole('button', { name: 'Nog een versie maken' }).count()).toBe(1);
+    // once seen and closed, Exporteren opens a fresh choice (with the last choice kept), not the old result
+    await page.keyboard.press('Escape');
+    await dlg.waitFor({ state: 'detached' });
+    await page.click('[data-testid=export-open]');
+    await dlg.waitFor();
+    expect(await dlg.locator('h2').textContent()).toBe('Exporteren');
     expect(await page.getAttribute('[data-testid=platform-instagram-reels]', 'aria-checked')).toBe('true');
     await page.keyboard.press('Escape');
     await dlg.waitFor({ state: 'detached' });

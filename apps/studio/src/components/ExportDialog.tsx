@@ -61,7 +61,7 @@ export function ExportDialog({ frame = null }: { frame?: HTMLCanvasElement | nul
   const [target, setTarget] = useState('');
   const [error, setError] = useState<string | null>(null);
   const job = jobId ? jobs[jobId] ?? null : null;
-  const close = () => useStudio.setState({ exportOpen: false });
+  const close = useStudio((x) => x.closeExport);
   const setJob = (id: string | null) => useStudio.setState({ exportJob: id });
   const { width: W, height: H } = project.settings;
   const aspect = aspectOf(W, H);

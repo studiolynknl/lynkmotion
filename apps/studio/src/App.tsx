@@ -5,6 +5,7 @@ import { ToolRail } from './components/shell/ToolRail.tsx';
 import { TopBar } from './components/shell/TopBar.tsx';
 import { ConnectDialog } from './components/ConnectDialog.tsx';
 import { ExportDialog } from './components/ExportDialog.tsx';
+import { ExportNotice } from './components/ExportNotice.tsx';
 import { Icon } from './components/Icon.tsx';
 import { Inspector } from './components/Inspector.tsx';
 import { ToolFlyout } from './components/LeftPanel.tsx';
@@ -123,6 +124,7 @@ export function App() {
       {stage === 'handover' && <Handover />}
       {toasts}
       {exportOpen && stage === 'editing' && !dialog && <ExportDialog frame={frame} />}
+      {stage === 'editing' && <ExportNotice />}
     </div>
   );
 }

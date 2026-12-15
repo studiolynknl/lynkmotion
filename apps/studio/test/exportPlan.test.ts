@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claudeConnected, EXPORT_PLATFORMS, exportPlan, formatClock, formatMB, overallProgress, renderedFrames } from '../src/lib/exportPlan.ts';
+import { EXPORT_PLATFORMS, exportPlan, formatClock, formatMB, overallProgress, renderedFrames } from '../src/lib/exportPlan.ts';
 
 const reels = { maxLongSide: 1920, maxFps: 30, audioKbps: 160 };
 const whatsapp = { maxLongSide: 1280, maxFps: 30, audioKbps: 128, targetSizeMB: 15 };
@@ -55,11 +55,3 @@ describe('export progress', () => {
   });
 });
 
-describe('Claude connected', () => {
-  it('is connected once an edit or progress came in over MCP', () => {
-    expect(claudeConnected([], null)).toBe(false);
-    expect(claudeConnected([{ source: 'cli' }], null)).toBe(false);
-    expect(claudeConnected([{ source: 'mcp' }], null)).toBe(true);
-    expect(claudeConnected([], { source: 'mcp' })).toBe(true);
-  });
-});

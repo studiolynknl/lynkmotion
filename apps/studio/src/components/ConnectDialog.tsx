@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.ts';
-import { claudeConnected } from '../lib/exportPlan.ts';
 import { useStudio } from '../lib/store.ts';
 import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
@@ -31,7 +30,7 @@ async function copyText(text: string, fallback: HTMLTextAreaElement | null): Pro
 export function ConnectDialog() {
   const s = useStrings(); const C = s.connect;
   const close = () => useStudio.setState({ dialog: null });
-  const connected = useStudio((x) => claudeConnected(x.activity, x.progress));
+  const connected = useStudio((x) => x.claudeSeen);
   const [config, setConfig] = useState('');
   const [copied, setCopied] = useState<'yes' | 'failed' | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);

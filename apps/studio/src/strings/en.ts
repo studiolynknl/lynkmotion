@@ -91,6 +91,8 @@ export const en = {
     doneTitle: 'Your video is ready', doneSubtitle: (platform: string) => `You can post it on ${platform} now.`,
     saved: 'Saved', openFolder: 'Open folder', another: 'Make another version',
     keepWatching: 'You can keep watching in the meantime.', download: 'Download',
+    running: (pct: number) => `Export ${pct}%`, runningLabel: (pct: number) => `Exporting, ${pct}% done. Show progress`,
+    readyNotice: 'Your video is ready', failedNotice: 'Exporting did not work', view: 'View',
     quality_small: 'Small file', quality_balanced: 'Balanced', quality_high: 'High quality', again: 'Export again',
   },
   viewer: {

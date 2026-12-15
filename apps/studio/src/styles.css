@@ -392,6 +392,9 @@ select option { background: var(--bg-200); color: var(--text); }
 .toast.error { border-color: var(--danger); }
 .toast .icon-btn { position: absolute; right: 4px; top: 4px; }
 .toast .hint { margin-top: 4px; }
+.toast.export-notice { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); }
+.toast.export-notice .icon-btn { position: static; }
+.export-notice-text { font-weight: 500; }
 
 /* Rustige beweging (system setting or Instellingen): nothing slides, colours only fade. */
 .app[data-reduced-motion] .toggle .knob::after { transition: background var(--duration-fast); }

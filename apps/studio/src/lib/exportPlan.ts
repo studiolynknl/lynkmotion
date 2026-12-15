@@ -1,6 +1,6 @@
 /**
  * Pure helpers for the export dialog: which platforms it offers, what an export will look like and
- * roughly weigh, one progress value over all export stages, and whether Claude has connected.
+ * roughly weigh, and one progress value over all export stages.
  */
 
 /** The platform cards of the export dialog, in their order (engine preset ids). */
@@ -65,7 +65,3 @@ export function renderedFrames(job: JobLike, total: number): number | null {
   return job.stage === 'render' && job.status === 'running' ? Math.round(Math.min(1, Math.max(0, job.progress)) * total) : null;
 }
 
-/** Claude counts as connected once an edit or a progress report has come in over MCP. */
-export function claudeConnected(activity: readonly { source: string }[], progress: { source: string } | null): boolean {
-  return activity.some((a) => a.source === 'mcp') || progress?.source === 'mcp';
-}

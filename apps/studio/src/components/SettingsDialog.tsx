@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { desktop } from '../lib/desktop.ts';
-import { claudeConnected } from '../lib/exportPlan.ts';
 import { getMotionPreference, setMotionPreference, type MotionPreference } from '../lib/motion.ts';
 import { setSafeZones, useSafeZones } from '../lib/prefs.ts';
 import { useStudio } from '../lib/store.ts';
@@ -35,7 +34,7 @@ export function SettingsDialog() {
   const [motion, setMotion] = useState<MotionPreference>(getMotionPreference);
   const [autoUpdate, setAutoUpdate] = useState<boolean | null>(null);
   const [version, setVersion] = useState(__LYNK_VERSION__);
-  const connected = useStudio((x) => claudeConnected(x.activity, x.progress));
+  const connected = useStudio((x) => x.claudeSeen);
   const lang = getLang();
 
   useEffect(() => {

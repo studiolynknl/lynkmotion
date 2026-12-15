@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
+import { overallProgress } from '../../lib/exportPlan.ts';
 import { desktopPlatform } from '../../lib/platform.ts';
 import { useStudio } from '../../lib/store.ts';
 import { useStrings } from '../../strings/index.ts';
@@ -25,6 +26,23 @@ function UndoRedo() {
   );
 }
 
+/** Exporteren; while an export runs it shows its progress and reopens the export dialog. */
+function ExportButton() {
+  const s = useStrings();
+  const pct = useStudio((x) => {
+    const job = x.exportJob ? x.jobs[x.exportJob] : null;
+    return job?.status === 'running' ? Math.round(overallProgress(job) * 100) : null;
+  });
+  return (
+    <button
+      type="button" className="topbar-export tabular" onClick={() => useStudio.setState({ exportOpen: true })} data-testid="export-open" data-panel="topbar"
+      aria-label={pct === null ? undefined : s.export.runningLabel(pct)}
+    >
+      {pct === null ? s.common.export : s.export.running(pct)}
+    </button>
+  );
+}
+
 function DefaultRight({ editorControls }: { editorControls: boolean }) {
   const s = useStrings();
   const busy = useStudio((x) => x.busy);
@@ -34,7 +52,7 @@ function DefaultRight({ editorControls }: { editorControls: boolean }) {
       {busy && <span className="topbar-busy"><span className="spinner" />{busy}</span>}
       <StatusLine />
       <button type="button" className="topbar-icon-btn" onClick={() => set({ dialog: 'settings' })} aria-label={s.common.settings} title={s.common.settings} data-testid="settings-open"><Icon name="settings" size={20} /></button>
-      {editorControls && <button className="topbar-export" onClick={() => set({ exportOpen: true })} data-testid="export-open" data-panel="topbar">{s.common.export}</button>}
+      {editorControls && <ExportButton />}
     </>
   );
 }

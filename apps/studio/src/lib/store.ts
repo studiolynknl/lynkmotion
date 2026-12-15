@@ -41,6 +41,8 @@ interface Studio {
   exportChoice: { preset: string; quality: string };
   /** The open settings or "Claude koppelen" dialog (export has `exportOpen`). */
   dialog: 'settings' | 'connect' | null;
+  /** An edit or progress report came in over MCP this session: Claude is connected. Never resets. */
+  claudeSeen: boolean;
   /** Edits that arrived from somewhere else (agents via MCP/CLI, other windows). */
   activity: Activity[];
   error: (OpError & { at: number }) | { message: string; at: number; code?: string; hint?: string } | null;
@@ -58,6 +60,8 @@ interface Studio {
   openedAt: number | null;
 
   skipToEditor(): void;
+  /** Close the export dialog; a finished job is forgotten, a running one is still followed. */
+  closeExport(): void;
   finishHandover(): void;
   setTime(t: number): void;
   startNote(): void;
@@ -98,6 +102,7 @@ export const useStudio = create<Studio>((set, get) => ({
   exportJob: null,
   exportChoice: { preset: 'tiktok', quality: 'balanced' },
   dialog: null,
+  claudeSeen: false,
   activity: [],
   error: null,
   busy: null,
@@ -108,6 +113,11 @@ export const useStudio = create<Studio>((set, get) => ({
   skipped: false,
   openedAt: null,
 
+  closeExport() {
+    const { exportJob, jobs } = get();
+    const running = !!exportJob && jobs[exportJob]?.status === 'running';
+    set({ exportOpen: false, ...(running ? {} : { exportJob: null }) });
+  },
   skipToEditor() {
     set({ skipped: true, stage: 'editing' });
   },
@@ -222,7 +232,11 @@ export function onEvent(e: ServerEvent) {
         progress: e.progress ?? null, progressAt: e.progressAt ?? null,
         loaded: true, project: e.project, transcripts: e.transcripts, analysis: e.analysis, analyzing: e.analyzing,
         canUndo: e.canUndo, canRedo: e.canRedo, fonts: e.fonts, jobs: Object.fromEntries(e.jobs.map((j) => [j.id, j])),
+        ...(e.progress?.source === 'mcp' ? { claudeSeen: true } : {}),
       });
+      // after a reload, follow an export that is still running (so a second one is not started by mistake)
+      const running = e.jobs.find((j) => j.status === 'running');
+      if (running && !useStudio.getState().exportJob) useStudio.setState({ exportJob: running.id });
       evaluateStage();
       break;
     }
@@ -237,7 +251,7 @@ export function onEvent(e: ServerEvent) {
       acceptProject(e.project);
       if (e.source !== 'studio') {
         const a: Activity = { id: ++activityId, source: e.source, kind: e.kind, revision: e.revision, at: Date.now() };
-        useStudio.setState({ activity: [a, ...useStudio.getState().activity].slice(0, 20) });
+        useStudio.setState({ activity: [a, ...useStudio.getState().activity].slice(0, 20), ...(e.source === 'mcp' ? { claudeSeen: true } : {}) });
       }
       evaluateStage();
       break;
@@ -252,7 +266,7 @@ export function onEvent(e: ServerEvent) {
       break;
     }
     case 'progress':
-      useStudio.setState({ progress: e.progress, progressAt: e.at });
+      useStudio.setState({ progress: e.progress, progressAt: e.at, ...(e.progress?.source === 'mcp' ? { claudeSeen: true } : {}) });
       evaluateStage();
       break;
     case 'export': {

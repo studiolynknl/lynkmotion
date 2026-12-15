@@ -46,3 +46,45 @@ describe('store journey', () => {
     expect(useStudio.getState().stage).toBe('waiting');
   });
 });
+
+const change = (source: string, revision: number) =>
+  onEvent({ type: 'change', kind: 'ops', source, revision, project: { ...project(1), revision }, transcripts: {}, canUndo: true, canRedo: false } as never);
+const job = (id: string, status: 'running' | 'done' | 'error') => ({ id, status, stage: status === 'running' ? 'render' : 'done', progress: status === 'running' ? 0.4 : 1 });
+
+describe('store: Claude connected and export jobs', () => {
+  beforeEach(() => useStudio.setState({ claudeSeen: false, exportJob: null, exportOpen: false, activity: [], jobs: {} }));
+
+  it('remembers for the session that Claude connected, however many other edits follow', () => {
+    hello(1);
+    expect(useStudio.getState().claudeSeen).toBe(false);
+    change('mcp', 2);
+    for (let i = 0; i < 25; i++) change('cli', 3 + i);
+    expect(useStudio.getState().activity.some((a) => a.source === 'mcp')).toBe(false);
+    expect(useStudio.getState().claudeSeen).toBe(true);
+  });
+
+  it('counts a progress report over MCP as connected, one from the CLI does not', () => {
+    hello(1);
+    onEvent({ type: 'progress', progress: { ...progress(1), source: 'cli' }, at: 1 });
+    expect(useStudio.getState().claudeSeen).toBe(false);
+    onEvent({ type: 'progress', progress: progress(1), at: 2 });
+    expect(useStudio.getState().claudeSeen).toBe(true);
+  });
+
+  it('follows a running export again after a reload, not a finished one', () => {
+    onEvent({ type: 'hello', project: project(1), transcripts: {}, analysis: {}, analyzing: [], canUndo: false, canRedo: false, fonts: [], jobs: [job('old', 'done'), job('now', 'running')] } as never);
+    expect(useStudio.getState().exportJob).toBe('now');
+    useStudio.setState({ exportJob: null });
+    onEvent({ type: 'hello', project: project(1), transcripts: {}, analysis: {}, analyzing: [], canUndo: false, canRedo: false, fonts: [], jobs: [job('old', 'done')] } as never);
+    expect(useStudio.getState().exportJob).toBeNull();
+  });
+
+  it('closing the export dialog forgets a finished job but keeps a running one', () => {
+    useStudio.setState({ jobs: { a: job('a', 'running') as never }, exportJob: 'a', exportOpen: true });
+    useStudio.getState().closeExport();
+    expect(useStudio.getState()).toMatchObject({ exportOpen: false, exportJob: 'a' });
+    useStudio.setState({ jobs: { a: job('a', 'done') as never }, exportOpen: true });
+    useStudio.getState().closeExport();
+    expect(useStudio.getState()).toMatchObject({ exportOpen: false, exportJob: null });
+  });
+});

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { agentConfigFor, insideFolder } from '../src/agent.ts';
 import { desktopBridge } from '../src/bridge.ts';
-import { loadSettings, setAutoUpdate } from '../src/settings.ts';
+import { loadSettings, setAutoUpdate, setStudioPrefs } from '../src/settings.ts';
 import { startUpdates } from '../src/updates.ts';
 
 describe('desktop bridge', () => {
@@ -13,11 +13,13 @@ describe('desktop bridge', () => {
     const ipc = Object.assign(new EventEmitter(), { invoke: async (...a: unknown[]) => { calls.push(a); return a[0]; } });
     const api = desktopBridge(ipc, 'win32');
     expect(api.platform).toBe('win32');
-    expect(Object.keys(api).sort()).toEqual(['forget', 'getAutoUpdate', 'info', 'newProject', 'onOpenConnect', 'openProject', 'platform', 'setAutoUpdate', 'showItemInFolder', 'welcome'].sort());
+    expect(Object.keys(api).sort()).toEqual(['forget', 'getAutoUpdate', 'getPrefs', 'info', 'newProject', 'onOpenConnect', 'openProject', 'platform', 'setAutoUpdate', 'setPrefs', 'showItemInFolder', 'welcome'].sort());
     await api.showItemInFolder('/p/exports/a.mp4');
     await api.getAutoUpdate();
     await api.setAutoUpdate(false);
-    expect(calls).toEqual([['lynk:show-item', '/p/exports/a.mp4'], ['lynk:get-auto-update'], ['lynk:set-auto-update', false]]);
+    await api.getPrefs();
+    await api.setPrefs({ lang: 'en' });
+    expect(calls).toEqual([['lynk:show-item', '/p/exports/a.mp4'], ['lynk:get-auto-update'], ['lynk:set-auto-update', false], ['lynk:get-prefs'], ['lynk:set-prefs', { lang: 'en' }]]);
     let opened = 0;
     const off = api.onOpenConnect(() => opened++);
     ipc.emit('lynk:open-connect', {});
@@ -48,7 +50,27 @@ describe('automatic updates setting', () => {
     const data = tempDir();
     expect(loadSettings(data).autoUpdate).toBe(true);
     setAutoUpdate(data, false);
-    expect(loadSettings(data)).toEqual({ recent: [], autoUpdate: false });
+    expect(loadSettings(data)).toEqual({ recent: [], autoUpdate: false, prefs: {} });
+  });
+});
+
+describe('studio preferences', () => {
+  it('keeps language, Rustige beweging and safe zones in settings.json, for every project', () => {
+    const data = tempDir();
+    expect(loadSettings(data).prefs).toEqual({});
+    setStudioPrefs(data, { lang: 'en' });
+    setStudioPrefs(data, { motion: 'on', safeZones: false });
+    expect(loadSettings(data).prefs).toEqual({ lang: 'en', motion: 'on', safeZones: false });
+    // the other settings stay
+    expect(loadSettings(data).autoUpdate).toBe(true);
+  });
+
+  it('ignores values it does not know, from the page or a hand-edited file', () => {
+    const data = tempDir();
+    setStudioPrefs(data, { lang: 'de', motion: 'fast', safeZones: 'no', extra: 1 } as never);
+    expect(loadSettings(data).prefs).toEqual({});
+    setStudioPrefs(data, null as never);
+    expect(loadSettings(data).prefs).toEqual({});
   });
 
   it('skips the check on start when switched off, a manual check still runs', async () => {

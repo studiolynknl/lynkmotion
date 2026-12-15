@@ -23,6 +23,9 @@ export function desktopBridge(ipc: RendererIpc, platform: string) {
     showItemInFolder: (path: string) => ipc.invoke('lynk:show-item', path),
     getAutoUpdate: () => ipc.invoke('lynk:get-auto-update'),
     setAutoUpdate: (on: boolean) => ipc.invoke('lynk:set-auto-update', on),
+    /** The studio's settings (language, Rustige beweging, safe zones), the same for every project. */
+    getPrefs: () => ipc.invoke('lynk:get-prefs'),
+    setPrefs: (prefs: Record<string, unknown>) => ipc.invoke('lynk:set-prefs', prefs),
     /** Help › Connect: the studio opens its own "Claude koppelen" dialog. Returns an unsubscribe. */
     onOpenConnect: (cb: () => void) => {
       const listener = () => cb();

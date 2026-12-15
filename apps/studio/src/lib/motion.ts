@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
+import { desktop } from './desktop.ts';
 
 export type MotionPreference = 'system' | 'on' | 'off';
 
@@ -25,9 +26,15 @@ const useMotionStore = create<{ pref: MotionPreference }>(() => ({ pref: readPre
 
 export function getMotionPreference(): MotionPreference { return useMotionStore.getState().pref; }
 
-export function setMotionPreference(pref: MotionPreference): void {
+/** Use a preference without saving it in the desktop app (loading what it saved). */
+export function restoreMotionPreference(pref: MotionPreference): void {
   try { globalThis.localStorage?.setItem(KEY, pref); } catch { /* storage unavailable */ }
   useMotionStore.setState({ pref });
+}
+
+export function setMotionPreference(pref: MotionPreference): void {
+  restoreMotionPreference(pref);
+  desktop.savePrefs({ motion: pref });
 }
 
 function systemReduces(): boolean {

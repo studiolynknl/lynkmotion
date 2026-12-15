@@ -273,6 +273,54 @@ describe('welcome screen', () => {
   });
 });
 
+describe('settings across projects', () => {
+  it('keeps language, Rustige beweging and safe zones when another project opens, and the start screen speaks the saved language', async () => {
+    const a = await emptyProject('Eerste');
+    const b = await emptyProject('Tweede');
+    const userData = withRecent([a, b]);
+    const { app, page, errors } = await launch(userData, {}, 'nl');
+    const open = async (name: string) => {
+      await page.locator('[data-testid=recent-item]', { hasText: name }).click();
+      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+    };
+    try {
+      await page.waitForSelector('[data-testid=recent-item]');
+      await open('Eerste');
+      // the project knows where it is open, for `lynk mcp` without a folder
+      expect(JSON.parse(readFileSync(join(userData, 'current-project.json'), 'utf8')).dir).toBe(a);
+      await page.click('[data-testid=settings-open]');
+      const dlg = page.locator('[data-testid=settings-dialog]');
+      await dlg.waitFor();
+      await dlg.getByRole('switch', { name: 'Veilige zones tonen' }).click();
+      await dlg.getByRole('radio', { name: 'Aan' }).click();
+      await dlg.getByRole('radio', { name: 'English' }).click();
+      await expect.poll(() => JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf8')).prefs).toEqual({ lang: 'en', motion: 'on', safeZones: false });
+      await page.keyboard.press('Escape');
+
+      // back to the start screen: English now, on a Dutch system
+      // the page goes away while the call runs: do not wait for its answer
+      await page.evaluate(() => { void (window as unknown as { lynkDesktop: { welcome(): Promise<unknown> } }).lynkDesktop.welcome(); });
+      await page.waitForSelector('[data-testid=recent-item]');
+      expect(await page.getAttribute('html', 'lang')).toBe('en');
+      expect(await page.textContent('h1')).toBe('Your projects');
+      expect(existsSync(join(userData, 'current-project.json'))).toBe(false);
+
+      // another project, on another port: the same settings
+      await open('Tweede');
+      expect(await page.evaluate(() => document.documentElement.lang)).toBe('en');
+      expect(await page.locator('.app').getAttribute('data-reduced-motion')).not.toBeNull();
+      await page.click('[data-testid=settings-open]');
+      await dlg.waitFor();
+      expect(await dlg.locator('h2').textContent()).toBe('Settings');
+      expect(await dlg.getByRole('switch', { name: 'Show safe zones' }).getAttribute('aria-checked')).toBe('false');
+      expect(await dlg.getByRole('radio', { name: 'On' }).getAttribute('aria-checked')).toBe('true');
+      expect(errors).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 /**
  * Screenshot mode, off by default: `LYNK_SCREENSHOTS=1` writes the start screen (canvas screen 01) at
  * 1440x900 and 1280x800 in Dutch and English to docs/screenshots/. The other stages are in the studio e2e.

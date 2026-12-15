@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { desktop } from '../lib/desktop.ts';
 import { en, type Strings } from './en.ts';
 import { nl } from './nl.ts';
 
@@ -27,10 +28,16 @@ const useLang = create<{ lang: Lang }>(() => ({ lang: initial }));
 
 export function getLang(): Lang { return useLang.getState().lang; }
 
-export function setLang(lang: Lang): void {
+/** Use a language without saving it in the desktop app (loading what it saved). */
+export function restoreLang(lang: Lang): void {
   try { globalThis.localStorage?.setItem(KEY, lang); } catch { /* storage unavailable */ }
   applyDocLang(lang);
   useLang.setState({ lang });
+}
+
+export function setLang(lang: Lang): void {
+  restoreLang(lang);
+  desktop.savePrefs({ lang });
 }
 
 /** The current table, for code outside React render. */

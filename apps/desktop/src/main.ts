@@ -9,7 +9,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { applyToolEnv, toolEnv } from './paths.ts';
 import { agentConfigFor, insideFolder } from './agent.ts';
-import { addRecent, loadSettings, removeRecent, setAutoUpdate } from './settings.ts';
+import { addRecent, loadSettings, removeRecent, setAutoUpdate, setStudioPrefs } from './settings.ts';
 import { windowOptions } from './window.ts';
 import { projectName, recentCards, startStrings, welcomeLang, welcomeStrings, type FirstFrame } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
@@ -46,8 +46,8 @@ const WELCOME = join(HERE, 'welcome.html');
 /** Folder chosen by a test instead of a native dialog. */
 const testPick = () => process.env.LYNK_DESKTOP_TEST_PICK || null;
 
-/** The welcome screen's language: the system's, Dutch unless it is English. */
-const lang = () => welcomeLang(app.getLocale());
+/** The welcome screen's language: the one chosen in Instellingen, else the system's (Dutch unless it is English). */
+const lang = () => loadSettings(userData).prefs.lang ?? welcomeLang(app.getLocale());
 
 /** A card's first frame as an image the page can show: one tile cut from the cached filmstrip. */
 function firstFrameImage(f: FirstFrame | null): string | null {
@@ -291,6 +291,8 @@ function registerIpc() {
     return true;
   });
   ipcMain.handle('lynk:get-auto-update', (e) => (trusted(e) ? loadSettings(userData).autoUpdate : null));
+  ipcMain.handle('lynk:get-prefs', (e) => (trusted(e) ? loadSettings(userData).prefs : null));
+  ipcMain.handle('lynk:set-prefs', (e, prefs: unknown) => (trusted(e) ? setStudioPrefs(userData, prefs).prefs : null));
   ipcMain.handle('lynk:set-auto-update', (e, on: unknown) => {
     if (!trusted(e) || typeof on !== 'boolean') return null;
     const s = setAutoUpdate(userData, on);

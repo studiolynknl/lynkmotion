@@ -8,10 +8,12 @@ interface DesktopBridge {
   getAutoUpdate?: () => Promise<boolean | null>;
   setAutoUpdate?: (on: boolean) => Promise<boolean | null>;
   onOpenConnect?: (cb: () => void) => () => void;
+  getPrefs?: () => Promise<unknown>;
+  setPrefs?: (prefs: Record<string, unknown>) => Promise<unknown>;
 }
 
 function bridge(): DesktopBridge | null {
-  return (window as unknown as { lynkDesktop?: DesktopBridge }).lynkDesktop ?? null;
+  return (globalThis as unknown as { lynkDesktop?: DesktopBridge }).lynkDesktop ?? null;
 }
 
 export const desktop = {
@@ -26,4 +28,8 @@ export const desktop = {
   version: async () => (await bridge()?.info?.())?.version ?? null,
   /** Help › Connect in the desktop app's menu. */
   onOpenConnect: (cb: () => void) => bridge()?.onOpenConnect?.(cb) ?? (() => {}),
+  /** Instellingen saved by the app for every project (null in a browser, which keeps them in localStorage). */
+  getPrefs: async (): Promise<unknown> => (typeof bridge()?.getPrefs === 'function' ? bridge()!.getPrefs!() : null),
+  /** Save a changed setting in the app too; nothing in a browser. Never throws. */
+  savePrefs: (prefs: Record<string, unknown>) => { void bridge()?.setPrefs?.(prefs)?.catch(() => undefined); },
 };

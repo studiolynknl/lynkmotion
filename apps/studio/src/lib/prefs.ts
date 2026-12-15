@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { desktop } from './desktop.ts';
 
 const SAFE_KEY = 'lynk.safeZones';
 
@@ -10,8 +11,15 @@ function readSafeZones(): boolean {
 const usePrefs = create<{ safeZones: boolean }>(() => ({ safeZones: readSafeZones() }));
 
 export function useSafeZones(): boolean { return usePrefs((s) => s.safeZones); }
+export function getSafeZones(): boolean { return usePrefs.getState().safeZones; }
 
-export function setSafeZones(on: boolean): void {
+/** Use the setting without saving it in the desktop app (loading what it saved). */
+export function restoreSafeZones(on: boolean): void {
   try { globalThis.localStorage?.setItem(SAFE_KEY, String(on)); } catch { /* storage unavailable */ }
   usePrefs.setState({ safeZones: on });
+}
+
+export function setSafeZones(on: boolean): void {
+  restoreSafeZones(on);
+  desktop.savePrefs({ safeZones: on });
 }

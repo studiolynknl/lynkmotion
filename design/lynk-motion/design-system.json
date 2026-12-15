@@ -1,0 +1,339 @@
+{
+ "v": 3,
+ "layout": "files",
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-14T20:29:43Z"
+ },
+ "title": "Lynk Motion",
+ "namespace": "LynkMotion",
+ "libraries": [],
+ "sections": {},
+ "groups": [
+  "Logos",
+  "Icons"
+ ],
+ "assetGroups": {
+  "Logos": {
+   "name": "Logos",
+   "tile": "l",
+   "order": [
+    "lynk-mark-lime.svg",
+    "lynk-mark-white.svg",
+    "lynk-mark-ink.svg",
+    "lynk-lockup-on-dark.svg",
+    "lynk-lockup-on-light.svg",
+    "lynk-app-icon.svg"
+   ],
+   "files": {
+    "lynk-app-icon.svg": {
+     "name": "lynk-app-icon.svg",
+     "blob": "b8bf35668ce21a1a145f9e3fc4c5e589",
+     "size": 3703,
+     "type": "image/svg+xml"
+    },
+    "lynk-lockup-on-dark.svg": {
+     "name": "lynk-lockup-on-dark.svg",
+     "blob": "3d24007cb9c365909e635611f2f9f0b5",
+     "size": 14770,
+     "type": "image/svg+xml"
+    },
+    "lynk-lockup-on-light.svg": {
+     "name": "lynk-lockup-on-light.svg",
+     "blob": "9bbae6c80d7bddd083b259bae0329594",
+     "size": 14770,
+     "type": "image/svg+xml"
+    },
+    "lynk-mark-ink.svg": {
+     "name": "lynk-mark-ink.svg",
+     "blob": "dd0c975ac1a3786e3ae1f9d471084b74",
+     "size": 3427,
+     "type": "image/svg+xml"
+    },
+    "lynk-mark-lime.svg": {
+     "name": "lynk-mark-lime.svg",
+     "blob": "3ff987f057a70ca116fc93797d5f4d6a",
+     "size": 3427,
+     "type": "image/svg+xml"
+    },
+    "lynk-mark-white.svg": {
+     "name": "lynk-mark-white.svg",
+     "blob": "6e03c2ef9abad349e2eca9ecb8027fd9",
+     "size": 3427,
+     "type": "image/svg+xml"
+    }
+   }
+  },
+  "Icons": {
+   "name": "Icons",
+   "tile": "xs",
+   "order": [
+    "back.svg",
+    "captions.svg",
+    "check.svg",
+    "chev.svg",
+    "close.svg",
+    "copy.svg",
+    "export.svg",
+    "eye.svg",
+    "folder.svg",
+    "fwd.svg",
+    "globe.svg",
+    "help.svg",
+    "link2.svg",
+    "lock.svg",
+    "magnet.svg",
+    "max.svg",
+    "media.svg",
+    "min.svg",
+    "music.svg",
+    "note.svg",
+    "pause.svg",
+    "phone.svg",
+    "pin.svg",
+    "play.svg",
+    "plus.svg",
+    "redo.svg",
+    "settings.svg",
+    "shapes.svg",
+    "split.svg",
+    "text.svg",
+    "trash.svg",
+    "undo.svg",
+    "upload.svg",
+    "volume.svg",
+    "zoomin.svg",
+    "zoomout.svg"
+   ],
+   "files": {
+    "back.svg": {
+     "name": "back.svg",
+     "blob": "f7128f5c89e240c7988a0958f432168c",
+     "size": 224,
+     "type": "image/svg+xml"
+    },
+    "captions.svg": {
+     "name": "captions.svg",
+     "blob": "23d6a03c5f388a13a937fee9d4daa330",
+     "size": 288,
+     "type": "image/svg+xml"
+    },
+    "check.svg": {
+     "name": "check.svg",
+     "blob": "73dce8914007e861fc22a1a2c471adba",
+     "size": 225,
+     "type": "image/svg+xml"
+    },
+    "chev.svg": {
+     "name": "chev.svg",
+     "blob": "da6acab9c35b25bce9fae81a8559b2c5",
+     "size": 216,
+     "type": "image/svg+xml"
+    },
+    "close.svg": {
+     "name": "close.svg",
+     "blob": "eb2f940d49ddb349d5d9b0605df40f57",
+     "size": 223,
+     "type": "image/svg+xml"
+    },
+    "copy.svg": {
+     "name": "copy.svg",
+     "blob": "fe65383183484cf12cabb30a8ec039ad",
+     "size": 309,
+     "type": "image/svg+xml"
+    },
+    "export.svg": {
+     "name": "export.svg",
+     "blob": "d3a3c8ad2d3f39dd1a0acd359b2f8033",
+     "size": 287,
+     "type": "image/svg+xml"
+    },
+    "eye.svg": {
+     "name": "eye.svg",
+     "blob": "fe0a0839c7a18ce686de9ac883cc303c",
+     "size": 311,
+     "type": "image/svg+xml"
+    },
+    "folder.svg": {
+     "name": "folder.svg",
+     "blob": "0149570f145b92c37c9db05c3bdc178c",
+     "size": 270,
+     "type": "image/svg+xml"
+    },
+    "fwd.svg": {
+     "name": "fwd.svg",
+     "blob": "f5ac784fbc64ca6c856fd2ef5da98e3f",
+     "size": 223,
+     "type": "image/svg+xml"
+    },
+    "globe.svg": {
+     "name": "globe.svg",
+     "blob": "9f83d4342d78ea03dcec499dafb2577c",
+     "size": 297,
+     "type": "image/svg+xml"
+    },
+    "help.svg": {
+     "name": "help.svg",
+     "blob": "6364e622da5c5dade5df68e4c70dbf2f",
+     "size": 298,
+     "type": "image/svg+xml"
+    },
+    "link2.svg": {
+     "name": "link2.svg",
+     "blob": "c59dc0baa57d96cfdba081b0e639c74a",
+     "size": 313,
+     "type": "image/svg+xml"
+    },
+    "lock.svg": {
+     "name": "lock.svg",
+     "blob": "0e7fee5152c0e946192405722c16c8cc",
+     "size": 279,
+     "type": "image/svg+xml"
+    },
+    "magnet.svg": {
+     "name": "magnet.svg",
+     "blob": "0c528c545f7b6d919f790c0b3cce28a6",
+     "size": 237,
+     "type": "image/svg+xml"
+    },
+    "max.svg": {
+     "name": "max.svg",
+     "blob": "0babcf0be15f3b5bb5c435083cbd705a",
+     "size": 242,
+     "type": "image/svg+xml"
+    },
+    "media.svg": {
+     "name": "media.svg",
+     "blob": "c1be5671a0423babdf419360bbe4a116",
+     "size": 276,
+     "type": "image/svg+xml"
+    },
+    "min.svg": {
+     "name": "min.svg",
+     "blob": "05194c16516514722d2110f37dcf8e6b",
+     "size": 211,
+     "type": "image/svg+xml"
+    },
+    "music.svg": {
+     "name": "music.svg",
+     "blob": "625ce53988a23993813f21ddc7f4a217",
+     "size": 303,
+     "type": "image/svg+xml"
+    },
+    "note.svg": {
+     "name": "note.svg",
+     "blob": "7c451f2719b1c8071063994912d7db93",
+     "size": 250,
+     "type": "image/svg+xml"
+    },
+    "pause.svg": {
+     "name": "pause.svg",
+     "blob": "ca56d57b7286545fedb4399de0981edf",
+     "size": 218,
+     "type": "image/svg+xml"
+    },
+    "phone.svg": {
+     "name": "phone.svg",
+     "blob": "c05b58c2ed979c0e92f9a3fd485fca78",
+     "size": 272,
+     "type": "image/svg+xml"
+    },
+    "pin.svg": {
+     "name": "pin.svg",
+     "blob": "ce8bf012e2e471669a649a151383de98",
+     "size": 292,
+     "type": "image/svg+xml"
+    },
+    "play.svg": {
+     "name": "play.svg",
+     "blob": "2048525747fabbc1188121d89b7d9643",
+     "size": 251,
+     "type": "image/svg+xml"
+    },
+    "plus.svg": {
+     "name": "plus.svg",
+     "blob": "5b45f94373c1f8daa3d01674eadc817b",
+     "size": 219,
+     "type": "image/svg+xml"
+    },
+    "redo.svg": {
+     "name": "redo.svg",
+     "blob": "bf0f7d8d81f9c30c6956f5201dd047e6",
+     "size": 286,
+     "type": "image/svg+xml"
+    },
+    "settings.svg": {
+     "name": "settings.svg",
+     "blob": "fb94038be5f3e0e708d585dc6cafc2ee",
+     "size": 348,
+     "type": "image/svg+xml"
+    },
+    "shapes.svg": {
+     "name": "shapes.svg",
+     "blob": "b08e8f9b03b69d702e0d77f8aede56a2",
+     "size": 277,
+     "type": "image/svg+xml"
+    },
+    "split.svg": {
+     "name": "split.svg",
+     "blob": "17b363e80ef155f2256d63cc7642a202",
+     "size": 306,
+     "type": "image/svg+xml"
+    },
+    "text.svg": {
+     "name": "text.svg",
+     "blob": "2e1cf41d59cb43a6ec7e120e6329892e",
+     "size": 229,
+     "type": "image/svg+xml"
+    },
+    "trash.svg": {
+     "name": "trash.svg",
+     "blob": "3542748fd15731cc211d0b1edac4dbde",
+     "size": 237,
+     "type": "image/svg+xml"
+    },
+    "undo.svg": {
+     "name": "undo.svg",
+     "blob": "38981e23310abeef7ec969bc6353126f",
+     "size": 286,
+     "type": "image/svg+xml"
+    },
+    "upload.svg": {
+     "name": "upload.svg",
+     "blob": "c54860c304aa263bfb1001b3a4672a89",
+     "size": 287,
+     "type": "image/svg+xml"
+    },
+    "volume.svg": {
+     "name": "volume.svg",
+     "blob": "e668843ec2a8c704cd00bb9f06b50c6a",
+     "size": 261,
+     "type": "image/svg+xml"
+    },
+    "zoomin.svg": {
+     "name": "zoomin.svg",
+     "blob": "5030ad8be1cd6c336cbed37a7d88981b",
+     "size": 272,
+     "type": "image/svg+xml"
+    },
+    "zoomout.svg": {
+     "name": "zoomout.svg",
+     "blob": "2c36216ed165461d854f17bd9a831938",
+     "size": 263,
+     "type": "image/svg+xml"
+    }
+   }
+  }
+ },
+ "blobs": {},
+ "docs": {
+  "readme": "project/README.md",
+  "sections": []
+ },
+ "lastChange": {
+  "by": "Lars",
+  "at": "2026-12-14T20:29:43Z",
+  "via": "Claude chat",
+  "note": "First version, built from the approved Lynk Motion design canvas (screens 01 to 13) and the brand round."
+ }
+}

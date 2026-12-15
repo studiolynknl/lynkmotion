@@ -19,6 +19,7 @@ import {
   applyOpsAction, cutoutAction, exportAction, frameAction, presetsAction, providersAction, sheetAction, transcribeAction,
   type RenderHost,
 } from './actions.ts';
+import { clearCurrentProject, writeCurrentProject } from './current.ts';
 
 
 const MAX_UPLOAD = 16 * 1024 ** 3;
@@ -89,6 +90,11 @@ export async function startStudioServer(opts: {
   dir: string; port?: number; host?: string;
   /** The MCP config the studio's "Claude koppelen" dialog copies; the desktop app passes its own. */
   agentConfig?: () => AgentConfig;
+  /**
+   * Where to note the open project for `lynk mcp` without a folder (see current.ts). `lynk studio` and the
+   * desktop app pass it; without it nothing is written.
+   */
+  currentProjectFile?: string;
 }): Promise<StudioServer> {
   const host = opts.host ?? '127.0.0.1';
   const store = await ProjectStore.open(opts.dir);
@@ -305,11 +311,13 @@ export async function startStudioServer(opts: {
   const shown = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
   const url = `http://${shown.includes(':') ? `[${shown}]` : shown}:${port}`;
   renderHost = { routes, baseUrl: url };
+  if (opts.currentProjectFile) writeCurrentProject(opts.currentProjectFile, store.dir);
 
   return {
     url,
     store,
     async close() {
+      if (opts.currentProjectFile) clearCurrentProject(opts.currentProjectFile, store.dir);
       store.off('change', onChange);
       store.off('analysis', onAnalysis);
       store.off('progress', onProgress);

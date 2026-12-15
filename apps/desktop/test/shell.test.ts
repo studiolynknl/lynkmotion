@@ -40,6 +40,16 @@ describe('recent projects', () => {
   });
 });
 
+describe('user data folder', () => {
+  it('is the folder where `lynk mcp` looks for the project open in the app', async () => {
+    const { userDataDir } = await import('../src/paths.ts');
+    const { userConfigDir } = await import('../../cli/src/current.ts');
+    for (const [platform, env, home] of [['win32', { APPDATA: 'C:\\Users\\a\\AppData\\Roaming' }, 'C:\\Users\\a'], ['darwin', {}, '/Users/a'], ['linux', {}, '/home/a'], ['linux', { XDG_CONFIG_HOME: '/cfg' }, '/home/a']] as const) {
+      expect(userConfigDir(env, platform, home)).toBe(userDataDir(platform, env, home));
+    }
+  });
+});
+
 describe('bundled tools', () => {
   it('points the engine at the bundled tools that exist', () => {
     const res = tempDir();

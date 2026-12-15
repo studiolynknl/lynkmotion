@@ -108,7 +108,7 @@ When the studio is open, edits from an agent appear in it live, and you can undo
 | `lynk presets` | Export platforms and quality levels. |
 | `lynk providers` | Which transcription and cut-out providers are configured. |
 | `lynk studio [dir]` | Open the editor in your browser, with live sync. |
-| `lynk mcp [dir]` | Run the MCP server on stdio. |
+| `lynk mcp [dir]` | Run the MCP server on stdio. Without a folder, tools edit the project open in the studio. |
 
 Most commands take `--json` for machine-readable output. Times can be written as seconds (`1.5`), `"1.5s"`, a timecode (`"00:00:01:15"`) or `"m:ss.s"`.
 

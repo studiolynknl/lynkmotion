@@ -55,7 +55,7 @@ Face detection runs offline too. The model and its WebAssembly files ship inside
 }
 ```
 
-`ELECTRON_RUN_AS_NODE=1` makes the app's executable behave as Node.js, so agents need no separate Node installation. Paste the block into Claude Desktop's configuration, or the equivalent of another MCP client. Add a project folder after `"mcp"` to open that project for the agent, or let the agent pass one per call.
+`ELECTRON_RUN_AS_NODE=1` makes the app's executable behave as Node.js, so agents need no separate Node installation. Paste the block into Claude Desktop's configuration, or the equivalent of another MCP client. Without a folder the agent edits the project that is open in the app; add a project folder after `"mcp"` to always open that project, or let the agent pass one per call.
 
 For terminals, `resources\bin\lynk.cmd` is the full `lynk` CLI. Add the `bin` folder to your `PATH` to type `lynk` anywhere:
 

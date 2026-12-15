@@ -79,7 +79,8 @@ async function openProject(dir: string) {
   await stopServer();
   // loaded on first use, after the tool variables are set
   const { startStudioServer } = await import('../../cli/src/server.ts');
-  server = await startStudioServer({ dir, port: 0, agentConfig: () => agentConfigFor(lynkLaunch()) });
+  // `lynk mcp` without a folder (the Connect config) reads this file to edit the open project
+  server = await startStudioServer({ dir, port: 0, agentConfig: () => agentConfigFor(lynkLaunch()), currentProjectFile: join(userData, 'current-project.json') });
   addRecent(userData, dir);
   win?.setTitle(`${server.store.project.name} · Lynk Motion`);
   await win?.loadURL(server.url);

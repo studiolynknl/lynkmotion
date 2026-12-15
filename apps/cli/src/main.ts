@@ -318,8 +318,10 @@ program.command('studio')
   .action(async (dir: string, o) => {
     if (!existsSync(join(resolve(dir), 'project.json'))) throw new Error(`No project.json in ${resolve(dir)}. Create one with \`lynk init ${dir}\`.`);
     const { defaultAgentConfig, startStudioServer } = await import('./server.ts');
+    const { currentProjectFile } = await import('./current.ts');
     const entry = process.argv[1] ? resolve(process.argv[1]) : undefined;
-    const srv = await startStudioServer({ dir, port: o.port, host: o.host, agentConfig: () => defaultAgentConfig(entry) });
+    // `lynk mcp` without a folder (the Connect dialog's config) edits this project
+    const srv = await startStudioServer({ dir, port: o.port, host: o.host, agentConfig: () => defaultAgentConfig(entry), currentProjectFile: currentProjectFile() });
     console.log(`Lynk Motion studio: ${srv.url}\nEditing ${resolve(dir)} — edits from the CLI/MCP appear live. Ctrl+C to stop.`);
     await new Promise<void>((r) => {
       process.once('SIGINT', r);
@@ -330,7 +332,7 @@ program.command('studio')
 
 program.command('mcp')
   .description('MCP server on stdio (for Claude and other agents)')
-  .argument('[dir]', 'default project folder for tools that take no project')
+  .argument('[dir]', 'default project folder for tools that take no project (default: the project open in the studio)')
   .action(async (dir?: string) => {
     const { runMcpStdio } = await import('./mcp.ts');
     await runMcpStdio(dir);

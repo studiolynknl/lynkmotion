@@ -13,13 +13,14 @@ import {
   applyOpsAction, contextAction, cutoutAction, exportAction, formatOpError, frameAction, importAction,
   presetsAction, progressAction, providersAction, sheetAction, transcribeAction, Workspace,
 } from './actions.ts';
+import { currentProjectFile, readCurrentProject } from './current.ts';
 
 const INSTRUCTIONS = `Lynk Motion edits short social videos as data.
 Workflow: get_context (ids, times, transcript, silences) → apply_ops (atomic JSON ops; see get_reference section "ops") → render_frame or render_contact_sheet to check → export.
 Call report_progress with all your steps before your first edit, again after each step, and with done: true at the end; the person watches these steps in the studio.
 The context lists "Notes from the person" (markers of kind "note"): act on each one, then remove it with the marker.remove op.
 Times are seconds on the timeline (snapped to frames). Track 0 is the bottom layer. A failed batch changes nothing and returns the failing op index, a code and a hint.
-Every tool takes an optional "project" folder; without it the server's default project is used.`;
+Every tool takes an optional "project" folder; without it the folder \`lynk mcp\` was started with is used, else the project open in the Lynk Motion studio.`;
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 
@@ -37,13 +38,19 @@ function tool<A>(fn: (args: A) => Promise<{ content: Content[]; isError?: boolea
   };
 }
 
-const project = z.string().optional().describe('Project folder. Default: the folder the server was started with (or the last created project).');
+const project = z.string().optional().describe('Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.');
 const time = z.union([z.number(), z.string()]).describe('Seconds (1.5) or a timecode ("00:00:01:15", "0:01.5").');
 
 export function createMcpServer(opts: { project?: string } = {}) {
   const ws = new Workspace(opts.project ? resolve(opts.project) : undefined);
   let defaultDir = ws.defaultDir;
-  const open = (dir?: string) => ws.open(dir ?? defaultDir);
+  // read on every call: Claude starts this server long before she opens a project
+  const openInStudio = () => {
+    const dir = readCurrentProject(currentProjectFile());
+    if (!dir) throw new Error('No project is open in Lynk Motion. Ask the person to open a project in Lynk Motion (or run `lynk studio <folder>`), or pass a project folder.');
+    return dir;
+  };
+  const open = (dir?: string) => ws.open(dir ?? defaultDir ?? openInStudio());
   const server = new McpServer({ name: 'lynk-motion', version: '0.1.0' }, { instructions: INSTRUCTIONS });
 
   server.registerTool('create_project', {

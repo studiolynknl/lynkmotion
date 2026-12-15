@@ -245,5 +245,6 @@ export const nl: Strings = {
     forget: (name: string) => `${name} uit de lijst halen (de map blijft staan)`,
     notProject: (dir: string) => `In ${dir} staat geen project.json. Kies een map die je met Lynk Motion hebt gemaakt, of begin een nieuw project.`,
     alreadyProject: (dir: string) => `In ${dir} staat al een project. Kies dan Project openen.`,
+    serverStopped: 'Het project is onverwacht gesloten. Je wijzigingen zijn bewaard; open het project opnieuw om verder te gaan.',
   },
 };

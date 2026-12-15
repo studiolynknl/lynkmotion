@@ -7,7 +7,10 @@ export interface LynkLaunch { command: string; args: string[]; env?: Record<stri
  * The MCP config for Claude and the terminal command, from how the app starts `lynk`. MCP clients
  * start the server without a shell, so the config names the executable, not the lynk script.
  */
-export function agentConfigFor(l: LynkLaunch): { config: Record<string, unknown>; command: string } {
+/** The MCP config the studio's Connect dialog copies, and the command for a terminal. */
+export interface AgentConfig { config: Record<string, unknown>; command: string }
+
+export function agentConfigFor(l: LynkLaunch): AgentConfig {
   return {
     config: { mcpServers: { lynkmotion: { command: l.command, args: [...l.args, 'mcp'], ...(l.env ? { env: l.env } : {}) } } },
     command: l.shell,

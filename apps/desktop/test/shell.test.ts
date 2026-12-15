@@ -1,8 +1,11 @@
+import { fork } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { tempDir } from '../../../packages/engine/test/fixtures.ts';
+import { ProjectStore } from '@lynkmotion/engine';
+import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
+import { startServerProcess, type Fork } from '../src/server-host.ts';
 import { addRecent, loadSettings, removeRecent } from '../src/settings.ts';
 import { lynkCommand, toolEnv } from '../src/paths.ts';
 import { platformMenu } from '../src/menu.ts';
@@ -208,6 +211,9 @@ describe('window options', () => {
       expect(o.minWidth).toBe(1100);
       expect(o.backgroundColor).toBe('#0d0e10');
     }
+    // the page's preload only sees the test flag when main passes it (LYNK_DESKTOP_TEST=1)
+    expect(win.webPreferences?.additionalArguments).toBeUndefined();
+    expect(windowOptions('darwin', 'p.cjs', ['--lynk-desktop-test']).webPreferences?.additionalArguments).toEqual(['--lynk-desktop-test']);
   });
 });
 
@@ -338,5 +344,127 @@ describe('welcome screen', () => {
     expect(html).not.toMatch(/#[0-9a-f]{3,8}\b/i);
     expect(html).not.toMatch(/mono/i);
     expect(html).not.toContain(String.fromCharCode(0x2014));
+  });
+});
+
+describe('studio server process', () => {
+  const SRC = join(import.meta.dirname, '..', 'src');
+  const REPO = join(import.meta.dirname, '..', '..', '..');
+
+  /** Node's fork standing in for Electron's utilityProcess.fork: the entry runs from source through tsx. */
+  const nodeFork: Fork = (entry, args, options) => {
+    const child = fork(entry, args, { env: options.env, cwd: REPO, execArgv: ['--import', 'tsx'], stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    return Object.assign(child, { postMessage: (m: unknown) => void child.send(m as object) });
+  };
+
+  /** Every module main.ts loads, following its relative imports (static and dynamic). */
+  function importsOf(file: string, seen = new Set<string>()): string[] {
+    if (seen.has(file)) return [];
+    seen.add(file);
+    const text = readFileSync(file, 'utf8');
+    const specs = [...text.matchAll(/(?:from\s+|import\s*\(\s*)'([^']+)'/g)].map((m) => m[1]);
+    return specs.flatMap((s) => (s.startsWith('.') ? [s, ...importsOf(resolve(dirname(file), s), seen)] : [s]));
+  }
+
+  function wrappedTools() {
+    const tools = tempDir();
+    const log = join(tools, 'tools.log');
+    for (const tool of ['ffmpeg', 'ffprobe']) {
+      writeFileSync(join(tools, tool), `#!/bin/sh\necho ${tool} >> "${log}"\nexec ${tool} "$@"\n`);
+      chmodSync(join(tools, tool), 0o755);
+    }
+    return { env: { LYNK_FFMPEG: join(tools, 'ffmpeg'), LYNK_FFPROBE: join(tools, 'ffprobe') }, log };
+  }
+
+  const agentConfig = { config: { mcpServers: { lynkmotion: { command: '/Apps/Lynk Motion', args: ['/Apps/cli.mjs', 'mcp'] } } }, command: '"/Apps/bin/lynk"' };
+
+  it.runIf(process.platform !== 'win32')('opens a project in a utility process, not in the main process', async () => {
+    // main loads neither the engine nor the server
+    const loaded = importsOf(join(SRC, 'main.ts'));
+    expect(loaded.filter((s) => /@lynkmotion\/(engine|core)|cli\/src\/(server|actions)/.test(s))).toEqual([]);
+
+    const dir = join(tempDir(), 'Klant video');
+    mkdirSync(dir);
+    (await ProjectStore.init(dir, { name: 'Klant video' })).close();
+    const current = join(tempDir(), 'current-project.json');
+    const tools = wrappedTools();
+    const output: string[] = [];
+    const server = await startServerProcess(dir, {
+      fork: nodeFork, entry: join(SRC, 'server-process.ts'), env: { ...process.env, ...tools.env } as Record<string, string>,
+      agentConfig, currentProjectFile: current, log: (line) => output.push(line),
+    });
+    let exited: number | null | undefined;
+    server.on('exit', (code) => { exited = code; });
+    try {
+      expect(server.name).toBe('Klant video');
+      expect(server.dir).toBe(dir);
+      expect(server.pid).toBeTypeOf('number');
+      expect(server.pid).not.toBe(process.pid);
+      const state = await (await fetch(`${server.url}/api/state`)).json() as { project: { name: string } };
+      expect(state.project.name).toBe('Klant video');
+      // the Connect dialog shows the config main computed
+      expect(await (await fetch(`${server.url}/api/agent-config`)).json()).toEqual(agentConfig);
+      expect(JSON.parse(readFileSync(current, 'utf8')).dir).toBe(dir);
+      // the tools main points at reach the server process
+      const imp = await fetch(`${server.url}/api/import`, { method: 'POST', headers: { 'x-filename': 'talk.mp4' }, body: readFileSync(testMedia().talk) });
+      expect(imp.status).toBe(200);
+      expect(readFileSync(tools.log, 'utf8')).toContain('ffprobe');
+      // API keys stay in the server process's memory and never reach a log
+      server.send({ type: 'keys', keys: { claude: 'sk-ant-SENTINEL-123', chatgpt: 'sk-proj-SENTINEL-456' } });
+    } finally {
+      await server.stop();
+    }
+    expect(exited).toBe(0);
+    expect(existsSync(current)).toBe(false);
+    await expect(fetch(`${server.url}/api/state`)).rejects.toThrow();
+    expect(output.join('\n')).not.toContain('SENTINEL');
+  });
+
+  it('creates a new project in the server process', async () => {
+    const dir = join(tempDir(), 'Nieuwe reel');
+    const server = await startServerProcess(dir, { fork: nodeFork, entry: join(SRC, 'server-process.ts'), env: process.env as Record<string, string>, agentConfig, currentProjectFile: join(tempDir(), 'c.json'), create: { name: 'Nieuwe reel' } });
+    try {
+      expect(server.name).toBe('Nieuwe reel');
+      expect(JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8')).name).toBe('Nieuwe reel');
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it('says why when the server cannot open the project, instead of hanging', async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'project.json'), JSON.stringify({ name: 'kapot' }));
+    await expect(startServerProcess(dir, { fork: nodeFork, entry: join(SRC, 'server-process.ts'), env: process.env as Record<string, string>, agentConfig, currentProjectFile: join(tempDir(), 'c.json') }))
+      .rejects.toThrow(/project\.json is invalid/);
+  });
+
+  /** A server process that only does what the test tells it to. */
+  function fakeChild() {
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4242, stdout: null, stderr: null, sent: [] as unknown[], killed: 0,
+      postMessage(m: unknown) { child.sent.push(m); },
+      kill() { child.killed++; setImmediate(() => child.emit('exit', 15)); return true; },
+    });
+    return child;
+  }
+
+  it('fails, with a message, when the server process dies before it is ready', async () => {
+    const child = fakeChild();
+    const started = startServerProcess(tempDir(), { fork: () => child, entry: 'x', env: {}, agentConfig, currentProjectFile: 'c.json' });
+    child.emit('exit', 1);
+    await expect(started).rejects.toThrow(/stopped/i);
+  });
+
+  it('asks the server process to stop, and kills it when it does not exit in time', async () => {
+    const child = fakeChild();
+    const started = startServerProcess(tempDir(), { fork: () => child, entry: 'x', env: {}, agentConfig, currentProjectFile: 'c.json', stopTimeoutMs: 50 });
+    child.emit('message', { type: 'ready', url: 'http://127.0.0.1:1', name: 'P' });
+    const server = await started;
+    await server.stop();
+    expect(child.sent).toEqual([{ type: 'stop' }]);
+    expect(child.killed).toBe(1);
+    // a second stop has nothing left to do
+    await server.stop();
+    expect(child.killed).toBe(1);
   });
 });

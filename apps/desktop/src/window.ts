@@ -5,7 +5,7 @@
  */
 import type { BrowserWindowConstructorOptions } from 'electron';
 
-export function windowOptions(platform: NodeJS.Platform, preload = ''): BrowserWindowConstructorOptions {
+export function windowOptions(platform: NodeJS.Platform, preload = '', additionalArguments: string[] = []): BrowserWindowConstructorOptions {
   const base: BrowserWindowConstructorOptions = {
     width: 1600,
     height: 1000,
@@ -14,7 +14,7 @@ export function windowOptions(platform: NodeJS.Platform, preload = ''): BrowserW
     title: 'Lynk Motion',
     backgroundColor: '#0d0e10',
     show: false,
-    webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false },
+    webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, ...(additionalArguments.length ? { additionalArguments } : {}) },
   };
   if (platform === 'darwin') return { ...base, titleBarStyle: 'hidden', trafficLightPosition: { x: 16, y: 18 } };
   return { ...base, titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: '#b4b9c0', height: 52 } };

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { agentConfigFor, insideFolder } from '../src/agent.ts';
-import { desktopBridge } from '../src/bridge.ts';
+import { desktopBridge, testBridge } from '../src/bridge.ts';
 import { loadSettings, setAutoUpdate, setStudioPrefs } from '../src/settings.ts';
 import { startUpdates } from '../src/updates.ts';
 
@@ -26,6 +26,16 @@ describe('desktop bridge', () => {
     off();
     ipc.emit('lynk:open-connect', {});
     expect(opened).toBe(1);
+  });
+
+  it('keeps the test-only event-loop probe on its own channel, outside the bridge the pages always get', async () => {
+    const calls: unknown[][] = [];
+    const ipc = Object.assign(new EventEmitter(), { invoke: async (...a: unknown[]) => { calls.push(a); return a[0]; } });
+    expect(Object.keys(desktopBridge(ipc, 'darwin'))).not.toContain('loopDelay');
+    const probe = testBridge(ipc);
+    await probe.loopDelay('start');
+    await probe.loopDelay('stop');
+    expect(calls).toEqual([['lynk:test:loop-delay', 'start'], ['lynk:test:loop-delay', 'stop']]);
   });
 
   it('builds the MCP config from how the app starts lynk', () => {

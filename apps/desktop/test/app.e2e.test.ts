@@ -321,6 +321,92 @@ describe('settings across projects', () => {
   });
 });
 
+describe('studio server process', () => {
+  /**
+   * Speed: the window's process does no project work. LYNK_E2E_FACES=1 measures with face detection on,
+   * as the app runs by default (the test suite switches it off).
+   */
+  it('the window stays responsive while a 60 s clip imports', async () => {
+    // a 60 s phone-format clip with sound (117 MB), made for this test
+    const clip = join(tempDir(), 'lange-clip.mp4');
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1080x1920:rate=30:duration=60', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=60',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', clip]);
+    const dir = await emptyProject('Lange clip');
+    const { app, page, errors } = await launch(withRecent([dir]), { LYNK_DESKTOP_TEST: '1', LYNK_FACES: process.env.LYNK_E2E_FACES ?? '0' }, 'nl');
+    type Delay = { maxMs: number; p99Ms: number; meanMs: number; count: number };
+    const loopDelay = (cmd: 'start' | 'stop') => page.evaluate((c) => (window as unknown as { lynkDesktopTest: { loopDelay(c: string): Promise<unknown> } }).lynkDesktopTest.loopDelay(c), cmd) as Promise<Delay | true>;
+    try {
+      await page.locator('[data-testid=recent-item]', { hasText: 'Lange clip' }).click();
+      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      expect(await loopDelay('start')).toBe(true);
+      await page.setInputFiles('[data-testid=waiting-file-input]', clip);
+      // imported and analysed: proxy, waveform and filmstrip are made
+      await expect.poll(async () => {
+        const s = await page.evaluate(() => fetch('/api/state').then((r) => r.json())) as { project: { media: { id: string }[] }; analysis: Record<string, unknown>; analyzing: string[] };
+        return s.project.media.length === 1 && !!s.analysis[s.project.media[0].id] && s.analyzing.length === 0;
+      }, { timeout: 240_000, interval: 500 }).toBe(true);
+      const d = await loopDelay('stop') as Delay;
+      console.log(`main-process event-loop delay during a 60 s import: max ${d.maxMs.toFixed(1)} ms, p99 ${d.p99Ms.toFixed(1)} ms, mean ${d.meanMs.toFixed(1)} ms (${d.count} samples)`);
+      expect(d.count).toBeGreaterThan(0);
+      expect(d.maxMs).toBeLessThan(50);
+      expect(errors).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  }, 300_000);
+
+  it('runs the studio server in a utility process, and goes back to the start screen with a message when it crashes', async () => {
+    const dir = await emptyProject('Breekbaar');
+    const { app, page } = await launch(withRecent([dir]), {}, 'nl');
+    try {
+      await page.locator('[data-testid=recent-item]', { hasText: 'Breekbaar' }).click();
+      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      const pids = await app.evaluate(({ app: a }) => ({ main: process.pid, server: a.getAppMetrics().find((m) => m.type === 'Utility' && m.name === 'Lynk Motion studio server')?.pid }));
+      expect(pids.server).toBeTypeOf('number');
+      expect(pids.server).not.toBe(pids.main);
+      await app.evaluate(({ dialog }) => {
+        const g = globalThis as unknown as { shownErrors: string[] };
+        g.shownErrors = [];
+        dialog.showMessageBox = (async (...args: unknown[]) => { g.shownErrors.push((args.at(-1) as { message: string }).message); return { response: 0, checkboxChecked: false }; }) as typeof dialog.showMessageBox;
+      });
+      process.kill(pids.server!, 'SIGKILL');
+      await page.waitForSelector('[data-testid=welcome]', { timeout: 30_000 });
+      await expect.poll(() => app.evaluate(() => (globalThis as unknown as { shownErrors: string[] }).shownErrors)).toEqual([expect.stringContaining('onverwacht')]);
+      expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).toBe('Lynk Motion');
+      // the project opens again
+      await page.locator('[data-testid=recent-item]', { hasText: 'Breekbaar' }).click();
+      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('shows why a project cannot be opened when the server process refuses it', async () => {
+    const dir = join(tempDir(), 'Kapot');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'project.json'), JSON.stringify({ name: 'Kapot' }));
+    const { app, page } = await launch(tempDir('lynk-desktop-'), { LYNK_DESKTOP_TEST_PICK: dir });
+    try {
+      await page.waitForSelector('[data-testid=welcome]');
+      await page.click('[data-testid=open-project]');
+      await page.waitForSelector('[data-testid=welcome-error]');
+      expect(await page.textContent('[data-testid=welcome-error]')).toMatch(/project\.json is invalid/);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('offers no event-loop probe outside tests', async () => {
+    const { app, page } = await launch(tempDir('lynk-desktop-'));
+    try {
+      await page.waitForSelector('[data-testid=welcome]');
+      expect(await page.evaluate(() => typeof (window as unknown as { lynkDesktopTest?: unknown }).lynkDesktopTest)).toBe('undefined');
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 /**
  * Screenshot mode, off by default: `LYNK_SCREENSHOTS=1` writes the start screen (canvas screen 01) at
  * 1440x900 and 1280x800 in Dutch and English to docs/screenshots/. The other stages are in the studio e2e.

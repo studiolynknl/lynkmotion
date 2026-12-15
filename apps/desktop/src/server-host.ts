@@ -1,0 +1,160 @@
+/**
+ * The main process's side of the studio server, which runs in its own process (an Electron utility
+ * process, see server-process.ts) so analysis, export and file work never hold up the window.
+ * No Electron import: main passes `utilityProcess.fork`, tests pass a stand-in.
+ */
+import { resolve } from 'node:path';
+import type { AgentConfig } from './agent.ts';
+
+/** Messages from main to the server process. */
+export type ToServer =
+  /** API keys for the in-app assistant. Kept in the server process's memory only, never logged. */
+  | { type: 'keys'; keys: { claude?: string; chatgpt?: string } }
+  /** Close the project and exit. */
+  | { type: 'stop' };
+
+/** Messages from the server process to main. */
+export type FromServer = { type: 'ready'; url: string; name: string } | { type: 'error'; message: string };
+
+/** What the server process reads from LYNK_SERVER_CONFIG. Paths and the agent config only: no secrets in the environment. */
+export interface ServerConfig {
+  dir: string;
+  agentConfig: AgentConfig;
+  currentProjectFile: string;
+  /** Create the project first (File › New project). */
+  create?: { name: string };
+}
+
+export const CONFIG_ENV = 'LYNK_SERVER_CONFIG';
+
+/** The part of Electron's UtilityProcess (and of Node's ChildProcess) used here. */
+export interface ServerChild {
+  readonly pid?: number | undefined;
+  readonly stdout?: NodeJS.ReadableStream | null;
+  readonly stderr?: NodeJS.ReadableStream | null;
+  postMessage(message: unknown): void;
+  on(event: 'message', listener: (message: any) => void): unknown;
+  on(event: 'exit', listener: (code: number) => void): unknown;
+  kill(): boolean;
+}
+
+export type Fork = (entry: string, args: string[], options: { env: Record<string, string>; stdio: 'pipe'; serviceName: string }) => ServerChild;
+
+export interface ServerProcess {
+  url: string;
+  /** The project's name, for the window title. */
+  name: string;
+  /** The project folder, as main passed it (resolved). */
+  dir: string;
+  pid: number | undefined;
+  /** Ask the server to close the project and exit; kill it when it has not exited after the stop cap. */
+  stop(): Promise<void>;
+  send(msg: ToServer): void;
+  on(ev: 'message', fn: (m: FromServer) => void): void;
+  /** The process ended: after stop(), or on its own (a crash). */
+  on(ev: 'exit', fn: (code: number | null) => void): void;
+}
+
+export interface StartOptions {
+  fork: Fork;
+  /** The server process's entry: dist/server-process.mjs next to main.mjs. */
+  entry: string;
+  /** The whole environment of the server process, including the tool variables (LYNK_FFMPEG and the others). */
+  env: Record<string, string>;
+  agentConfig: AgentConfig;
+  currentProjectFile: string;
+  create?: { name: string };
+  /** Receives the server process's output, line by line. */
+  log?: (line: string) => void;
+  startTimeoutMs?: number;
+  stopTimeoutMs?: number;
+}
+
+export const START_TIMEOUT_MS = 120_000;
+export const STOP_TIMEOUT_MS = 5_000;
+
+/** Start the studio server for `dir` in its own process; resolves once it listens. */
+export function startServerProcess(dir: string, opts: StartOptions): Promise<ServerProcess> {
+  const abs = resolve(dir);
+  const config: ServerConfig = { dir: abs, agentConfig: opts.agentConfig, currentProjectFile: opts.currentProjectFile, ...(opts.create ? { create: opts.create } : {}) };
+  const child = opts.fork(opts.entry, [], { env: { ...opts.env, [CONFIG_ENV]: JSON.stringify(config) }, stdio: 'pipe', serviceName: 'Lynk Motion studio server' });
+  for (const stream of [child.stdout, child.stderr]) {
+    if (!stream) continue;
+    let rest = '';
+    stream.on('data', (chunk: Buffer | string) => {
+      const lines = (rest + String(chunk)).split('\n');
+      rest = lines.pop() ?? '';
+      for (const line of lines) if (line.trim()) opts.log?.(line);
+    });
+  }
+
+  let exited = false;
+  let exitCode: number | null = null;
+  const exitWaiters: (() => void)[] = [];
+  const messageFns: ((m: FromServer) => void)[] = [];
+  const exitFns: ((code: number | null) => void)[] = [];
+  child.on('message', (m: FromServer) => {
+    for (const fn of messageFns) fn(m);
+  });
+  child.on('exit', (code) => {
+    exited = true;
+    exitCode = code;
+    for (const w of exitWaiters.splice(0)) w();
+    for (const fn of exitFns) fn(code);
+  });
+  const waitExit = (ms: number) => new Promise<boolean>((done) => {
+    if (exited) return done(true);
+    const t = setTimeout(() => done(false), ms);
+    exitWaiters.push(() => { clearTimeout(t); done(true); });
+  });
+
+  let stopping: Promise<void> | null = null;
+  const stop = () => {
+    stopping ??= (async () => {
+      if (exited) return;
+      try {
+        child.postMessage({ type: 'stop' } satisfies ToServer);
+      } catch {
+        // the channel is gone: the process is on its way out
+      }
+      if (await waitExit(opts.stopTimeoutMs ?? STOP_TIMEOUT_MS)) return;
+      child.kill();
+      await waitExit(STOP_TIMEOUT_MS);
+    })();
+    return stopping;
+  };
+
+  return new Promise<ServerProcess>((resolveStart, rejectStart) => {
+    let settled = false;
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void stop();
+      rejectStart(new Error(message));
+    };
+    const timer = setTimeout(() => fail(`The studio server did not start within ${Math.round((opts.startTimeoutMs ?? START_TIMEOUT_MS) / 1000)} s.`), opts.startTimeoutMs ?? START_TIMEOUT_MS);
+    exitFns.push((code) => fail(`The studio server stopped before it was ready (exit code ${code ?? exitCode}).`));
+    messageFns.push((m) => {
+      if (settled) return;
+      if (m?.type === 'error') return fail(m.message);
+      if (m?.type !== 'ready') return;
+      settled = true;
+      clearTimeout(timer);
+      resolveStart({
+        url: m.url,
+        name: m.name,
+        dir: abs,
+        pid: child.pid,
+        stop,
+        send: (msg) => {
+          if (!exited) child.postMessage(msg);
+        },
+        on: (ev: 'message' | 'exit', fn: (arg: never) => void) => {
+          if (ev === 'message') messageFns.push(fn as (m: FromServer) => void);
+          else exitFns.push(fn as (code: number | null) => void);
+        },
+      });
+    });
+  });
+}

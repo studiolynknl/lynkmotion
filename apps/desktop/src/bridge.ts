@@ -34,3 +34,17 @@ export function desktopBridge(ipc: RendererIpc, platform: string) {
     },
   };
 }
+
+/**
+ * Test-only calls, exposed as `window.lynkDesktopTest` when the app runs with LYNK_DESKTOP_TEST=1
+ * (main then also answers them). `loopDelay('start')` starts measuring the main process's event-loop
+ * delay; `loopDelay('stop')` returns max, p99 and mean in milliseconds.
+ */
+export function testBridge(ipc: RendererIpc) {
+  return {
+    loopDelay: (cmd: 'start' | 'stop') => ipc.invoke('lynk:test:loop-delay', cmd),
+  };
+}
+
+/** The flag main passes to the page's preload when the app runs with LYNK_DESKTOP_TEST=1. */
+export const TEST_FLAG = '--lynk-desktop-test';

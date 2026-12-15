@@ -42,7 +42,7 @@ On Windows:
 Lynk Motion\
   Lynk Motion.exe
   resources\
-    app\dist\         main.mjs (the window), cli.mjs (the lynk command), preload.cjs, welcome.html
+    app\dist\         main.mjs (the window), server-process.mjs (the studio server), cli.mjs (the lynk command), preload.cjs, welcome.html
     app\node_modules\ playwright-core and electron-updater
     studio\           the built studio, also used to render export frames
     tools\ffmpeg\     ffmpeg.exe, ffprobe.exe, licence and source notes
@@ -60,7 +60,7 @@ Lynk Motion.app/Contents/
   Resources/bin/lynk   the lynk command (a shell script)
 ```
 
-At start the app points the engine at the bundled tools through `LYNK_FFMPEG`, `LYNK_FFPROBE`, `LYNK_CHROMIUM_PATH`, `LYNK_WHISPER_BIN` and `LYNK_STUDIO_DIST`. A variable you set yourself wins, so you can use your own FFmpeg build.
+The studio server for the open project runs in its own process (an Electron utility process started from `server-process.mjs`), not in the window's process, so importing, analysing and exporting never hold up the window. The app points that process at the bundled tools through `LYNK_FFMPEG`, `LYNK_FFPROBE`, `LYNK_CHROMIUM_PATH`, `LYNK_WHISPER_BIN` and `LYNK_STUDIO_DIST`. A variable you set yourself wins, so you can use your own FFmpeg build.
 
 Local transcription uses whisper.cpp. The model is downloaded once, the first time you transcribe, into `%APPDATA%\Lynk Motion\whisper-models` (`LYNK_WHISPER_MODELS`): `base.en` for English and `base` for other languages, about 150 MB each. Pass `--model small` or another whisper.cpp model name to `lynk transcribe` for a different one. The API providers (OpenAI, Deepgram, ElevenLabs) work as described in the README, with their keys set as environment variables.
 

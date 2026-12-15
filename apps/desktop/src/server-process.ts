@@ -1,0 +1,56 @@
+/**
+ * The studio server for the open project, in its own process: an Electron utility process forked by
+ * main (see server-host.ts), so analysis, export and file work never hold up the window. Main passes
+ * the project folder, the agent config and where to note the open project in LYNK_SERVER_CONFIG, and
+ * the tool variables (LYNK_FFMPEG and the others) in the environment. Tests run this file with
+ * Node's fork, so it also talks over Node's IPC channel.
+ */
+import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
+import { startStudioServer, type StudioServer } from '../../cli/src/server.ts';
+import { CONFIG_ENV, type FromServer, type ServerConfig, type ToServer } from './server-host.ts';
+
+/** Electron's parentPort in a utility process; Node's IPC channel under `fork`. */
+const parent = process.parentPort
+  ? { post: (m: FromServer) => process.parentPort.postMessage(m), on: (fn: (m: ToServer) => void) => process.parentPort.on('message', (e) => fn(e.data as ToServer)) }
+  : { post: (m: FromServer) => void process.send?.(m), on: (fn: (m: ToServer) => void) => void process.on('message', (m) => fn(m as ToServer)) };
+
+/** API keys for the in-app assistant: in this process's memory only. Never logged, never written. */
+let keys: { claude?: string; chatgpt?: string } = {};
+export const apiKeys = () => keys;
+
+// one failing request must not take the open project down (as when the server ran in main)
+process.on('uncaughtException', (e) => console.error(`uncaught: ${e.stack ?? e}`));
+process.on('unhandledRejection', (e) => console.error(`unhandled rejection: ${(e as Error)?.stack ?? e}`));
+
+let server: StudioServer | null = null;
+let stopping = false;
+
+async function stop() {
+  if (stopping) return;
+  stopping = true;
+  try {
+    await server?.close();
+    await closeRenderers();
+  } catch (e) {
+    console.error(`stop: ${(e as Error).stack ?? e}`);
+  }
+  process.exit(0);
+}
+
+parent.on((m) => {
+  if (m?.type === 'keys') keys = { ...(typeof m.keys?.claude === 'string' ? { claude: m.keys.claude } : {}), ...(typeof m.keys?.chatgpt === 'string' ? { chatgpt: m.keys.chatgpt } : {}) };
+  else if (m?.type === 'stop') void stop();
+});
+
+try {
+  const config = JSON.parse(process.env[CONFIG_ENV] ?? '') as ServerConfig;
+  // the config is for this process only, not for the tools it starts
+  delete process.env[CONFIG_ENV];
+  if (config.create) (await ProjectStore.init(config.dir, { name: config.create.name })).close();
+  server = await startStudioServer({ dir: config.dir, port: 0, agentConfig: () => config.agentConfig, currentProjectFile: config.currentProjectFile });
+  parent.post({ type: 'ready', url: server.url, name: server.store.project.name });
+} catch (e) {
+  parent.post({ type: 'error', message: (e as Error).message });
+  // main stops this process when it reads the error; exit on our own if it does not
+  setTimeout(() => process.exit(1), 2_000);
+}

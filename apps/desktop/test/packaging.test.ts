@@ -44,6 +44,12 @@ describe('Windows packaging', () => {
     for (const name of runtime) expect(pkg.dependencies[name], name).toBeTruthy();
   });
 
+  it('bundles the studio server process next to main.mjs, where main forks it', () => {
+    // stage.mjs copies all of dist/, so the entry only has to be bundled there
+    expect(read('scripts/bundle.mjs')).toContain("entryPoints: [join(root, 'src', 'server-process.ts')], outfile: join(dist, 'server-process.mjs')");
+    expect(read('src/main.ts')).toContain("entry: join(HERE, 'server-process.mjs')");
+  });
+
   it('ships the face detection model and WASM inside the studio bundle (detection runs offline)', () => {
     // extraResources copies all of studio/dist, so the files only have to be in the build.
     const dir = resolve(ROOT, '../studio/dist/mediapipe');

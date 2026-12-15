@@ -185,7 +185,8 @@ export async function startStudioServer(opts: {
       try {
         // Stream to disk: phone videos are often several GB.
         await pipeline(req, limitBytes(MAX_UPLOAD), createWriteStream(tmp));
-        const asset = await store.importMedia(tmp, { analyze: false, name });
+        // her own import: 'studio', so it never counts as Claude working
+        const asset = await store.importMedia(tmp, { analyze: false, name, source: 'studio' });
         sendJson(res, 200, { ok: true, asset });
         store.analyze(asset.id).catch(() => undefined);
       } finally {
@@ -200,12 +201,12 @@ export async function startStudioServer(opts: {
     }
     if (post && path === '/api/transcribe') {
       const body = await jsonBody<{ mediaId: string; provider?: string; language?: string; force?: boolean }>(req);
-      sendJson(res, 200, { ok: true, results: await transcribeAction(store, body.mediaId, { provider: body.provider, language: body.language, force: body.force === true }) });
+      sendJson(res, 200, { ok: true, results: await transcribeAction(store, body.mediaId, { provider: body.provider, language: body.language, force: body.force === true, source: 'studio' }) });
       return true;
     }
     if (post && path === '/api/cutout') {
       const body = await jsonBody<{ mediaId: string; provider?: string }>(req);
-      sendJson(res, 200, { ok: true, ...(await cutoutAction(store, body.mediaId, body.provider)) });
+      sendJson(res, 200, { ok: true, ...(await cutoutAction(store, body.mediaId, body.provider, 'studio')) });
       return true;
     }
     if (post && path === '/api/export') {

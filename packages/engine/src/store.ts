@@ -282,8 +282,11 @@ export class ProjectStore extends EventEmitter {
     return mediaAbsPath(this.dir, asset);
   }
 
-  /** Copy (or reference) a file into the project, probe it, register it and analyse it. */
-  async importMedia(file: string, opts: { copy?: boolean; analyze?: boolean; faces?: boolean; id?: string; name?: string } = {}): Promise<MediaAsset> {
+  /**
+   * Copy (or reference) a file into the project, probe it, register it and analyse it. `source` says who
+   * asked ('studio', 'mcp', 'cli'), so the studio can tell her own imports from an agent's; default 'import'.
+   */
+  async importMedia(file: string, opts: { copy?: boolean; analyze?: boolean; faces?: boolean; id?: string; name?: string; source?: string } = {}): Promise<MediaAsset> {
     const src = resolve(file);
     if (!existsSync(src)) throw new Error(`File not found: ${src}`);
     let info = await probe(src);
@@ -307,7 +310,7 @@ export class ProjectStore extends EventEmitter {
     }
     const { kind, ...p } = info;
     const asset: MediaAsset = { id: opts.id ?? newId('m'), kind, path: rel, name: opts.name ?? basename(src), probe: p };
-    const r = await this.apply([{ op: 'media.add', asset }], { source: 'import' });
+    const r = await this.apply([{ op: 'media.add', asset }], { source: opts.source ?? 'import' });
     if (!r.ok) throw new Error(r.error.message);
     if (opts.analyze !== false) await this.analyze(asset.id, { faces: opts.faces });
     return asset;
@@ -353,13 +356,13 @@ export class ProjectStore extends EventEmitter {
     }
   }
 
-  async saveTranscript(mediaId: string, transcript: Transcript): Promise<void> {
+  async saveTranscript(mediaId: string, transcript: Transcript, source = 'transcribe'): Promise<void> {
     const t = TranscriptSchema.parse({ ...transcript, mediaId });
     await this.serial(async () => {
       await mkdir(this.paths.transcripts, { recursive: true });
       await writeAtomic(this.paths.transcript(mediaId), JSON.stringify(t, null, 2));
       this.transcripts[mediaId] = t;
-      this.emitChange('ops', 'transcribe', [mediaId]);
+      this.emitChange('ops', source, [mediaId]);
     });
   }
 

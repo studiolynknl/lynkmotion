@@ -3,6 +3,8 @@
  * Needs the studio bundle (`pnpm --filter @lynkmotion/studio build`), like server.test.ts.
  */
 import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -1359,6 +1361,39 @@ describe('journey: waiting, working and handover (e2e)', () => {
     } finally {
       await p.close();
       await hp.srv.close();
+    }
+  });
+
+  it('her own upload and transcript on the waiting screen do not start "Claude is bezig"', async () => {
+    const up = await emptyProject('Zelf uploaden');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    // a transcription service that answers at once
+    const asr = createServer((_req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ language: 'nl', text: 'Hoi.', words: [{ word: 'Hoi', start: 0.1, end: 0.4 }] })); });
+    await new Promise<void>((r) => asr.listen(0, '127.0.0.1', () => r()));
+    const env = { key: process.env.OPENAI_API_KEY, base: process.env.OPENAI_BASE_URL };
+    process.env.OPENAI_API_KEY = 'test';
+    process.env.OPENAI_BASE_URL = `http://127.0.0.1:${(asr.address() as AddressInfo).port}`;
+    try {
+      await p.goto(up.srv.url);
+      await p.locator('[data-testid=waiting-screen]').waitFor();
+      await p.setInputFiles('[data-testid=waiting-file-input]', testMedia().talk);
+      await p.locator('.drop-added', { hasText: '1 bestand toegevoegd' }).waitFor();
+      // the same request the studio's transcribe button sends
+      const mediaId = up.srv.store.project.media[0].id;
+      const r = await fetch(`${up.srv.url}/api/transcribe`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mediaId, provider: 'openai' }) });
+      expect(r.status, await r.clone().text()).toBe(200);
+      await p.waitForTimeout(1500);
+      expect(await stageOf(p)).toBe('waiting');
+      expect(await p.textContent('[data-testid=activity]')).toContain('Nog niet begonnen');
+      expect(await p.textContent('[data-testid=activity]')).not.toContain('Claude is bezig');
+    } finally {
+      process.env.OPENAI_API_KEY = env.key;
+      process.env.OPENAI_BASE_URL = env.base;
+      if (env.key === undefined) delete process.env.OPENAI_API_KEY;
+      if (env.base === undefined) delete process.env.OPENAI_BASE_URL;
+      asr.close();
+      await p.close();
+      await up.srv.close();
     }
   });
 

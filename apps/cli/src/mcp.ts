@@ -111,7 +111,7 @@ export function createMcpServer(opts: { project?: string } = {}) {
       files: z.array(z.string()).min(1).describe('Absolute file paths.'),
       analyze: z.boolean().optional().describe('Default true.'),
     },
-  }, tool(async (a: { project?: string; files: string[]; analyze?: boolean }) => json(await importAction(await open(a.project), a.files, { analyze: a.analyze }))));
+  }, tool(async (a: { project?: string; files: string[]; analyze?: boolean }) => json(await importAction(await open(a.project), a.files, { analyze: a.analyze, source: 'mcp' }))));
 
   server.registerTool('transcribe', {
     description: 'Word-level transcript for a media id (or "all"). Providers: whisper (local), openai, deepgram, elevenlabs; or import a .srt/.vtt/.json with "from". Then use captions.generate and timeline.removeWords.',
@@ -123,7 +123,7 @@ export function createMcpServer(opts: { project?: string } = {}) {
       from: z.string().optional().describe('Path of an existing subtitle/transcript file to import.'),
       force: z.boolean().optional().describe('Replace an existing transcript. Without it, media that already has one is refused ("all" skips it), so hand corrections are kept.'),
     },
-  }, tool(async (a: { project?: string; mediaId: string; provider?: string; language?: string; from?: string; force?: boolean }) => json(await transcribeAction(await open(a.project), a.mediaId, a))));
+  }, tool(async (a: { project?: string; mediaId: string; provider?: string; language?: string; from?: string; force?: boolean }) => json(await transcribeAction(await open(a.project), a.mediaId, { ...a, source: 'mcp' }))));
 
   server.registerTool('render_frame', {
     description: 'Render the frame at a time exactly as the export will look, returned as a PNG image.',
@@ -181,7 +181,7 @@ export function createMcpServer(opts: { project?: string } = {}) {
   server.registerTool('cutout', {
     description: 'Cut out the subject (person/product) of an image (remove.bg) or video (Replicate matting → green screen + chroma key). Imports the result and explains how to place it.',
     inputSchema: { project, mediaId: z.string(), provider: z.enum(['removebg', 'replicate']).optional() },
-  }, tool(async (a: { project?: string; mediaId: string; provider?: string }) => json(await cutoutAction(await open(a.project), a.mediaId, a.provider))));
+  }, tool(async (a: { project?: string; mediaId: string; provider?: string }) => json(await cutoutAction(await open(a.project), a.mediaId, a.provider, 'mcp'))));
 
   const close = server.close.bind(server);
   server.close = async () => {

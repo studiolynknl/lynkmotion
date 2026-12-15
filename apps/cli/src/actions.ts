@@ -96,10 +96,10 @@ export function contextAction(store: ProjectStore, opts: ContextOptions = {}): s
   return generateContext(store.project, { transcripts: store.transcripts, analysis: store.analysis }, opts);
 }
 
-export async function importAction(store: ProjectStore, files: string[], opts: { analyze?: boolean; copy?: boolean; faces?: boolean } = {}) {
+export async function importAction(store: ProjectStore, files: string[], opts: { analyze?: boolean; copy?: boolean; faces?: boolean; source?: string } = {}) {
   const out = [];
   for (const f of files) {
-    const asset = await store.importMedia(f, { analyze: opts.analyze, copy: opts.copy, faces: opts.faces });
+    const asset = await store.importMedia(f, { analyze: opts.analyze, copy: opts.copy, faces: opts.faces, source: opts.source });
     const a = store.analysis[asset.id];
     const faces = a?.faces ? Math.max(0, ...a.faces.frames.map((fr) => fr.faces.length)) : undefined;
     out.push({ ...asset, analysis: a ? { silences: a.silences?.length ?? 0, scenes: a.scenes?.length ?? 0, loudness: a.loudness?.integrated, faces, warnings: a.warnings } : undefined });
@@ -110,7 +110,7 @@ export async function importAction(store: ProjectStore, files: string[], opts: {
 export interface TranscribeResult { mediaId: string; provider: string; language?: string; words: number; preview: string; skipped?: boolean }
 
 /** Transcribe one media id, or "all" (which skips media that already has a transcript unless forced). */
-export async function transcribeAction(store: ProjectStore, mediaId: string, opts: { provider?: string; language?: string; from?: string; model?: string; force?: boolean } = {}): Promise<TranscribeResult[]> {
+export async function transcribeAction(store: ProjectStore, mediaId: string, opts: { provider?: string; language?: string; from?: string; model?: string; force?: boolean; source?: string } = {}): Promise<TranscribeResult[]> {
   const ids = mediaId === 'all'
     ? store.project.media.filter((m) => m.probe.hasAudio && m.kind !== 'image').map((m) => m.id)
     : [mediaId];
@@ -151,8 +151,8 @@ export function exportAction(store: ProjectStore, opts: ExportOptions, onProgres
   return exportProject(store, opts, onProgress, host);
 }
 
-export async function cutoutAction(store: ProjectStore, mediaId: string, provider?: string) {
-  return cutoutMedia(store, mediaId, provider);
+export async function cutoutAction(store: ProjectStore, mediaId: string, provider?: string, source?: string) {
+  return cutoutMedia(store, mediaId, provider, { source });
 }
 
 /** Validate project.json as written on disk (schema + timeline invariants). */

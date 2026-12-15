@@ -52,7 +52,7 @@ program.command('import')
   .option('--json', 'machine-readable output')
   .action(async (dir: string, files: string[], o) => {
     const store = await ws.open(dir);
-    const assets = await importAction(store, files, { analyze: o.analyze, copy: !o.link, faces: o.faces === false ? false : undefined });
+    const assets = await importAction(store, files, { analyze: o.analyze, copy: !o.link, faces: o.faces === false ? false : undefined, source: 'cli' });
     print(o.json, assets, () => assets.map((a) => {
       const an = a.analysis;
       const facesNote = an?.faces !== undefined ? `, up to ${an.faces} face${an.faces === 1 ? '' : 's'}` : '';
@@ -91,7 +91,7 @@ program.command('transcribe')
   .option('--json', 'machine-readable output')
   .action(async (dir: string, mediaId: string, o) => {
     const store = await ws.open(dir);
-    const r = await transcribeAction(store, mediaId, { provider: o.provider, language: o.language, model: o.model, from: o.from, force: o.force });
+    const r = await transcribeAction(store, mediaId, { provider: o.provider, language: o.language, model: o.model, from: o.from, force: o.force, source: 'cli' });
     print(o.json, r, () => r.map((t) => t.skipped
       ? `${t.mediaId}: kept existing transcript (${t.words} words); use --force to replace it`
       : `${t.mediaId}: ${t.words} words (${t.provider}, ${t.language ?? '?'})\n  ${t.preview}…`).join('\n'));
@@ -246,7 +246,7 @@ program.command('cutout')
   .option('--json', 'machine-readable output')
   .action(async (dir: string, mediaId: string, o) => {
     const store = await ws.open(dir);
-    const r = await cutoutAction(store, mediaId, o.provider);
+    const r = await cutoutAction(store, mediaId, o.provider, 'cli');
     print(o.json, r, () => `✓ ${r.asset.id} ${r.asset.name}\n  ${r.hint}`);
   });
 

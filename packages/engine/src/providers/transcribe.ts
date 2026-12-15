@@ -58,6 +58,8 @@ export interface TranscribeMediaOptions {
   provider?: string; language?: string; model?: string; from?: string;
   /** Replace an existing transcript. Without it, transcribing media that already has one fails, so hand corrections are never lost by accident. */
   force?: boolean;
+  /** Who asked, for the change event: 'studio', 'mcp', 'cli'. Default 'transcribe'. */
+  source?: string;
 }
 
 /** Transcribe a media asset (or import subtitles) and save transcripts/<id>.json. */
@@ -87,6 +89,6 @@ export async function transcribeMedia(store: ProjectStore, mediaId: string, opts
   }
   if (opts.language) raw.language = opts.language;
   const transcript = toTranscript(mediaId, raw, providerName);
-  await store.saveTranscript(mediaId, transcript);
+  await store.saveTranscript(mediaId, transcript, opts.source);
   return transcript;
 }

@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
@@ -213,5 +213,50 @@ describe('studio server', () => {
     } finally {
       await injected.close();
     }
+  });
+
+  describe('imports, transcripts and cut-outs she starts in the studio', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      delete process.env.OPENAI_API_KEY;
+      delete process.env.REMOVEBG_API_KEY;
+    });
+
+    it('are tagged as the studio, not as an agent', async () => {
+      const m = testMedia();
+      const realFetch = globalThis.fetch;
+      // the providers' services answer from here; the test's own requests to the server go through
+      vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+        const u = String(url);
+        if (u.endsWith('/audio/transcriptions')) return Response.json({ language: 'nl', text: 'Hoi.', words: [{ word: 'Hoi', start: 0.1, end: 0.4 }] });
+        if (u.startsWith('https://api.remove.bg/')) return new Response(readFileSync(m.logo));
+        return realFetch(url, init);
+      });
+      process.env.OPENAI_API_KEY = 'test';
+      process.env.REMOVEBG_API_KEY = 'test';
+      const dir = tempDir();
+      await ProjectStore.init(dir, { name: 'Zelf' });
+      const srv = await startStudioServer({ dir, port: 0 });
+      try {
+        const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+        await nextMessage(ws, (x) => x.type === 'hello');
+        const sources: string[] = [];
+        ws.on('message', (d) => { const x = JSON.parse(String(d)); if (x.type === 'change') sources.push(x.source); });
+        const post = async (path: string, body: BodyInit, headers: Record<string, string> = { 'content-type': 'application/json' }) => {
+          const r = await realFetch(`${srv.url}${path}`, { method: 'POST', headers, body });
+          expect(r.status, `${path}: ${await r.clone().text()}`).toBe(200);
+          return r.json();
+        };
+        const talk = (await post('/api/import', readFileSync(m.talk), { 'x-filename': 'talk.mp4' })).asset.id as string;
+        const logo = (await post('/api/import', readFileSync(m.logo), { 'x-filename': 'logo.png' })).asset.id as string;
+        await post('/api/transcribe', JSON.stringify({ mediaId: talk, provider: 'openai' }));
+        await post('/api/cutout', JSON.stringify({ mediaId: logo, provider: 'removebg' }));
+        await new Promise((r) => setTimeout(r, 300));
+        expect(sources).toEqual(['studio', 'studio', 'studio', 'studio']);
+        ws.close();
+      } finally {
+        await srv.close();
+      }
+    });
   });
 });

@@ -79,9 +79,10 @@ describe('deriveStage', () => {
   it('reopen: stale progress lands in editing', () => {
     expect(d({ hasClips: true, progress: plan(0, true), lastProgressAt: 500_000 }).stage).toBe('editing');
   });
-  it('reopen: stale unfinished plan lands in editing with stoppedAt', () => {
+  it('reopen: a plan that was already stale is treated as finished, no stoppedAt', () => {
     const r = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 1_000_000 });
-    expect(r).toEqual({ stage: 'editing', stoppedAt: { step: 3, total: 6 } });
+    expect(r).toEqual({ stage: 'editing' });
+    expect(d({ progress: plan(2), lastProgressAt: 800_000, now: 1_000_000 })).toEqual({ stage: 'waiting' });
   });
   it('reopen: existing project with clips, no agent, no progress lands in editing', () => {
     expect(d({ hasClips: true })).toEqual({ stage: 'editing' });
@@ -105,10 +106,25 @@ describe('deriveStage', () => {
   });
 
   // stoppedAt must survive the evaluations after it is first set.
-  it('reopen stale plan: stoppedAt stays on the next tick', () => {
+  it('reopen stale plan: no stoppedAt on later ticks either, in editing or while waiting', () => {
     const first = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 1_000_000 });
     const second = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 1_001_000, previous: first.stage, previousStoppedAt: first.stoppedAt });
-    expect(second).toEqual({ stage: 'editing', stoppedAt: { step: 3, total: 6 } });
+    expect(second).toEqual({ stage: 'editing' });
+    const later = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 2_000_000, previous: 'editing', previousStoppedAt: null });
+    expect(later).toEqual({ stage: 'editing' });
+    const waiting = d({ progress: plan(2), lastProgressAt: 800_000, now: 2_000_000, previous: 'waiting' });
+    expect(waiting).toEqual({ stage: 'waiting' });
+  });
+  it('a plan that was fresh at open and then stalls during the session does show stoppedAt', () => {
+    // reported 10 s before she opened the studio, then nothing for 120 s
+    const r = d({ hasClips: true, progress: plan(2), lastProgressAt: 990_000, now: 1_110_000, previous: 'working' });
+    expect(r).toEqual({ stage: 'handover', stoppedAt: { step: 3, total: 6 } });
+    const e = d({ hasClips: true, progress: plan(2), lastProgressAt: 990_000, now: 1_200_000, previous: 'editing' });
+    expect(e).toEqual({ stage: 'editing', stoppedAt: { step: 3, total: 6 } });
+  });
+  it('a stale plan from before that gets a new report during the session counts again', () => {
+    const r = d({ hasClips: true, progress: plan(3), lastProgressAt: 1_050_000, now: 1_200_000, previous: 'editing' });
+    expect(r).toEqual({ stage: 'editing', stoppedAt: { step: 4, total: 6 } });
   });
   it('stalled plan: handover, then finishHandover, then next tick keeps stoppedAt', () => {
     const p = plan(2);

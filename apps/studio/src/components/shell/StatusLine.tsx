@@ -20,6 +20,7 @@ export function StatusLine() {
   const progress = useStudio((x) => x.progress);
   const progressAt = useStudio((x) => x.progressAt);
   const stoppedAt = useStudio((x) => x.stoppedAt);
+  const openedAt = useStudio((x) => x.openedAt);
   const [now, setNow] = useState(Date.now);
   // An agent edit keeps the line live for a while: look again when that window closes.
   useEffect(() => {
@@ -29,7 +30,7 @@ export function StatusLine() {
     const t = setTimeout(() => setNow(Date.now()), left + 50);
     return () => clearTimeout(t);
   }, [lastEdit]);
-  const st = statusOf({ stage, lastAgentEditAt: lastEdit, progress, progressAt, stoppedAt, now: Math.max(now, Date.now()) });
+  const st = statusOf({ stage, lastAgentEditAt: lastEdit, progress, progressAt, stoppedAt, openedAt, now: Math.max(now, Date.now()) });
   const text = st.kind === 'live' ? s.status.live
     : st.kind === 'stopped' ? s.stage.working.stopped(st.step, st.total)
     : st.kind === 'doneAt' ? s.status.doneAt(hhmm(st.at))

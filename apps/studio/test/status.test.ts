@@ -37,6 +37,13 @@ describe('status line', () => {
     expect(statusOf({ ...base, progress: plan(true), progressAt: base.now - 5000, lastAgentEditAt: base.now - 1000 })).toEqual({ kind: 'live' });
   });
 
+  it('a plan that was already stale when the studio opened is done, not live', () => {
+    const at = base.now - 300_000;
+    expect(statusOf({ ...base, progress: plan(), progressAt: at, openedAt: base.now - 1000 })).toEqual({ kind: 'doneAt', at });
+    // one that was fresh at open is still live
+    expect(statusOf({ ...base, progress: plan(), progressAt: base.now - 5000, openedAt: base.now - 1000 })).toEqual({ kind: 'live' });
+  });
+
   it('has not started without plan or edits', () => {
     expect(statusOf({ ...base, stage: 'waiting' })).toEqual({ kind: 'notStarted' });
   });

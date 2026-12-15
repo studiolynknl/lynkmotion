@@ -1,5 +1,5 @@
 import type { Progress } from '@lynkmotion/core';
-import { EDIT_WINDOW_MS, type Stage } from './stage.ts';
+import { EDIT_WINDOW_MS, effectiveProgress, type Stage } from './stage.ts';
 
 export type Status =
   | { kind: 'live' }
@@ -15,6 +15,8 @@ export interface StatusInput {
   progressAt: number | null;
   stoppedAt: { step: number; total: number } | null;
   now: number;
+  /** When the studio opened; a plan already stale by then counts as finished (see effectiveProgress). */
+  openedAt?: number | null;
 }
 
 /**
@@ -22,7 +24,10 @@ export interface StatusInput {
  * ahead and the plan is still open or agent edits keep arriving; where Claude stopped; otherwise when it
  * last finished.
  */
-export function statusOf(i: StatusInput): Status {
+export function statusOf(input: StatusInput): Status {
+  const i = typeof input.openedAt === 'number'
+    ? { ...input, progress: effectiveProgress(input.progress, input.progressAt, input.lastAgentEditAt, input.openedAt) }
+    : input;
   if (i.stage === 'working') return { kind: 'live' };
   if (i.stoppedAt) return { kind: 'stopped', step: i.stoppedAt.step, total: i.stoppedAt.total };
   if (i.progress && !i.progress.done) return { kind: 'live' };

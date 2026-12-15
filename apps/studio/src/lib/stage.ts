@@ -55,17 +55,35 @@ function keep(i: StageInput, plan: Progress | null, stalled: boolean): { stopped
   return i.previousStoppedAt ? { stoppedAt: i.previousStoppedAt } : {};
 }
 
-export function deriveStage(i: StageInput): StageResult {
-  const { progress, now } = i;
-  const plan = progress && !progress.done ? progress : null;
+/** The newest sign of the agent: a progress report (0/null = unknown) or an agent edit since the studio opened. */
+function lastSignalAt(lastProgressAt: number | null, lastAgentEditAt: number | null, openedAt: number): number {
+  const progressAt = lastProgressAt && lastProgressAt > 0 ? lastProgressAt : null;
+  const agentEditAt = lastAgentEditAt !== null && lastAgentEditAt >= openedAt ? lastAgentEditAt : null;
+  return Math.max(progressAt ?? -Infinity, agentEditAt ?? -Infinity);
+}
 
-  // Skipping goes straight to the editor, no handover.
-  const progressAt = i.lastProgressAt && i.lastProgressAt > 0 ? i.lastProgressAt : null;
+/**
+ * A plan that was already stale when she opened the studio, with no sign of the agent since, stopped in
+ * an earlier session: it counts as finished, so "Claude is gestopt" only shows for a stall seen now.
+ */
+export function effectiveProgress(progress: Progress | null, lastProgressAt: number | null, lastAgentEditAt: number | null, openedAt: number): Progress | null {
+  if (!progress || progress.done) return progress;
+  const last = lastSignalAt(lastProgressAt, lastAgentEditAt, openedAt);
+  const staleAtOpen = !Number.isFinite(last) || openedAt - last >= STALL_WINDOW_MS;
+  return staleAtOpen ? { ...progress, done: true } : progress;
+}
+
+export function deriveStage(input: StageInput): StageResult {
+  const progress = effectiveProgress(input.progress, input.lastProgressAt, input.lastAgentEditAt, input.openedAt);
+  const i = { ...input, progress };
+  const { now } = i;
+  const plan = progress && !progress.done ? progress : null;
   const agentEditAt = i.lastAgentEditAt !== null && i.lastAgentEditAt >= i.openedAt ? i.lastAgentEditAt : null;
-  const lastSignal = Math.max(progressAt ?? -Infinity, agentEditAt ?? -Infinity);
+  const lastSignal = lastSignalAt(i.lastProgressAt, i.lastAgentEditAt, i.openedAt);
   const stalled = !Number.isFinite(lastSignal) || now - lastSignal >= STALL_WINDOW_MS;
   const stoppedAt = plan ? stopped(plan) : undefined;
 
+  // Skipping goes straight to the editor, no handover.
   if (i.skipped || i.previous === 'editing') return { stage: 'editing', ...keep(i, plan, stalled) };
 
   // The handover lasts until the UI calls finishHandover().
@@ -74,8 +92,7 @@ export function deriveStage(i: StageInput): StageResult {
   // First evaluation after load: never replay the handover for work that already happened.
   if (i.previous === null) {
     if (plan) {
-      const stale = progressAt === null || now - progressAt >= STALL_WINDOW_MS;
-      if (!stale) return { stage: 'working' };
+      if (!stalled) return { stage: 'working' };
       return i.hasClips ? { stage: 'editing', stoppedAt } : { stage: 'waiting' };
     }
     if (progress?.done) return { stage: i.hasClips ? 'editing' : 'waiting' };

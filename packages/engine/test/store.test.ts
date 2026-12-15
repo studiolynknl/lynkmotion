@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ProjectStore, probe } from '../src/index.ts';
@@ -10,22 +10,31 @@ const REPO = resolve(import.meta.dirname, '..', '..', '..');
 
 /**
  * Run `body` in a separate Node process with `store` open on `dir`. The child prints "ready" when
- * done; with `stay` it then keeps running (like the MCP server) until it is killed.
+ * done; with `stay` it then keeps running (like the MCP server) until it is killed. `out(text)`
+ * resolves once the child has printed `text`; the child can read lines from `lines`.
  */
 function inChild(dir: string, body: string, stay: boolean) {
   const code = `const { ProjectStore } = await import(${JSON.stringify(ENGINE)});
+const { createInterface } = await import('node:readline');
+const lines = createInterface({ input: process.stdin });
 const store = await ProjectStore.open(${JSON.stringify(dir)});
 ${body}
 console.log('ready');
-${stay ? 'setInterval(() => {}, 1000);' : ''}`;
-  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], { cwd: REPO, stdio: ['ignore', 'pipe', 'inherit'] });
-  const ready = new Promise<void>((res, rej) => {
-    let out = '';
-    child.stdout.on('data', (d) => { out += d; if (out.includes('ready')) res(); });
-    child.on('exit', (c) => (c ? rej(new Error(`child exited with ${c}`)) : res()));
+${stay ? 'setInterval(() => {}, 1000);' : 'lines.close();'}`;
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], { cwd: REPO, stdio: ['pipe', 'pipe', 'inherit'] });
+  let printed = '';
+  const waiting: { text: string; res: () => void }[] = [];
+  child.stdout.on('data', (d) => {
+    printed += d;
+    for (const w of waiting.filter((x) => printed.includes(x.text))) w.res();
   });
-  const exited = new Promise<void>((res) => child.on('exit', () => res()));
-  return { ready, exited, kill: () => child.kill() };
+  const out = (text: string) => new Promise<void>((res, rej) => {
+    if (printed.includes(text)) return res();
+    waiting.push({ text, res });
+    child.on('exit', () => rej(new Error(`child exited before printing ${text}`)));
+  });
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((res) => child.on('exit', (c, sig) => res({ code: c, signal: sig })));
+  return { ready: out('ready'), out, printed: () => printed, exited, send: (line: string) => child.stdin.write(`${line}\n`), kill: (sig?: NodeJS.Signals) => child.kill(sig) };
 }
 
 describe('ProjectStore', () => {
@@ -92,6 +101,7 @@ describe('ProjectStore', () => {
 await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`;
 
     // A long-running process (the MCP server) that edited a moment ago and keeps running.
+    // Nothing of its history may be left to write: this store reads it at once.
     const mcp = inChild(dir, twoEdits, true);
     await mcp.ready;
     const studio = await ProjectStore.open(dir);
@@ -106,10 +116,64 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`;
 
     // A process that edits and ends without closing its store (a CLI command).
     const cli = inChild(dir, twoEdits, false);
-    await cli.exited;
+    expect((await cli.exited).code).toBe(0);
     const next = await ProjectStore.open(dir);
     expect(next.project.name).toBe('Two');
     expect(await next.undo('cli')).toBe(true);
+    expect(await next.undo('cli')).toBe(true);
+    expect(next.project.name).toBe('Start');
+    next.close();
+  });
+
+  it('edits alternating between two processes never wait for the other one\'s history', async () => {
+    const dir = tempDir();
+    (await ProjectStore.init(dir, { name: 'Start' })).close();
+    const studio = await ProjectStore.open(dir);
+    // the agent makes two quick edits per turn: a history written later (in the background) would make the next edit here wait
+    const agent = inChild(dir, `lines.on('line', async (n) => {
+  const t0 = performance.now();
+  await store.apply([{ op: 'project.update', name: 'A' + n + 'a' }], { source: 'mcp' });
+  await store.apply([{ op: 'project.update', name: 'A' + n + 'b' }], { source: 'mcp' });
+  console.log('done ' + n + ' ' + Math.round(performance.now() - t0));
+});`, true);
+    await agent.ready;
+    const times: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      agent.send(String(i));
+      await agent.out(`done ${i} `);
+      const t0 = performance.now();
+      await studio.apply([{ op: 'project.update', name: `S${i}` }], { source: 'studio' });
+      times.push(performance.now() - t0);
+    }
+    agent.kill();
+    await agent.exited;
+    // waiting for the other process's history would take hundreds of milliseconds; an edit takes a few
+    expect(Math.max(...times)).toBeLessThan(250);
+    const agentTimes = [...agent.printed().matchAll(/done \d+ (\d+)/g)].map((m) => Number(m[1]));
+    expect(agentTimes).toHaveLength(5);
+    expect(Math.max(...agentTimes)).toBeLessThan(250);
+    // and the shared history holds every step of both
+    for (let i = 0; i < 15; i++) expect(await studio.undo('studio')).toBe(true);
+    expect(studio.project.name).toBe('Start');
+    expect(await studio.undo('studio')).toBe(false);
+    studio.close();
+  });
+
+  it('writes the history when the process is stopped with SIGTERM', async () => {
+    const dir = tempDir();
+    (await ProjectStore.init(dir, { name: 'Start' })).close();
+    // the signal comes right after the edits (how MCP clients stop a server)
+    const mcp = inChild(dir, `await store.apply([{ op: 'project.update', name: 'One' }], { source: 'mcp' });
+await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`, true);
+    await mcp.ready;
+    mcp.kill('SIGTERM');
+    // the signal still ends the process the default way
+    expect(await mcp.exited).toEqual({ code: null, signal: 'SIGTERM' });
+    const next = await ProjectStore.open(dir);
+    expect(next.canUndo).toBe(true);
+    expect(next.project.name).toBe('Two');
+    expect(await next.undo('cli')).toBe(true);
+    expect(next.project.name).toBe('One');
     expect(await next.undo('cli')).toBe(true);
     expect(next.project.name).toBe('Start');
     next.close();
@@ -285,6 +349,21 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`;
     expect(await b.undo('cli')).toBe(true);
     expect(b.project.name).toBe('One');
     b.close();
+  });
+
+  it('keeps one file per undo step and removes the files of steps that left the history', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Start' });
+    const steps = () => readdirSync(join(dir, '.cache', 'undo')).length;
+    for (const name of ['a', 'b', 'c']) await s.apply([{ op: 'project.update', name }], { source: 'test' });
+    expect(steps()).toBe(3);
+    await s.undo('test');
+    expect(steps()).toBe(3);
+    await s.apply([{ op: 'project.update', name: 'd' }], { source: 'test' });
+    expect(steps()).toBe(3);
+    for (let i = 0; i < 105; i++) await s.apply([{ op: 'marker.add', t: i % 10 }], { source: 'test' });
+    expect(steps()).toBe(100);
+    s.close();
   });
 
   it('ignores its own write in the watcher', async () => {

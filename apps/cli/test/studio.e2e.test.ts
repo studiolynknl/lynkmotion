@@ -100,6 +100,9 @@ async function editorBoxes(p: Page): Promise<Record<string, Box | null>> {
   });
 }
 
+/** The inspector's minimum height (token inspector-min-height): the tabs and the first property rows. */
+const INSPECTOR_MIN_HEIGHT = 384;
+
 const overlaps = (a: Box, b: Box) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
 const inside = (a: Box, b: Box) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.x + b.w + 0.5 && a.y + a.h <= b.y + b.h + 0.5;
 
@@ -2347,8 +2350,9 @@ describe('chat panel (e2e)', () => {
     }
   });
 
-  it('the inspector bottom is level with the video bottom within 2 px', async () => {
+  it('the inspector is level with the video within 2 px while the video is at least its minimum height, and centred on it below that', async () => {
     const cases = [[1440, 900, 9 / 16], [1280, 800, 9 / 16], [1440, 900, 16 / 9], [1280, 800, 16 / 9]] as const;
+    let below = 0;
     for (const [w, h, aspect] of cases) {
       const cp = await chatProject(`Inspector ${w} ${aspect.toFixed(2)}`, aspect > 1 ? { width: 1920, height: 1080 } : {});
       const p = await openEditor(cp.srv.url, w, h);
@@ -2365,9 +2369,20 @@ describe('chat panel (e2e)', () => {
           const b = await editorBoxes(p);
           const video = b.video!;
           const insp = b.inspector!;
-          // centred next to the video, at the same height: level at the top and at the bottom
-          expect(Math.abs(insp.y + insp.h - (video.y + video.h)), `${where}: bottom ${JSON.stringify(insp)} vs ${JSON.stringify(video)}`).toBeLessThanOrEqual(2);
-          expect(Math.abs(insp.y - video.y), `${where}: top`).toBeLessThanOrEqual(2);
+          const min = await p.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--inspector-min-height')));
+          expect(min, 'the --inspector-min-height token').toBe(INSPECTOR_MIN_HEIGHT);
+          if (video.h >= min - 2) {
+            // as tall as the video: level at the top and at the bottom
+            expect(Math.abs(insp.y + insp.h - (video.y + video.h)), `${where}: bottom ${JSON.stringify(insp)} vs ${JSON.stringify(video)}`).toBeLessThanOrEqual(2);
+            expect(Math.abs(insp.y - video.y), `${where}: top`).toBeLessThanOrEqual(2);
+          } else {
+            // a short video (landscape next to the open chat): the inspector keeps its minimum, centred on the video
+            below++;
+            expect(insp.h, `${where}: at least the minimum ${JSON.stringify(insp)}`).toBeGreaterThanOrEqual(min - 1);
+            expect(Math.abs(insp.y + insp.h / 2 - (video.y + video.h / 2)), `${where}: centred ${JSON.stringify(insp)} vs ${JSON.stringify(video)}`).toBeLessThanOrEqual(2);
+          }
+          // 9:16 at these sizes is never below the minimum: its inspector is as before
+          if (aspect < 1) expect(video.h, `${where}: 9:16 video`).toBeGreaterThanOrEqual(min);
           // longer content scrolls inside the inspector; the page itself never scrolls
           const scroll = await p.evaluate(() => {
             const panel = document.querySelector('[data-testid=inspector-column] .panel-scroll')!;
@@ -2383,6 +2398,37 @@ describe('chat panel (e2e)', () => {
         await p.close();
         await cp.close();
       }
+    }
+    // landscape next to the open chat at 1440 x 900 (a 360 px video) is the case below the minimum
+    expect(below).toBeGreaterThan(0);
+  });
+
+  it('a 16:9 project at 1280 x 800: the inspector is at least its minimum height and centred on the video', async () => {
+    const cp = await chatProject('Liggend 1280', { width: 1920, height: 1080 });
+    const p = await openEditor(cp.srv.url, 1280, 800);
+    try {
+      await p.click('[data-testid=clip-c_title]', { position: { x: 10, y: 10 } });
+      await p.locator('[data-testid=inspector-column] .insp-name').waitFor();
+      // also with the stage narrowed to the layout's own minimum, where a 16:9 video is about 315 px high
+      for (const narrow of [false, true]) {
+        if (narrow) await p.evaluate(() => { document.querySelector<HTMLElement>('[data-testid=viewer]')!.style.maxWidth = '560px'; });
+        await expectEditorFits(p, 1280, 800, 16 / 9);
+        await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const b = await editorBoxes(p);
+        const where = `1280x800 16:9${narrow ? ', 560 px stage' : ''}`;
+        expect(b.inspector!.h, `${where}: ${JSON.stringify(b.inspector)}`).toBeGreaterThanOrEqual(INSPECTOR_MIN_HEIGHT - 1);
+        expect(Math.abs(b.inspector!.y + b.inspector!.h / 2 - (b.video!.y + b.video!.h / 2)), `${where}: centred ${JSON.stringify(b.inspector)} vs ${JSON.stringify(b.video)}`).toBeLessThanOrEqual(2);
+        if (narrow) expect(b.video!.h, `${where}: the video is shorter than the minimum`).toBeLessThan(INSPECTOR_MIN_HEIGHT);
+        // the tabs and the first rows of the properties show without scrolling
+        const rows = await p.evaluate(() => {
+          const col = document.querySelector('[data-testid=inspector-column]')!.getBoundingClientRect();
+          return [...document.querySelectorAll('[data-testid=inspector-column] .row')].filter((r) => r.getBoundingClientRect().bottom <= col.bottom).length;
+        });
+        expect(rows, where).toBeGreaterThanOrEqual(3);
+      }
+    } finally {
+      await p.close();
+      await cp.close();
     }
   });
 

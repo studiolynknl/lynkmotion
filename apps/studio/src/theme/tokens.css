@@ -81,6 +81,7 @@
   --topbar-height: 52px;
   --rail-width: 84px;
   --inspector-width: 320px;
+  --inspector-min-height: 384px;
   --chat-width: 360px;
   --chat-width-narrow: 320px;
   --chat-working-width: 420px;

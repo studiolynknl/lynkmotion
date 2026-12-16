@@ -216,7 +216,15 @@ select option { background: var(--bg-200); color: var(--text); }
 /* ---------- inspector column ---------- */
 .inspector-column { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 /* level with her video, top and bottom (round 3 section 3.6): Viewer.tsx reports where the fitted video sits */
-.workspace.video-fitted > .inspector-column { align-self: start; margin-top: var(--video-top); height: var(--video-height); }
+/*
+ * Next to the video and as tall as it, but never shorter than --inspector-min-height: next to a shorter
+ * (landscape or square) video it keeps that height, centred on the video, and stays inside the workspace.
+ */
+.workspace.video-fitted > .inspector-column {
+  --inspector-height: min(max(var(--video-height), var(--inspector-min-height)), 100%);
+  position: relative; align-self: start; height: var(--inspector-height);
+  top: clamp(0px, calc(var(--video-top) - (var(--inspector-height) - var(--video-height)) / 2), calc(100% - var(--inspector-height)));
+}
 .inspector-column > .tabs { margin: var(--space-3) var(--space-3) 0; }
 .inspector { display: flex; flex-direction: column; gap: var(--space-5); padding: var(--space-4) var(--space-5) var(--space-5); }
 .inspector > .panel-empty { padding: 0; }

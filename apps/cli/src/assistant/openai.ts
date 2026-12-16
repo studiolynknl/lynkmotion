@@ -27,7 +27,9 @@ export function chatgptError(e: unknown): ProviderErrorCode {
   if (NO_CREDIT.has(e.code ?? '') || e.type === 'insufficient_quota' || status === 402) return 'no-credit';
   if (e instanceof OpenAI.AuthenticationError || e instanceof OpenAI.PermissionDeniedError) return 'invalid';
   if (e instanceof OpenAI.RateLimitError) return 'rate-limited';
-  if (status >= 500 || status === 408) return 'offline';
+  // the provider's own trouble (a 5xx), not her connection
+  if (status >= 500) return 'overloaded';
+  if (status === 408) return 'offline';
   return 'failed';
 }
 

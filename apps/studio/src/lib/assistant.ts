@@ -9,7 +9,7 @@
  */
 
 export type ProviderId = 'claude' | 'chatgpt';
-export type KeyStatus = 'ok' | 'missing' | 'invalid' | 'no-credit' | 'rate-limited' | 'offline';
+export type KeyStatus = 'ok' | 'missing' | 'invalid' | 'no-credit' | 'rate-limited' | 'overloaded' | 'offline';
 
 export interface AssistantView {
   provider: ProviderId;
@@ -42,7 +42,8 @@ export function hintParts(hint: string): { start: string; end: string } | null {
   return { start: hint.slice(0, at), end: hint.slice(at + 1) };
 }
 
-const STATUSES: readonly KeyStatus[] = ['ok', 'missing', 'invalid', 'no-credit', 'rate-limited', 'offline'];
+/** The statuses the backends answer with; the CLI keeps the same list (KEY_STATUSES in apps/cli/src/assistant/keys.ts), a test holds them in step. */
+export const KEY_STATUSES: readonly KeyStatus[] = ['ok', 'missing', 'invalid', 'no-credit', 'rate-limited', 'overloaded', 'offline'];
 const CODES: readonly AssistantError[] = ['BAD_PROVIDER', 'BAD_KEY', 'NOT_ENCRYPTED', 'KEY_NOT_SAVED', 'PROVIDER_NOT_SAVED', 'NOT_ALLOWED'];
 
 interface AssistantBridge {
@@ -59,7 +60,7 @@ function bridge(): AssistantBridge | null {
 function view(x: unknown): AssistantView | null {
   if (!x || typeof x !== 'object') return null;
   const v = x as Record<string, unknown>;
-  if ((v.provider !== 'claude' && v.provider !== 'chatgpt') || !STATUSES.includes(v.status as KeyStatus)) return null;
+  if ((v.provider !== 'claude' && v.provider !== 'chatgpt') || !KEY_STATUSES.includes(v.status as KeyStatus)) return null;
   if (v.keyHint !== null && typeof v.keyHint !== 'string') return null;
   return { provider: v.provider, name: typeof v.name === 'string' ? v.name : '', status: v.status as KeyStatus, keyHint: v.keyHint };
 }

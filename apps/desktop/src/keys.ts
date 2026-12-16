@@ -10,7 +10,7 @@
  */
 import { pathToFileURL } from 'node:url';
 import {
-  cleanKey, isProviderId, keyHint, PROVIDER_NAMES,
+  cleanKey, isProviderId, keyHint, passing, PROVIDER_NAMES,
   type AssistantInfo, type KeyStatus, type ProviderId,
 } from '@lynkmotion/cli/assistant/keys';
 import { en } from '../../studio/src/strings/en.ts';
@@ -93,8 +93,8 @@ export function assistantSettings(o: AssistantSettingsOptions) {
       const found = known.get(`${id}\n${encrypted}`);
       const cached = fresh && found !== 'ok' ? undefined : found;
       status = cached ?? await o.check(id, key);
-      // a network failure or a rate limit says nothing lasting about the key: asked again next time
-      if (!cached && status !== 'offline' && status !== 'rate-limited') known.set(`${id}\n${encrypted}`, status);
+      // a network failure, a rate limit or an overload says nothing lasting about the key: asked again next time
+      if (!cached && !passing(status)) known.set(`${id}\n${encrypted}`, status);
     }
     return { provider: id, name: PROVIDER_NAMES[id], status, keyHint: keyHint(key) };
   };

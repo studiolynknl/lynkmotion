@@ -36,7 +36,9 @@ export function claudeError(e: unknown): ProviderErrorCode {
   if (NO_CREDIT.has(e.errorCode ?? '') || e instanceof Anthropic.PaymentRequiredError || e.type === 'billing_error') return 'no-credit';
   if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError || e.type === 'authentication_error' || e.type === 'permission_error') return 'invalid';
   if (e instanceof Anthropic.RateLimitError || e.type === 'rate_limit_error') return 'rate-limited';
-  if (status >= 500 || status === 408 || e.type === 'overloaded_error' || e.type === 'api_error' || e.type === 'timeout_error') return 'offline';
+  // the provider's own trouble (a 529, a 5xx), not her connection
+  if (status >= 500 || e.type === 'overloaded_error' || e.type === 'api_error') return 'overloaded';
+  if (status === 408 || e.type === 'timeout_error') return 'offline';
   return 'failed';
 }
 

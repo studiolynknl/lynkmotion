@@ -31,8 +31,9 @@ export interface StudioState {
 }
 
 /** Why a reply ended early (the server's ChatErrorCode): the key, the provider, a limit, a refusal, anything else. */
-export type ChatErrorCode = 'missing' | 'invalid' | 'no-credit' | 'rate-limited' | 'offline' | 'failed' | 'limit' | 'refusal';
-export const CHAT_ERRORS: readonly ChatErrorCode[] = ['missing', 'invalid', 'no-credit', 'rate-limited', 'offline', 'failed', 'limit', 'refusal'];
+export type ChatErrorCode = 'missing' | 'invalid' | 'no-credit' | 'rate-limited' | 'overloaded' | 'offline' | 'failed' | 'limit' | 'refusal';
+/** Why a reply ended early; the CLI keeps the same list (CHAT_ERROR_CODES in apps/cli/src/assistant/loop.ts), a test holds them in step. */
+export const CHAT_ERRORS: readonly ChatErrorCode[] = ['missing', 'invalid', 'no-credit', 'rate-limited', 'overloaded', 'offline', 'failed', 'limit', 'refusal'];
 
 /**
  * One event of a reply of the in-app assistant (the server's ChatEvent). A reply runs until its `done`,

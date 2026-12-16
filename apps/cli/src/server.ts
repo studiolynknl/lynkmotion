@@ -25,7 +25,7 @@ import { isLang } from './assistant/prompt.ts';
 import { clearCurrentProject, writeCurrentProject } from './current.ts';
 import { createProvider } from './assistant/providers.ts';
 import {
-  cleanKey, fileKeyStore, isProviderId, keyHint, memoryKeyStore, PROVIDER_NAMES,
+  cleanKey, fileKeyStore, isProviderId, keyHint, memoryKeyStore, passing, PROVIDER_NAMES,
   type AssistantInfo, type KeyStatus, type KeyStore, type ProviderId,
 } from './assistant/keys.ts';
 
@@ -176,8 +176,8 @@ export async function startStudioServer(opts: {
     const known = checked.get(`${id}\n${key}`);
     if (known && !(fresh && known !== 'ok')) return known;
     const status = await createProvider(id, { key, baseURL: endpoints[id] }).check();
-    // a network failure or a rate limit says nothing lasting about the key: asked again next time
-    if (status !== 'offline' && status !== 'rate-limited') checked.set(`${id}\n${key}`, status);
+    // a network failure, a rate limit or an overload says nothing lasting about the key: asked again next time
+    if (!passing(status)) checked.set(`${id}\n${key}`, status);
     return status;
   };
   /** The provider (the chosen one by default), its key's status and hint: never the key. */

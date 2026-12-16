@@ -11,7 +11,12 @@ import { z } from 'zod';
 import { ProjectStore } from '@lynkmotion/engine';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { createProvider, type ChatMessage, type Provider, type ToolDef } from '../src/assistant/providers.ts';
-import { fileKeyStore, keyHint, ProviderError, type ProviderId } from '../src/assistant/keys.ts';
+import { fileKeyStore, KEY_STATUSES, keyHint, ProviderError, type ProviderId } from '../src/assistant/keys.ts';
+import { CHAT_ERROR_CODES } from '../src/assistant/loop.ts';
+import { CHAT_ERRORS } from '../../studio/src/lib/api.ts';
+import { KEY_STATUSES as STUDIO_STATUSES } from '../../studio/src/lib/assistant.ts';
+import { en } from '../../studio/src/strings/en.ts';
+import { nl } from '../../studio/src/strings/nl.ts';
 import { CHATGPT_MODEL, CLAUDE_MODEL, MAX_TOKENS } from '../src/assistant/models.ts';
 import { startStudioServer } from '../src/server.ts';
 import { anthropicError, closedPort, headerText, openaiError, startFakeApi, type FakeApi, type Reply } from './fake-providers.ts';
@@ -90,6 +95,38 @@ for (const id of ['claude', 'chatgpt'] as const) {
       }
       const offline = await make({ url: await closedPort() }).turn({ system: 'S', tools, messages: [{ role: 'user', text: 'Hoi' }], signal: signal() }).then(() => null, (e: unknown) => e);
       expect((offline as ProviderError).code).toBe('offline');
+    });
+
+    it('an overloaded provider (529, 500, 502, 503) is overloaded, not offline, and is asked again next time', async () => {
+      const api = await fake();
+      const overloaded: Reply[] = id === 'claude'
+        ? [anthropicError(529, 'overloaded_error', 'Overloaded'), anthropicError(500, 'api_error', 'Internal server error'), anthropicError(503, 'api_error', 'Service unavailable')]
+        : [openaiError(500, 'server_error', 'The server had an error.'), openaiError(502, 'server_error', 'Bad gateway.'), openaiError(503, 'server_error', 'The engine is currently overloaded.')];
+      for (const reply of overloaded) {
+        api.queue(reply);
+        expect(await make(api).check()).toBe('overloaded');
+        api.queue(reply);
+        const err = await make(api).turn({ system: 'S', tools, messages: [{ role: 'user', text: 'Hoi' }], signal: signal() }).then(() => null, (e: unknown) => e);
+        expect((err as ProviderError).code).toBe('overloaded');
+      }
+      // a refused connection is still hers to check
+      expect(await make({ url: await closedPort() }).check()).toBe('offline');
+
+      const keys = fileKeyStore(tempDir(), {});
+      keys.setKey(id, KEYS[id]);
+      keys.setProvider(id);
+      const dir = tempDir();
+      (await ProjectStore.init(dir, { name: 'Overbelast' })).close();
+      const srv = await startStudioServer({ dir, port: 0, assistant: { keys, endpoints: { [id]: api.url } } });
+      try {
+        const get = async () => (await (await fetch(`${srv.url}/api/assistant`)).json()).status;
+        api.queue(overloaded[0]);
+        expect(await get()).toBe('overloaded');
+        // not kept: it says nothing lasting about the key
+        expect(await get()).toBe('ok');
+      } finally {
+        await srv.close();
+      }
     });
 
     it('a check the provider refuses for another reason than the key is not a bad key, and is asked again', async () => {
@@ -502,3 +539,18 @@ describe('the key', () => {
     expect(keyHint(undefined)).toBeNull();
   });
 });
+
+describe('the error codes, in step in the three places that list them', () => {
+  it('the CLI, the studio and both languages know the same key statuses and chat errors', () => {
+    expect([...STUDIO_STATUSES]).toEqual([...KEY_STATUSES]);
+    expect([...CHAT_ERRORS]).toEqual([...CHAT_ERROR_CODES]);
+    expect(KEY_STATUSES).toContain('overloaded');
+    for (const t of [nl, en]) {
+      for (const code of CHAT_ERROR_CODES) expect(typeof t.chat.errors[code]).toBe('function');
+      for (const status of KEY_STATUSES.filter((x) => x !== 'missing')) expect(typeof t.settings.keyStatus[status]).toBe('string');
+    }
+    expect(nl.chat.errors.overloaded('Claude')).toBe('Claude is even overbelast. Probeer het zo nog eens.');
+    expect(en.chat.errors.overloaded('Claude')).toBe('Claude is overloaded right now. Try again in a moment.');
+  });
+});
+

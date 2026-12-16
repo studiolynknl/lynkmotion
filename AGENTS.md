@@ -16,6 +16,8 @@ A project is a folder. `project.json` holds the whole edit: settings, media, tra
 
 If the person has the studio open, your edits show up there live, and they can undo them.
 
+Every edit records who made it. Edits through MCP carry the source `mcp`, the CLI `cli`, and the person's own edits in the editor `studio`. Lynk Motion also has a chat of its own (Claude or ChatGPT with the person's API key), which runs this same loop with these same tools on the open project; its edits carry the source `assistant`. When you work through MCP, the studio shows your `report_progress` steps next to the video, not in its chat.
+
 ### MCP tools
 
 | tool | CLI | use it to |
@@ -74,7 +76,8 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The short version:
 - `packages/renderer` draws frames. Preview and export use the same code, so a change shows up in both.
 - `packages/engine` is the Node side: project store, FFmpeg, analysis, providers, frame server, export.
 - `apps/cli` has the CLI, the studio server and the MCP server. All three call the shared actions in `apps/cli/src/actions.ts`; add a capability there and expose it in all three. The MCP tools live in one table, `apps/cli/src/tools.ts`, which the in-app assistant (`apps/cli/src/assistant/`) uses too, without `create_project`.
-- `apps/studio` is the React editor. UI strings live in `apps/studio/src/strings.ts`.
+- Every edit says who made it: `studio` (the editor), `cli`, `mcp`, `assistant` (the in-app chat) or `import`. The studio server's `/api/ops` refuses a batch without a `source` rather than assuming `studio`; the studio uses the source to tell an agent's work from hers.
+- `apps/studio` is the React editor. UI strings live in `apps/studio/src/strings/` (`nl.ts` and `en.ts`).
 - `apps/desktop` is the desktop app for Windows and macOS: an Electron window around the studio, with FFmpeg, Chromium and whisper.cpp bundled and updates from GitHub releases. It reuses `apps/cli` and the engine and adds no editing logic of its own. See [docs/desktop.md](docs/desktop.md).
 - After changing the schema, an op or a preset, run `pnpm docs:reference` and commit the result. A test fails when the reference is out of date, when README misses a CLI command, or when this file misses an MCP tool.
 - Write the failing test first. Errors that agents can hit need a `code`, a `path` where it helps, and a `hint` that says how to fix it.

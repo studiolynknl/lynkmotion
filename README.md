@@ -1,6 +1,8 @@
 # Lynk Motion
 
-Lynk Motion is a video editor for short social content: reels, TikToks, Shorts and LinkedIn clips. It contains no AI. It is built so an AI agent can open a project, understand it from text, and make good edits straight away, while people keep a normal editor with a timeline, a viewer and a transcript they can correct by hand.
+Lynk Motion is a video editor for short social content: reels, TikToks, Shorts and LinkedIn clips. It is built so an AI agent can open a project, understand it from text, and make good edits straight away, while people keep a normal editor with a timeline, a viewer and a transcript they can correct by hand.
+
+You can ask an AI to edit for you in two ways: in the chat inside the app, with Claude or ChatGPT and your own API key (see [The AI chat in the app](#the-ai-chat-in-the-app)), or from an AI app outside Lynk Motion through MCP (see [Using it with an AI agent](#using-it-with-an-ai-agent)). Lynk Motion itself contains no AI model and sells no AI use.
 
 The idea behind it: **the edit is data**.
 
@@ -9,7 +11,7 @@ The idea behind it: **the edit is data**.
 - Every change goes through the same small set of validated operations, whether it comes from a mouse drag in the studio, the CLI, the MCP server or HTTP. A batch of operations is atomic and is one undo step. Errors name the failing op, the field and a fix.
 - An agent never has to watch the video. It reads the context, applies ops, renders a still or a contact sheet to check its work, and exports.
 
-What you can make with it in v0.1:
+What you can make with it in v0.3:
 
 - Jump cuts: remove silences in one op, or cut by deleting words from the transcript.
 - Captions from the transcript in six styles (word pop, karaoke, highlight box, one word at a time, plain subtitles, minimal), editable word by word.
@@ -25,7 +27,25 @@ What you can make with it in v0.1:
 
 Download `Lynk-Motion-Setup-<version>.exe` (Windows) or `Lynk-Motion-<version>-universal.dmg` (Mac; one app for Apple silicon and Intel Macs) from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest). The app includes FFmpeg, Chromium and whisper.cpp, so you need nothing else. On Windows it updates itself when a new release is published. Neither app is code-signed yet: on Windows, when SmartScreen warns, choose **More info** and then **Run anyway**; on a Mac, allow it once under **System Settings → Privacy & Security → Open Anyway**. Until the Mac app is signed it announces new versions instead of installing them.
 
+The Mac download is one universal app: the same file installs on Apple silicon and on Intel Macs, and each runs its own native build of the app and its tools.
+
 **Help → Connect an AI agent** in the app gives you the MCP configuration for Claude or another agent. Installing, updates, the bundled `lynk` command and how to make a release are described in [docs/desktop.md](docs/desktop.md).
+
+## The AI chat in the app
+
+Open a project and the first screen asks **Wat wil je maken?** (**What do you want to make?**). Add your footage, type what you want, for example "Make this into an Instagram Reel with captions and calm music", and choose **Beginnen** (**Start**). The AI makes a plan, shows its steps in the chat and edits the video while you watch. When it is done, the editor opens. **Zelf beginnen** (**Start myself**) skips the AI and opens the editor straight away.
+
+In the editor the chat stays on the left: the first item of the tool rail, labelled Claude or ChatGPT, shows or hides it. Ask for changes there. Each reply that changed the video has an **Ongedaan maken** (**Undo**) button, which undoes that whole reply as long as nothing changed after it. While the AI works you can stop it; the edits it made so far stay.
+
+The AI uses the same tools as an MCP agent (see [AGENTS.md](AGENTS.md)), and its edits show up live and can be undone like any other edit.
+
+**Bring your own key.** The chat works with an API key from Anthropic (Claude) or OpenAI (ChatGPT). Choose the provider and paste the key in **Instellingen** (**Settings**), tab **AI-assistent** (**AI assistant**); the start screen of the desktop app has a settings button too. There is no account login: a Claude or ChatGPT subscription does not work here, only an API key. **Waar vind ik mijn sleutel?** (**Where do I find my key?**) opens the provider's key page.
+
+- **Cost.** The provider bills each use to your own account with them. Lynk Motion charges nothing and sees no payment. What a video costs depends on the provider's prices and how much the AI does.
+- **Your key stays on your computer.** The desktop app encrypts it with the operating system's keychain. In the browser (`lynk studio`) the server keeps it in `keys.json` in your user settings folder, readable only by you; `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` win when they are set. The page never receives the key: the model calls run in the Lynk Motion server process. The key never goes into the project folder, the chat history or a log.
+- **What is sent.** Your messages, a text description of the project (the transcript, the clips and their times) and the frames the AI renders to check its work go to the provider you chose. Your video files are not sent to it. (Media goes to a transcription or cut-out provider only when you or the AI use one; see [Providers and keys](#providers-and-keys).)
+
+The conversation is kept per project, in `.cache/chat.json`. [docs/desktop.md](docs/desktop.md#settings) describes the settings in more detail.
 
 The rest of this README is about running Lynk Motion from source, on Windows, macOS or Linux.
 
@@ -74,7 +94,7 @@ To use the CLI as plain `lynk`, link it once with `pnpm link --global` from `app
 
 ## Using it with an AI agent
 
-Agents can use Lynk Motion through MCP or through the CLI. Start with [AGENTS.md](AGENTS.md): it explains the workflow, the tools and the rules, and it links the [editing playbook](docs/agents/editing-playbook.md) with worked examples of good social edits.
+Besides the chat in the app, AI agents outside Lynk Motion can use it through MCP or through the CLI. Start with [AGENTS.md](AGENTS.md): it explains the workflow, the tools and the rules, and it links the [editing playbook](docs/agents/editing-playbook.md) with worked examples of good social edits.
 
 To add the MCP server to Claude Code:
 
@@ -134,6 +154,8 @@ The cap scales with resolution and frame rate. `--target-size 15` runs a two-pas
 | transcription | ElevenLabs Scribe | `ELEVENLABS_API_KEY` |
 | image cut-out | remove.bg | `REMOVEBG_API_KEY` |
 | video cut-out | Replicate video matting | `REPLICATE_API_TOKEN` + `LYNK_REPLICATE_MATTING_VERSION` |
+
+The AI chat in the app takes its key from **Instellingen › AI-assistent** (see [The AI chat in the app](#the-ai-chat-in-the-app)); in the browser, `ANTHROPIC_API_KEY` (Claude) and `OPENAI_API_KEY` (ChatGPT) win when they are set.
 
 `LYNK_TRANSCRIBE_PROVIDER` picks the default transcription provider. Media is only sent to a provider when you ask for transcription or cut-out with it.
 

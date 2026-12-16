@@ -34,6 +34,30 @@ Switch off **Automatisch bijwerken** (**Update automatically**) in **Instellinge
 
 On macOS this needs a signed app: macOS only installs an update signed by the same developer. A Mac build without a Developer ID (see [Signing the Mac app](#signing-the-mac-app)) still checks on start, but offers to open the releases page instead of downloading. Install the new version by replacing the app in **Applications**; your settings and projects stay.
 
+## Settings
+
+The settings button at the top right opens **Instellingen** (**Settings**), on the start screen and inside a project. The settings hold for every project. They have two tabs. From the start screen the dialog opens on **AI-assistent**; inside a project it opens on **Algemeen**, unless the chat sent you there because a key is missing or does not work.
+
+**Algemeen** (**General**):
+
+- **Taal** (**Language**): Nederlands, the default, or English.
+- **Rustige beweging** (**Calm motion**): Systeem, Aan or Uit. With less motion, panels fade instead of sliding, in 300 ms at most.
+- **Veilige zones tonen** (**Show safe zones**): shows where the buttons of TikTok and Instagram fall over the video.
+- **Automatisch bijwerken** (**Update automatically**), only in the app: see [Updates](#updates).
+
+**AI-assistent** (**AI assistant**) sets up the chat in the app:
+
+- **Welke AI bewerkt je video?** (**Which AI edits your video?**): **Claude** (by Anthropic) or **ChatGPT** (by OpenAI). The choice applies to every project, and the chat and the tool rail show its name.
+- **The key.** Paste an API key from that provider and choose **Bewaren** (**Save**). The app checks it with the provider straight away and says **Werkt. Bewaard op deze computer.** (**Works. Saved on this computer.**) or what is wrong: a key that does not work, no credit left, too many requests, or no connection. Afterwards the field shows only the start of the key and its last four characters; **Wijzigen** (**Change**) replaces it. Each provider has its own key, so switching back and forth keeps both. When the first look at the key fails, **Opnieuw proberen** (**Try again**) asks again.
+- **Cost.** The dialog says it in plain words: you pay per use to the provider, not through Lynk Motion. The provider bills each use to your own account. **Waar vind ik mijn sleutel?** (**Where do I find my key?**) opens the provider's key page in your browser.
+- **Andere AI-app koppelen** (**Connect another AI app**): for advanced use. **Koppelen** (**Connect**) opens the **Claude koppelen** dialog with the MCP configuration, so an AI app outside Lynk Motion, such as the Claude app, can edit your videos. See [Connecting an AI agent](#connecting-an-ai-agent).
+
+**Where the key is kept.** The key never leaves the computer except in the calls to the provider you chose.
+
+- In the desktop app, the app encrypts each key with the operating system's keychain (Electron `safeStorage`: the Keychain on a Mac, DPAPI on Windows) and stores only the encrypted form in `settings.json` in the app's data folder. Where the system offers no encryption, the key is not saved. The key is decrypted only to hand it to the studio's server process, which makes the model calls and keeps the key in memory. A new key is checked in a short-lived process of its own.
+- In the browser (`lynk studio`), the studio server keeps the key in `keys.json` in the user settings folder (`%APPDATA%/Lynk Motion`, `~/Library/Application Support/Lynk Motion` or `~/.config/Lynk Motion`; `LYNK_CONFIG_DIR` changes it), with file mode 0600, readable only by you. `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` win when they are set.
+- Either way the page never receives a key, only its start and last four characters. A key is never written to `localStorage`, `project.json`, the chat history (`.cache/chat.json`), `main.log` or an error message.
+
 ## What is in the app
 
 On Windows:
@@ -64,7 +88,7 @@ Lynk Motion.app/Contents/
 
 The studio server for the open project runs in its own process (an Electron utility process started from `server-process.mjs`), not in the window's process, so importing, analysing and exporting never hold up the window. The app points that process at the bundled tools through `LYNK_FFMPEG`, `LYNK_FFPROBE`, `LYNK_CHROMIUM_PATH`, `LYNK_WHISPER_BIN` and `LYNK_STUDIO_DIST`. A variable you set yourself wins, so you can use your own FFmpeg build.
 
-The AI assistant's API keys (Claude or ChatGPT, set in **Instellingen**, tab **AI-assistent**, from the start screen's settings button or inside a project) stay on the computer. **Waar vind ik mijn sleutel?** opens the provider's key page in your browser. The app encrypts each key with the operating system's keychain (Electron `safeStorage`) and stores only the encrypted form in `settings.json`; where the system offers no encryption, the key is not saved. The key is decrypted only to hand it to the server process, which makes the model calls and keeps the key in memory. A key is checked in a short-lived process of its own. The window never receives a key, only its start and last four characters, and `main.log` never contains one. In the browser (`lynk studio`) the server keeps the key in `keys.json` in the same folder, readable only by you; `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` win when they are set.
+The AI assistant's keys stay on the computer; see [Settings](#settings) for where they are kept.
 
 Local transcription uses whisper.cpp. The model is downloaded once, the first time you transcribe, into the `whisper-models` folder of the app's data folder (`LYNK_WHISPER_MODELS`; `%APPDATA%/Lynk Motion/whisper-models` on Windows, `~/Library/Application Support/Lynk Motion/whisper-models` on a Mac): `base.en` for English and `base` for other languages, about 150 MB each. Pass `--model small` or another whisper.cpp model name to `lynk transcribe` for a different one. The API providers (OpenAI, Deepgram, ElevenLabs) work as described in the README, with their keys set as environment variables.
 

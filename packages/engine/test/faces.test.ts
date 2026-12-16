@@ -9,7 +9,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { generateContext } from '@lynkmotion/core';
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { closeRenderers, closeRenderSession, detectFaces, faceChromiumArgs, faceGpu, faceGpuHasFailed, faceLimits, facesPage, faceSampleRate, getRenderSession, ProjectStore, RenderRoutes, renderPages, renderStill, withRenderSession } from '../src/index.ts';
+import { closeRenderers, closeRenderSession, detectFaces, faceChromiumArgs, faceGpu, faceGpuHasFailed, faceLimits, facesPage, faceSampleRate, getBrowser, getFaceBrowser, getRenderSession, ProjectStore, RenderRoutes, renderPages, renderStill, withRenderSession } from '../src/index.ts';
 import { chromiumUnder, faceVideo, running, tempDir, testMedia } from './fixtures.ts';
 
 afterAll(async () => { await closeRenderers(); });
@@ -114,6 +114,33 @@ describe('face detection', () => {
       await closeRenderers();
     }
   }, 120_000);
+
+  it('closeRenderers returns once the browsers a closing project releases are closed, the face browser too', async () => {
+    // the GPU path, as on Windows and macOS: a face browser of its own beside the render browser
+    const choose = faceGpu.args;
+    faceGpu.args = (failed) => (failed ? faceChromiumArgs('linux') : [...faceChromiumArgs('linux')]);
+    await closeRenderers();
+    try {
+      const { store } = await storeWithFace();
+      await facesPage(store);
+      const render = await getBrowser();
+      const { browser: face, gpu } = await getFaceBrowser();
+      expect(gpu).toBe(true);
+      // the project closes without being waited for, and the process is about to exit: closeRenderers
+      // comes while the project's own release is closing the browsers
+      let releasing!: () => void;
+      const released = new Promise<void>((r) => { releasing = r; });
+      const closeFace = face.close.bind(face);
+      face.close = (...args) => { releasing(); return closeFace(...args); };
+      void store.close();
+      await released;
+      await closeRenderers();
+      expect(face.isConnected()).toBe(false);
+      expect(render.isConnected()).toBe(false);
+    } finally {
+      faceGpu.args = choose;
+    }
+  }, 60_000);
 
   it('publishes the proxy before faces are found', async () => {
     const { store, asset } = await storeWithFace();

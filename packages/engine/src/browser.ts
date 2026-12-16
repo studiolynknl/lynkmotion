@@ -60,7 +60,18 @@ export async function faceGpuFailedNow(reason: string) {
   console.warn(`[lynk] face detection: the GPU did not work (${reason}); using SwiftShader`);
   const b = faceBrowserPromise;
   faceBrowserPromise = null;
-  try { await (await b)?.close(); } catch { /* already gone */ }
+  await tracked((async () => {
+    try { await (await b)?.close(); } catch { /* already gone */ }
+  })());
+}
+
+/** Browsers being closed: closeRenderers waits for them too, so none outlives the process. */
+const closingBrowsers = new Set<Promise<void>>();
+
+function tracked(closing: Promise<void>): Promise<void> {
+  closingBrowsers.add(closing);
+  void closing.finally(() => closingBrowsers.delete(closing));
+  return closing;
 }
 
 export async function getBrowser(): Promise<Browser> {
@@ -254,9 +265,11 @@ async function closeBrowsers() {
   const all = [faceBrowserPromise, ...workerBrowsers.splice(0), browserPromise].filter((b): b is Promise<Browser> => !!b);
   faceBrowserPromise = null;
   browserPromise = null;
-  for (const b of all) {
-    try { await (await b).close(); } catch { /* not started, or already gone */ }
-  }
+  await tracked((async () => {
+    for (const b of all) {
+      try { await (await b).close(); } catch { /* not started, or already gone */ }
+    }
+  })());
 }
 
 /**
@@ -277,10 +290,15 @@ function releaseIdleBrowsers(): Promise<void> {
   return !sessions.size && !extraPages.size ? closeBrowsers() : Promise.resolve();
 }
 
-/** Close every render session and browser of this process (it is about to exit). */
+/**
+ * Close every render session and browser of this process (it is about to exit). Returns once they are
+ * closed, also those a project that closed just before is still closing: a browser still closing when
+ * the process exits outlives it on Windows.
+ */
 export async function closeRenderers() {
   for (const store of new Set([...sessions.keys(), ...extraPages.keys()])) await endSession(store);
   await closeBrowsers();
+  await Promise.all(closingBrowsers);
 }
 
 /** Throw the page-side error message instead of Playwright's wrapper text. */

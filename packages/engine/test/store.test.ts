@@ -268,7 +268,7 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     expect(reopened.analysis[media.id]).toEqual(done);
     // and no partial files are left beside them
     for (const d of ['proxies', 'filmstrips', 'waveforms']) expect(readdirSync(join(s.paths.cache, d)).sort(), d).toEqual(files.filter((f) => f.includes(d)).map((f) => basename(f)).sort());
-    expect(existsSync(s.paths.tmp) ? readdirSync(s.paths.tmp) : []).toEqual([]);
+    expect(existsSync(s.paths.analysing) ? readdirSync(s.paths.analysing) : []).toEqual([]);
     await reopened.close();
   });
 

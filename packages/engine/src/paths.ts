@@ -23,6 +23,8 @@ export function projectPaths(dir: string) {
     /** Present while a process is finding faces for the media (its pid and when it started). */
     facesPending: (id: string) => join(dir, '.cache', 'faces', `${id}.pending`),
     tmp: join(dir, '.cache', 'tmp'),
+    /** Where a running analysis writes its files, a folder per run, until they move into place. */
+    analysing: join(dir, '.cache', 'analysing'),
     /** Undo/redo snapshots shared by every process that edits the project (CLI, MCP, studio). */
     undo: join(dir, '.cache', 'undo.json'),
     progress: join(dir, '.cache', 'progress.json'),

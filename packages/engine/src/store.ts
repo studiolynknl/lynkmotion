@@ -656,13 +656,13 @@ export class ProjectStore extends EventEmitter {
   }
 
   /**
-   * Run the analysis passes into a folder of their own in .cache/tmp, then move the files into place,
+   * Run the analysis passes into a folder of their own in .cache/analysing, then move the files into place,
    * so a run that is stopped (the project closed) or fails never leaves a part-written proxy, filmstrip
    * or waveform where a finished analysis keeps its files, nor overwrites those of an earlier one.
    */
   private async analyzeIntoCache(asset: MediaAsset): Promise<Analysis> {
     const id = asset.id;
-    const work = join(this.paths.tmp, `analysis-${id}-${newStepId()}`);
+    const work = join(this.paths.analysing, `${id}-${newStepId()}`);
     const files = [
       { key: 'proxy', temp: join(work, 'proxy.mp4'), final: this.paths.proxy(id) },
       { key: 'waveform', temp: join(work, 'waveform.json'), final: this.paths.waveform(id) },

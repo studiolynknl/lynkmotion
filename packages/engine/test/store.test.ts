@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { ProjectStore, probe } from '../src/index.ts';
 import { longTranscriptProject, median, tempDir, testMedia } from './fixtures.ts';
@@ -14,7 +15,8 @@ const REPO = resolve(import.meta.dirname, '..', '..', '..');
  * resolves once the child has printed `text`; the child can read lines from `lines`.
  */
 function inChild(dir: string, body: string, stay: boolean) {
-  const code = `const { ProjectStore } = await import(${JSON.stringify(ENGINE)});
+  // a file URL: on Windows import() reads D:\… as a URL with the scheme d:
+  const code = `const { ProjectStore } = await import(${JSON.stringify(pathToFileURL(ENGINE).href)});
 const { createInterface } = await import('node:readline');
 const lines = createInterface({ input: process.stdin });
 const store = await ProjectStore.open(${JSON.stringify(dir)});

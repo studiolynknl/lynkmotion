@@ -10,9 +10,11 @@ export const CLAUDE_EFFORT = 'medium';
 export const CLAUDE_FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 
 /**
- * ChatGPT: GPT-6.3 Astra, "our flagship model for your hardest projects", the model OpenAI's model page
- * starts with, with function calling through the Responses API.
- * Source: https://developers.openai.com/api/docs/models (and /models/gpt-6.3-astra), read 16 Dec 2026.
+ * ChatGPT: GPT-6.3 Astra, with function calling through the Responses API. OpenAI's models page says
+ * "If you're not sure where to start, use GPT-6.3 Astra, our flagship model for complex reasoning and
+ * coding." (https://developers.openai.com/api/docs/models); the model's own page calls it "Our flagship
+ * model for your hardest projects" (https://developers.openai.com/api/docs/models/gpt-6.3-astra). Both
+ * read 16 Dec 2026.
  */
 export const CHATGPT_MODEL = 'gpt-6.3-astra';
 export const CHATGPT_EFFORT = 'medium';

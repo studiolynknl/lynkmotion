@@ -62,7 +62,11 @@ export interface TurnResult {
   /** The calls to run: only when `stop` is `tools` (never a call cut off by the limit or a refusal). */
   calls: ToolCall[];
   stop: StopReason;
-  /** The reply as the provider sent it, to store in the assistant message for the next turn. */
+  /**
+   * The reply as the provider sent it, to store in the assistant message for the next turn. It can
+   * hold calls that are not in `calls` (cut off or refused): those are never sent back, since only
+   * calls whose results follow in a `tool` message go to the provider again.
+   */
   raw: RawReply;
 }
 

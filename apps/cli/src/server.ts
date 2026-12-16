@@ -23,7 +23,7 @@ import {
 import { clearCurrentProject, writeCurrentProject } from './current.ts';
 import { createProvider } from './assistant/providers.ts';
 import {
-  cleanKey, fileKeyStore, isProviderId, keyHint, PROVIDER_NAMES,
+  cleanKey, fileKeyStore, isProviderId, keyHint, memoryKeyStore, PROVIDER_NAMES,
   type AssistantInfo, type KeyStatus, type KeyStore, type ProviderId,
 } from './assistant/keys.ts';
 
@@ -147,7 +147,8 @@ export async function startStudioServer(opts: {
   /**
    * The in-app assistant's keys and provider. `lynk studio`: keys.json in the user config folder (the
    * studio sets them through /api/assistant/*). The desktop app: the keys main sent, in memory, set
-   * through main. `endpoints` point the providers elsewhere (tests: a fake API).
+   * through main. Started for tests (LYNK_STUDIO_TEST=1) without keys: an empty store, so no test reads
+   * a real key. `endpoints` point the providers elsewhere (tests: a fake API).
    */
   assistant?: { keys?: KeyStore; endpoints?: Partial<Record<ProviderId, string>> };
 }): Promise<StudioServer> {
@@ -158,7 +159,8 @@ export async function startStudioServer(opts: {
   const jobs = new Map<string, ExportJob>();
   let renderHost: RenderHost;
   const analyses = fifo(ANALYSIS_CONCURRENCY);
-  const keys = opts.assistant?.keys ?? fileKeyStore();
+  // a server started for tests never reads her keys (keys.json or the environment) unless handed some
+  const keys = opts.assistant?.keys ?? (process.env.LYNK_STUDIO_TEST === '1' ? memoryKeyStore() : fileKeyStore());
   const endpoints = opts.assistant?.endpoints ?? {};
   /** What each key's check said, by provider and key (kept in memory only), so a GET does not ask again. */
   const checked = new Map<string, KeyStatus>();

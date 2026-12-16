@@ -235,6 +235,10 @@ export const nl: Strings = {
     done: 'Klaar', version: (v: string) => `Lynk Motion ${v}`,
     keyNotEncrypted: 'Deze computer kan je sleutel niet versleuteld bewaren, dus hij is niet opgeslagen.',
     notAKey: 'Dit is geen API-sleutel. Plak de sleutel zoals de aanbieder hem geeft.',
+    unknownProvider: 'Kies Claude of ChatGPT.',
+    keyNotSaved: 'Je sleutel kon niet worden bewaard. Probeer het nog eens.',
+    providerNotSaved: 'Je keuze kon niet worden bewaard. Probeer het nog eens.',
+    assistantNotAllowed: 'Dit venster mag de AI-assistent niet instellen.',
   },
   start: {
     title: 'Je projecten', subtitle: 'Kies een video om verder te gaan, of begin een nieuwe.', open: 'Project openen', new: 'Nieuw project',

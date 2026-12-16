@@ -6,12 +6,14 @@
 import { fork } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ProjectStore } from '@lynkmotion/engine';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
+import { en } from '../../studio/src/strings/en.ts';
 import { nl } from '../../studio/src/strings/nl.ts';
 import { anthropicError, headerText, startFakeApi, type FakeApi } from '../../cli/test/fake-providers.ts';
-import { assistantSettings, checkKey, type SafeStorage } from '../src/keys.ts';
+import { assistantSettings, checkKey, mayUseAssistant, type SafeStorage } from '../src/keys.ts';
 import { startServerProcess, type Fork } from '../src/server-host.ts';
 import { addRecent, loadSettings, setAutoUpdate, setStudioPrefs } from '../src/settings.ts';
 
@@ -111,6 +113,55 @@ describe('the key in the app', () => {
     expect(await a.setKey('claude', '')).toEqual({ ok: true, provider: 'claude', name: 'Claude', status: 'missing', keyHint: null });
     expect(JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')).keys).toEqual({});
     expect(sent.at(-1)).toEqual({ type: 'keys', keys: {}, provider: 'chatgpt' });
+  });
+
+  it('only the studio and the welcome screen may read or change the key; any other file: page is refused', () => {
+    const welcome = join(tempDir(), 'dist', 'welcome.html');
+    const studio = 'http://127.0.0.1:4321';
+    const ok = (url: string, open = true) => mayUseAssistant(url, { welcome, studio: open ? studio : undefined });
+    expect(ok(pathToFileURL(welcome).href)).toBe(true);
+    expect(ok(`${studio}/`)).toBe(true);
+    expect(ok(`${studio}/?project=1#tijdlijn`)).toBe(true);
+    // an HTML file dropped on the window, another page next to the welcome screen, a look-alike
+    expect(ok(pathToFileURL(join(tempDir(), 'Downloads', 'kijk.html')).href)).toBe(false);
+    expect(ok(pathToFileURL(join(welcome, '..', 'other.html')).href)).toBe(false);
+    expect(ok(`${pathToFileURL(welcome).href}.html`)).toBe(false);
+    expect(ok('http://127.0.0.1:43210/')).toBe(false);
+    // no project open: no studio
+    expect(ok(`${studio}/`, false)).toBe(false);
+    expect(ok('')).toBe(false);
+    // main asks it for each of the three assistant calls, not the looser check of its other settings
+    const main = readFileSync(join(SRC, 'main.ts'), 'utf8');
+    for (const channel of ['lynk:assistant-get', 'lynk:assistant-set-key', 'lynk:assistant-set-provider']) {
+      const handler = main.slice(main.indexOf(`'${channel}'`)).split('ipcMain.handle(')[0];
+      expect(handler, channel).toMatch(/mayAssist\(e\)/);
+      expect(handler, channel).not.toMatch(/trusted\(e\)/);
+    }
+  });
+
+  it('refuses in her language, never with the raw error', async () => {
+    const broken = join(tempDir(), 'not-a-folder');
+    writeFileSync(broken, 'x');
+    const logged: string[] = [];
+    let lang: 'nl' | 'en' = 'nl';
+    const a = assistantSettings({ dataDir: broken, safe: fakeSafe(), lang: () => lang, check: async () => 'ok', send: () => {}, log: (line) => void logged.push(line) });
+    // settings.json cannot be written: the reason goes to the log, she gets a sentence
+    expect(await a.setKey('claude', KEY)).toEqual({ ok: false, error: nl.settings.keyNotSaved });
+    expect(await a.setProvider('chatgpt')).toEqual({ ok: false, error: nl.settings.providerNotSaved });
+    expect(logged.join('\n')).toMatch(/ENOTDIR|EEXIST/);
+    expect(logged.join('\n')).not.toContain(KEY);
+    expect(await a.setKey('gemini', KEY)).toEqual({ ok: false, error: nl.settings.unknownProvider });
+    expect(await a.setProvider('gemini')).toEqual({ ok: false, error: nl.settings.unknownProvider });
+    expect(a.notAllowed()).toEqual({ ok: false, error: nl.settings.assistantNotAllowed });
+    lang = 'en';
+    expect(await a.setKey('claude', KEY)).toEqual({ ok: false, error: en.settings.keyNotSaved });
+    expect(await a.setProvider('gemini')).toEqual({ ok: false, error: en.settings.unknownProvider });
+    expect(a.notAllowed()).toEqual({ ok: false, error: en.settings.assistantNotAllowed });
+    // main hands the page these answers only: no English of its own, no error's message
+    const main = readFileSync(join(SRC, 'main.ts'), 'utf8');
+    const handlers = main.slice(main.indexOf("'lynk:assistant-get'"), main.indexOf('if (TESTING) registerTestIpc()'));
+    expect(handlers).not.toMatch(/Not allowed|\.message|catch/);
+    expect(readFileSync(join(SRC, 'keys.ts'), 'utf8')).not.toMatch(/error: '[A-Z]/);
   });
 
   it('checks a key in a process of its own, which gets the key by message only', async () => {

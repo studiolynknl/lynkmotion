@@ -91,6 +91,34 @@ for (const id of ['claude', 'chatgpt'] as const) {
       const offline = await make({ url: await closedPort() }).turn({ system: 'S', tools, messages: [{ role: 'user', text: 'Hoi' }], signal: signal() }).then(() => null, (e: unknown) => e);
       expect((offline as ProviderError).code).toBe('offline');
     });
+
+    it('a check the provider refuses for another reason than the key is not a bad key, and is asked again', async () => {
+      const api = await fake();
+      // the model's details not found: nothing to do with her key
+      const notFound = id === 'claude'
+        ? anthropicError(404, 'not_found_error', `model: ${CLAUDE_MODEL}`)
+        : openaiError(404, 'invalid_request_error', `The model '${CHATGPT_MODEL}' does not exist`, 'model_not_found');
+      api.queue(notFound);
+      expect(await make(api).check()).toBe('offline');
+
+      const keys = fileKeyStore(tempDir(), {});
+      keys.setKey(id, KEYS[id]);
+      keys.setProvider(id);
+      const dir = tempDir();
+      (await ProjectStore.init(dir, { name: 'Check' })).close();
+      const srv = await startStudioServer({ dir, port: 0, assistant: { keys, endpoints: { [id]: api.url } } });
+      try {
+        const get = async () => (await (await fetch(`${srv.url}/api/assistant`)).json()).status;
+        const before = api.seen.length;
+        api.queue(notFound);
+        expect(await get()).toBe('offline');
+        // not kept: the next look asks the provider again, and now it answers
+        expect(await get()).toBe('ok');
+        expect(api.seen.length - before).toBe(2);
+      } finally {
+        await srv.close();
+      }
+    });
   });
 }
 
@@ -159,6 +187,34 @@ describe('Claude', () => {
       role: 'user',
       content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: [{ type: 'text', text: 'Frame op 2 s' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }] }],
     });
+  });
+
+  it('a reply cut off with a call sends back no call without its result, and the next turn succeeds', async () => {
+    const api = await fake();
+    const p = createProvider('claude', { key: KEYS.claude, baseURL: api.url, maxRetries: 0 });
+    const call = { type: 'tool_use', id: 'toolu_cut', name: 'apply_ops', input: { ops: [] } };
+    api.queue(msg([{ type: 'thinking', thinking: 'a', signature: 's1' }, { type: 'text', text: 'Ik knip' }, call], 'max_tokens'));
+    const cut = await p.turn({ system: 'S', tools, messages: [{ role: 'user', text: 'Knip' }], signal: signal() });
+    api.queue(msg([call], 'refusal'));
+    const refused = await p.turn({ system: 'S', tools, messages: [{ role: 'user', text: 'Knip' }], signal: signal() });
+    expect([cut.stop, refused.stop]).toEqual(['limit', 'refusal']);
+
+    // no results follow either reply (its calls were never run); she asks again
+    api.queue(msg([{ type: 'text', text: 'Klaar.' }], 'end_turn'));
+    const next = await p.turn({
+      system: 'S', tools, signal: signal(),
+      messages: [
+        { role: 'user', text: 'Knip' }, { role: 'assistant', text: cut.text, calls: cut.calls, raw: cut.raw },
+        { role: 'user', text: 'Nog eens' }, { role: 'assistant', text: refused.text, calls: refused.calls, raw: refused.raw },
+        { role: 'user', text: 'Verder' },
+      ],
+    });
+    expect(next).toMatchObject({ text: 'Klaar.', stop: 'end' });
+    const sent = api.seen.at(-1)!.body.messages as { role: string; content: unknown }[];
+    expect(JSON.stringify(sent)).not.toContain('toolu_cut');
+    // the cut reply's text stays; the refused one held nothing else
+    expect(sent.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'user']);
+    expect((sent[1].content as { type: string }[]).map((b) => b.type)).toEqual(['thinking', 'text']);
   });
 
   it('after a mid-reply fallback runs only the calls after it and sends back no thinking or calls from before it', async () => {
@@ -253,6 +309,26 @@ describe('ChatGPT', () => {
     api.queue(response([{ type: 'message', id: 'msg_2', role: 'assistant', status: 'completed', content: [{ type: 'refusal', refusal: 'Nee.' }] }]));
     expect(await p.turn({ system: 'S', tools, messages: [{ role: 'user', text: 'Knip' }], signal: signal() })).toMatchObject({ stop: 'refusal', calls: [] });
   });
+
+  it('a reply cut off with a call sends back no call without its result, and the next turn succeeds', async () => {
+    const api = await fake();
+    const p = createProvider('chatgpt', { key: KEYS.chatgpt, baseURL: api.url, maxRetries: 0 });
+    const reasoning = { type: 'reasoning', id: 'rs_cut', summary: [], encrypted_content: 'enc-cut' };
+    const call = { type: 'function_call', id: 'fc_cut', call_id: 'call_cut', name: 'apply_ops', arguments: '{"ops":[', status: 'incomplete' };
+    api.queue(response([reasoning, call], { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }));
+    const cut = await p.turn({ system: 'S', tools, messages: [{ role: 'user', text: 'Knip' }], signal: signal() });
+    expect(cut).toMatchObject({ stop: 'limit', calls: [] });
+
+    // no result follows it (its call was never run); she asks again
+    api.queue(response([{ type: 'message', id: 'msg_3', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'Klaar.', annotations: [] }] }]));
+    const next = await p.turn({
+      system: 'S', tools, signal: signal(),
+      messages: [{ role: 'user', text: 'Knip' }, { role: 'assistant', text: cut.text, calls: cut.calls, raw: cut.raw }, { role: 'user', text: 'Verder' }],
+    });
+    expect(next).toMatchObject({ text: 'Klaar.', stop: 'end' });
+    // neither the call nor the reasoning that led to it (which the API refuses without its call)
+    expect(api.seen.at(-1)!.body.input).toEqual([{ role: 'user', content: 'Knip' }, { role: 'user', content: 'Verder' }]);
+  });
 });
 
 describe('the key', () => {
@@ -313,6 +389,42 @@ describe('the key', () => {
       expect(logged.join('\n')).not.toContain(key);
       // project.json, .cache/ (where the chat goes) and every other file of the project
       expect(filesUnder(dir)).not.toContain(key);
+    }
+  });
+
+  it('a server started for tests (LYNK_STUDIO_TEST=1) reads no real key: not keys.json, not the environment', async () => {
+    const api = await fake();
+    const config = tempDir();
+    writeFileSync(join(config, 'keys.json'), JSON.stringify({ provider: 'chatgpt', claude: KEYS.claude, chatgpt: KEYS.chatgpt }));
+    vi.stubEnv('LYNK_CONFIG_DIR', config);
+    vi.stubEnv('ANTHROPIC_API_KEY', 'sk-ant-api03-FROMENV-0000-aaaa');
+    vi.stubEnv('OPENAI_API_KEY', 'sk-proj-FROMENV-0000-bbbb');
+    vi.stubEnv('LYNK_STUDIO_TEST', '1');
+    const dir = tempDir();
+    (await ProjectStore.init(dir, { name: 'Test' })).close();
+    const endpoints = { claude: api.url, chatgpt: api.url };
+    try {
+      const srv = await startStudioServer({ dir, port: 0, assistant: { endpoints } });
+      try {
+        // an empty store of its own, which the page cannot fill
+        expect(await (await fetch(`${srv.url}/api/assistant`)).json()).toEqual({ provider: 'claude', name: 'Claude', status: 'missing', keyHint: null });
+        const set = await fetch(`${srv.url}/api/assistant/key`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: 'claude', key: KEYS.claude }) });
+        expect(set.status).toBe(403);
+        expect(api.seen).toEqual([]);
+      } finally {
+        await srv.close();
+      }
+      // a test that hands the server its keys still gets them used
+      const keys = fileKeyStore(tempDir(), {});
+      keys.setKey('claude', KEYS.claude);
+      const injected = await startStudioServer({ dir, port: 0, assistant: { keys, endpoints } });
+      try {
+        expect(await (await fetch(`${injected.url}/api/assistant`)).json()).toMatchObject({ status: 'ok', keyHint: 'sk-ant-…3f9a' });
+      } finally {
+        await injected.close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

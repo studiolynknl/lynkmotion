@@ -18,7 +18,7 @@ import { TEST_FLAG } from './bridge.ts';
 import { projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
 import { importPaths, startServerProcess, type ServerProcess } from './server-host.ts';
-import { assistantSettings, checkKey } from './keys.ts';
+import { assistantSettings, checkKey, mayUseAssistant } from './keys.ts';
 import { createLog } from './log.ts';
 
 const HERE = import.meta.dirname;
@@ -77,6 +77,7 @@ const assistant = assistantSettings({
   }),
   send: (message) => server?.send(message),
   secret: (key) => log.secret(key),
+  log,
 });
 
 /** A card's first frame as an image the page can show: one tile cut from the cached filmstrip, read without blocking and cut once. */
@@ -335,6 +336,11 @@ function trusted(e: IpcMainInvokeEvent): boolean {
   return url.startsWith('file:') || (!!server && url.startsWith(server.url));
 }
 
+/** The assistant's IPC: the studio of the open project, or the welcome screen itself (see mayUseAssistant). */
+function mayAssist(e: IpcMainInvokeEvent): boolean {
+  return mayUseAssistant(e.senderFrame?.url ?? '', { welcome: WELCOME, studio: server?.url });
+}
+
 /** IPC from the studio of the open project only (not the welcome screen). */
 function fromStudio(e: IpcMainInvokeEvent): boolean {
   return !!server && (e.senderFrame?.url ?? '').startsWith(server.url);
@@ -398,23 +404,18 @@ function registerIpc() {
     if (on) void updates?.check();
     return s.autoUpdate;
   });
-  // Settings › AI-assistent, from the start screen and from the studio (both are our own pages). The key
-  // goes from the page to main once; only its hint and status come back.
-  ipcMain.handle('lynk:assistant-get', (e) => (trusted(e) ? assistant.get() : null));
+  // Settings › AI-assistent, from the start screen and from the studio: those two pages only, not any
+  // other file: page. The key goes from the page to main once; only its hint and status come back, and a
+  // refusal is a sentence in her language (the reason, if any, goes to main.log).
+  ipcMain.handle('lynk:assistant-get', (e) => (mayAssist(e) ? assistant.get() : null));
   ipcMain.handle('lynk:assistant-set-key', (e, body: unknown) => {
-    if (!trusted(e)) return { ok: false, error: 'Not allowed.' };
+    if (!mayAssist(e)) return assistant.notAllowed();
     const b = (body ?? {}) as { provider?: unknown; key?: unknown };
-    return assistant.setKey(b.provider, b.key).catch((err: Error) => {
-      log(`assistant: the key could not be saved: ${err.message}`);
-      return { ok: false, error: err.message };
-    });
+    return assistant.setKey(b.provider, b.key);
   });
   ipcMain.handle('lynk:assistant-set-provider', (e, body: unknown) => {
-    if (!trusted(e)) return { ok: false, error: 'Not allowed.' };
-    return assistant.setProvider(((body ?? {}) as { provider?: unknown }).provider).catch((err: Error) => {
-      log(`assistant: the provider could not be saved: ${err.message}`);
-      return { ok: false, error: err.message };
-    });
+    if (!mayAssist(e)) return assistant.notAllowed();
+    return assistant.setProvider(((body ?? {}) as { provider?: unknown }).provider);
   });
   if (TESTING) registerTestIpc();
 }

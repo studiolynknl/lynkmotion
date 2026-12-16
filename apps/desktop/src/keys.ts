@@ -8,6 +8,7 @@
  * which gets the key by message, never in its environment or arguments. No Electron import here, so
  * tests pass stand-ins for safeStorage and the fork.
  */
+import { pathToFileURL } from 'node:url';
 import {
   cleanKey, isProviderId, keyHint, PROVIDER_NAMES,
   type AssistantInfo, type KeyStatus, type ProviderId,
@@ -40,6 +41,22 @@ export interface AssistantSettingsOptions {
   lang(): 'nl' | 'en';
   /** Told every key main decrypts, so the log can leave it out. */
   secret?(key: string): void;
+  /** main.log: why a key or a choice could not be saved (she gets a sentence, never the error). */
+  log?(line: string): void;
+}
+
+/**
+ * Whether a page may use the assistant's IPC: the studio of the open project, or the welcome screen
+ * itself (its exact file: URL). Not any other file: page, such as an HTML file dropped on the window.
+ */
+export function mayUseAssistant(url: string, o: { welcome: string; studio?: string }): boolean {
+  if (url === pathToFileURL(o.welcome).href) return true;
+  if (!o.studio) return false;
+  try {
+    return new URL(url).origin === new URL(o.studio).origin;
+  } catch {
+    return false;
+  }
 }
 
 export function assistantSettings(o: AssistantSettingsOptions) {
@@ -85,7 +102,20 @@ export function assistantSettings(o: AssistantSettingsOptions) {
   const copy = () => {
     const lang = o.lang();
     const t = lang === 'en' ? en : nl;
-    return { notAKey: t.settings.notAKey, keyNotEncrypted: t.settings.keyNotEncrypted };
+    return {
+      notAKey: t.settings.notAKey, keyNotEncrypted: t.settings.keyNotEncrypted, unknownProvider: t.settings.unknownProvider,
+      keyNotSaved: t.settings.keyNotSaved, providerNotSaved: t.settings.providerNotSaved, notAllowed: t.settings.assistantNotAllowed,
+    };
+  };
+
+  /** Run a change; if it fails, the reason goes to the log and she gets `error` in her language. */
+  const saving = async (what: string, error: 'keyNotSaved' | 'providerNotSaved', fn: () => Promise<AssistantAnswer>): Promise<AssistantAnswer> => {
+    try {
+      return await fn();
+    } catch (err) {
+      o.log?.(`assistant: ${what} could not be saved: ${(err as Error).message}`);
+      return { ok: false, error: copy()[error] };
+    }
   };
 
   return {
@@ -94,23 +124,30 @@ export function assistantSettings(o: AssistantSettingsOptions) {
 
     /** Save (or with '' remove) a provider's key and check it: `lynk:assistant-set-key`. */
     async setKey(provider: unknown, raw: unknown): Promise<AssistantAnswer> {
-      if (!isProviderId(provider)) return { ok: false, error: 'Unknown provider.' };
+      if (!isProviderId(provider)) return { ok: false, error: copy().unknownProvider };
       const key = cleanKey(raw);
       if (key === undefined) return { ok: false, error: copy().notAKey };
       if (key && !o.safe.isEncryptionAvailable()) return { ok: false, error: copy().keyNotEncrypted };
       if (key) o.secret?.(key);
-      setEncryptedKey(o.dataDir, provider, key ? o.safe.encryptString(key).toString('base64') : null);
-      o.send(keysMessage());
-      return { ok: true, ...(await info(provider)) };
+      return saving('the key', 'keyNotSaved', async () => {
+        setEncryptedKey(o.dataDir, provider, key ? o.safe.encryptString(key).toString('base64') : null);
+        o.send(keysMessage());
+        return { ok: true, ...(await info(provider)) };
+      });
     },
 
     /** Choose Claude or ChatGPT: `lynk:assistant-set-provider`. */
     async setProvider(provider: unknown): Promise<AssistantAnswer> {
-      if (!isProviderId(provider)) return { ok: false, error: 'Unknown provider.' };
-      setAssistantProvider(o.dataDir, provider);
-      o.send(keysMessage());
-      return { ok: true, ...(await info(provider)) };
+      if (!isProviderId(provider)) return { ok: false, error: copy().unknownProvider };
+      return saving('the provider', 'providerNotSaved', async () => {
+        setAssistantProvider(o.dataDir, provider);
+        o.send(keysMessage());
+        return { ok: true, ...(await info(provider)) };
+      });
     },
+
+    /** The answer to a page that may not use these calls (see mayUseAssistant). */
+    notAllowed: (): AssistantAnswer => ({ ok: false, error: copy().notAllowed }),
 
     /** The keys and provider for a server process that has just started. */
     keysMessage,

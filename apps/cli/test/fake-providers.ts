@@ -49,6 +49,36 @@ function sseEvents(message: Record<string, unknown>): string {
   return events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join('');
 }
 
+/**
+ * What the real APIs refuse with a 400: a call sent back with no result after it. Anthropic wants a
+ * tool_result for every tool_use in the very next message; OpenAI a function_call_output for every
+ * function_call, and every reasoning item followed by the item it reasoned about.
+ */
+function unpaired(path: string, body: any): string | null {
+  if (path.startsWith('/v1/messages') && Array.isArray(body?.messages)) {
+    const msgs = body.messages as { role: string; content: unknown }[];
+    for (const [i, m] of msgs.entries()) {
+      if (m.role !== 'assistant' || !Array.isArray(m.content)) continue;
+      const next = msgs[i + 1];
+      const results = new Set(Array.isArray(next?.content) ? (next.content as any[]).filter((b) => b.type === 'tool_result').map((b) => b.tool_use_id) : []);
+      for (const b of m.content as any[]) if (b.type === 'tool_use' && !results.has(b.id)) return `tool_use ids were found without tool_result blocks immediately after: ${b.id}`;
+    }
+  }
+  if (path.startsWith('/responses') && Array.isArray(body?.input)) {
+    const items = body.input as any[];
+    const outputs = new Set(items.filter((i) => i.type === 'function_call_output').map((i) => i.call_id));
+    for (const [n, i] of items.entries()) {
+      if (i.type === 'function_call' && !outputs.has(i.call_id)) return `No tool output found for function call ${i.call_id}.`;
+      if (i.type === 'reasoning') {
+        const rest = items.slice(n + 1);
+        const end = rest.findIndex((x) => x.role === 'user' || x.type === 'function_call_output');
+        if (!(end < 0 ? rest : rest.slice(0, end)).some((x) => x.type !== 'reasoning')) return `Item '${i.id}' of type 'reasoning' was provided without its required following item.`;
+      }
+    }
+  }
+  return null;
+}
+
 export async function startFakeApi(fallback: Reply = { status: 200, json: { id: 'model', type: 'model' } }): Promise<FakeApi> {
   const seen: Seen[] = [];
   const queued: Reply[] = [];
@@ -67,6 +97,15 @@ export async function startFakeApi(fallback: Reply = { status: 200, json: { id: 
       let body: unknown = raw;
       try { body = raw ? JSON.parse(raw) : undefined; } catch { /* not JSON */ }
       seen.push({ method: req.method ?? '', path: req.url ?? '', headers: req.headers, body });
+      const refused = unpaired(req.url ?? '', body);
+      if (refused) {
+        // as the real API does; the queued answer stays for the next request
+        res.writeHead(400, { 'content-type': 'application/json', 'x-should-retry': 'false' });
+        res.end(JSON.stringify((req.url ?? '').startsWith('/v1/messages')
+          ? { type: 'error', error: { type: 'invalid_request_error', message: refused }, request_id: 'req_test' }
+          : { error: { message: refused, type: 'invalid_request_error', param: 'input', code: null } }));
+        return;
+      }
       const reply = queued.shift() ?? api.fallback;
       if ('sse' in reply) {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });

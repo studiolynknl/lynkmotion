@@ -8,7 +8,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { CHECK_TIMEOUT_MS, CLAUDE_EFFORT, CLAUDE_FALLBACK_BETA, CLAUDE_MODEL, ENDPOINTS, MAX_TOKENS } from './models.ts';
 import { PROVIDER_NAMES, ProviderError, type KeyStatus, type ProviderErrorCode } from './keys.ts';
 import type { ChatMessage, Provider, ProviderOptions, StopReason, ToolCall, ToolOutcome, TurnRequest, TurnResult } from './providers.ts';
-import { abortReason, inputSchema } from './wire.ts';
+import { abortReason, answeredCalls, inputSchema } from './wire.ts';
 
 type Block = Anthropic.Beta.Messages.BetaContentBlock;
 type BlockParam = Anthropic.Beta.Messages.BetaContentBlockParam;
@@ -61,16 +61,23 @@ function toolResult(r: ToolOutcome): Anthropic.Beta.Messages.BetaToolResultBlock
 
 function toClaude(messages: ChatMessage[]): MessageParam[] {
   const out: MessageParam[] = [];
-  for (const m of messages) {
+  for (const [i, m] of messages.entries()) {
     if (m.role === 'user') out.push({ role: 'user', content: m.text });
     else if (m.role === 'tool') out.push({ role: 'user', content: m.results.map(toolResult) });
-    else if (m.raw?.provider === 'claude') out.push({ role: 'assistant', content: echo(m.raw.content as Block[]) });
     else {
-      // a reply ChatGPT gave earlier in the conversation: its text and calls
-      const content: BlockParam[] = [];
-      if (m.text) content.push({ type: 'text', text: m.text });
-      for (const c of m.calls) content.push({ type: 'tool_use', id: c.id, name: c.name, input: c.input ?? {} });
-      if (content.length) out.push({ role: 'assistant', content });
+      // only the calls whose results follow (see answeredCalls)
+      const answered = answeredCalls(messages, i);
+      let content: BlockParam[];
+      if (m.raw?.provider === 'claude') {
+        content = echo(m.raw.content as Block[]).filter((b) => b.type !== 'tool_use' || answered.has(b.id));
+      } else {
+        // a reply ChatGPT gave earlier in the conversation: its text and calls
+        content = [];
+        if (m.text) content.push({ type: 'text', text: m.text });
+        for (const c of m.calls) if (answered.has(c.id)) content.push({ type: 'tool_use', id: c.id, name: c.name, input: c.input ?? {} });
+      }
+      // a reply left with nothing but its thinking (a refused call, say) is not sent at all
+      if (content.some((b) => b.type !== 'thinking' && b.type !== 'redacted_thinking')) out.push({ role: 'assistant', content });
     }
   }
   return out;
@@ -146,7 +153,9 @@ export function claudeProvider(opts: ProviderOptions): Provider {
         return 'ok';
       } catch (e) {
         const code = claudeError(e);
-        return code === 'failed' ? 'invalid' : code;
+        // a refusal that is not about the key (the model not found, say) does not call her key bad: it
+        // counts as the provider not being reachable now, which is never kept, so the next look asks again
+        return code === 'failed' ? 'offline' : code;
       }
     },
   };

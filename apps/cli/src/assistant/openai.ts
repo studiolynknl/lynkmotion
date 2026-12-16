@@ -8,7 +8,7 @@ import { toResponseInputItems } from 'openai/lib/responses/ResponseInputItems';
 import { CHATGPT_EFFORT, CHATGPT_MODEL, CHECK_TIMEOUT_MS, ENDPOINTS, MAX_TOKENS } from './models.ts';
 import { PROVIDER_NAMES, ProviderError, type KeyStatus, type ProviderErrorCode } from './keys.ts';
 import type { ChatMessage, Provider, ProviderOptions, StopReason, ToolCall, ToolOutcome, TurnRequest, TurnResult } from './providers.ts';
-import { abortReason, inputSchema } from './wire.ts';
+import { abortReason, answeredCalls, inputSchema } from './wire.ts';
 
 type InputItem = OpenAI.Responses.ResponseInputItem;
 type OutputItem = OpenAI.Responses.ResponseOutputItem;
@@ -42,16 +42,28 @@ function toolOutput(r: ToolOutcome): InputItem {
   return { type: 'function_call_output', call_id: r.callId, output };
 }
 
+/**
+ * A reply of ChatGPT's to send back, without the calls whose results do not follow (see answeredCalls).
+ * A reasoning item left with nothing after it in the reply goes too: the API refuses reasoning without
+ * the item it led to.
+ */
+function echo(output: OutputItem[], answered: Set<string>): InputItem[] {
+  const kept = output.filter((o) => o.type !== 'function_call' || answered.has(o.call_id));
+  const last = kept.findLastIndex((o) => o.type !== 'reasoning');
+  return toResponseInputItems(kept.filter((o, n) => o.type !== 'reasoning' || n < last));
+}
+
 function toOpenAI(messages: ChatMessage[]): InputItem[] {
   const out: InputItem[] = [];
-  for (const m of messages) {
+  for (const [i, m] of messages.entries()) {
     if (m.role === 'user') out.push({ role: 'user', content: m.text });
     else if (m.role === 'tool') out.push(...m.results.map(toolOutput));
-    else if (m.raw?.provider === 'chatgpt') out.push(...toResponseInputItems(m.raw.content as OutputItem[]));
+    else if (m.raw?.provider === 'chatgpt') out.push(...echo(m.raw.content as OutputItem[], answeredCalls(messages, i)));
     else {
-      // a reply Claude gave earlier in the conversation: its text and calls
+      // a reply Claude gave earlier in the conversation: its text and the calls whose results follow
+      const answered = answeredCalls(messages, i);
       if (m.text) out.push({ role: 'assistant', content: m.text });
-      for (const c of m.calls) out.push({ type: 'function_call', call_id: c.id, name: c.name, arguments: JSON.stringify(c.input ?? {}) });
+      for (const c of m.calls) if (answered.has(c.id)) out.push({ type: 'function_call', call_id: c.id, name: c.name, arguments: JSON.stringify(c.input ?? {}) });
     }
   }
   return out;
@@ -119,7 +131,9 @@ export function chatgptProvider(opts: ProviderOptions): Provider {
         return 'ok';
       } catch (e) {
         const code = chatgptError(e);
-        return code === 'failed' ? 'invalid' : code;
+        // a refusal that is not about the key (the model not found, say) does not call her key bad: it
+        // counts as the provider not being reachable now, which is never kept, so the next look asks again
+        return code === 'failed' ? 'offline' : code;
       }
     },
   };

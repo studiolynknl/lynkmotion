@@ -2,7 +2,7 @@
  * End-to-end: drive the real studio UI in Chromium against a real studio server and project.
  * Needs the studio bundle (`pnpm --filter @lynkmotion/studio build`), like server.test.ts.
  */
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
@@ -1728,6 +1728,163 @@ describe('playback with 200 cuts (e2e)', () => {
   async function state0(): Promise<Project> {
     return (await (await fetch(`${cs.url}/api/state`)).json()).project as Project;
   }
+});
+
+describe('backdrop (e2e)', () => {
+  let bs: Server;
+  const PATTERN = { start: 0, end: 2 };
+  const WHITE = { start: 2, end: 4 };
+
+  beforeAll(async () => {
+    const d = tempDir('lynk-backdrop-');
+    // A known frame: a test pattern for 2 s, then plain white (the brightest frame shows a dark rim best).
+    const pattern = join(d, 'pattern.png');
+    const white = join(d, 'white.png');
+    await promisify(execFile)('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1080x1920:rate=1', '-frames:v', '1', pattern]);
+    await promisify(execFile)('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=white:size=1080x1920', '-frames:v', '1', white]);
+    const store = await ProjectStore.init(d, { name: 'Backdrop' });
+    const p = await store.importMedia(pattern, { id: 'm_pattern' });
+    const w = await store.importMedia(white, { id: 'm_white' });
+    const main = store.project.tracks[0].id;
+    const r = await store.apply([
+      { op: 'clip.add', trackId: main, clip: { id: 'c_pattern', type: 'image', mediaId: p.id, start: PATTERN.start, duration: PATTERN.end - PATTERN.start } },
+      { op: 'clip.add', trackId: main, clip: { id: 'c_white', type: 'image', mediaId: w.id, start: WHITE.start, duration: WHITE.end - WHITE.start } },
+    ], { source: 'test' });
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    store.close();
+    bs = await startStudioServer({ dir: d, port: 0 });
+  });
+
+  afterAll(async () => {
+    await bs?.close();
+  });
+
+  type Lynk = { useStudio: { getState(): { setTime(t: number): void } } };
+
+  /**
+   * The editor at this size, paused at `t`, once the backdrop holds that frame. `cssBlur` takes the fallback
+   * for a canvas that cannot filter (no `ctx.filter`): the browser blurs the copy, as before Task 7b.
+   */
+  async function open(size: [number, number], t: number, cssBlur = false) {
+    const p = await (await getBrowser()).newPage({ viewport: { width: size[0], height: size[1] } });
+    if (cssBlur) await p.addInitScript(() => { delete (CanvasRenderingContext2D.prototype as { filter?: string }).filter; });
+    // Record the filter of every draw into the backdrop's canvas.
+    await p.addInitScript(() => {
+      const w = window as unknown as { __backdropDraws: { filter: string; box: [number, number]; copy: [number, number] }[] };
+      w.__backdropDraws = [];
+      const draw = CanvasRenderingContext2D.prototype.drawImage as (...a: unknown[]) => void;
+      CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, ...a: unknown[]) {
+        const c = this.canvas;
+        if (c instanceof HTMLCanvasElement && c.classList.contains('backdrop-frame')) {
+          w.__backdropDraws.push({ filter: String(this.filter), box: [c.clientWidth, c.clientHeight], copy: [c.width, c.height] });
+        }
+        return draw.apply(this, a);
+      } as typeof CanvasRenderingContext2D.prototype.drawImage;
+    });
+    await p.goto(`${bs.url}/?lynk-test`);
+    await p.waitForSelector('[data-testid=clip-c_white]', { state: 'attached' });
+    await waitForStableCanvas(p);
+    await p.evaluate((x) => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().setTime(x), t);
+    await expect.poll(() => p.isVisible('.backdrop-frame'), { timeout: 10_000 }).toBe(true);
+    // The panels are the same either way: hide them, so the whole window shows the backdrop.
+    await p.addStyleTag({ content: '.topbar, .workspace, .timeline-dock, .toast { visibility: hidden !important; }' });
+    await settled(p);
+    return p;
+  }
+
+  /** The window as RGB bytes. */
+  async function pixels(p: Page): Promise<{ data: Buffer; w: number; h: number }> {
+    const { width: w, height: h } = p.viewportSize()!;
+    const png = await p.screenshot();
+    const data = execFileSync('ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { input: png, maxBuffer: 64 << 20 });
+    if (data.length !== w * h * 3) throw new Error(`screenshot is ${data.length} bytes, expected ${w}x${h}`);
+    return { data, w, h };
+  }
+
+  /** Wait until two screenshots 400 ms apart are the same (the copy follows the frame within 250 ms). */
+  async function settled(p: Page) {
+    let last = await pixels(p);
+    for (let i = 0; i < 25; i++) {
+      await p.waitForTimeout(400);
+      const next = await pixels(p);
+      if (meanDiff(last, next).every((d) => d < 0.05)) return;
+      last = next;
+    }
+    throw new Error('the backdrop never settled');
+  }
+
+  /** Mean absolute difference per channel (R, G, B), in 0-255. */
+  function meanDiff(a: { data: Buffer }, b: { data: Buffer }): number[] {
+    const sum = [0, 0, 0];
+    for (let i = 0; i < a.data.length; i++) sum[i % 3] += Math.abs(a.data[i] - b.data[i]);
+    return sum.map((s) => s / (a.data.length / 3));
+  }
+
+  /** Mean of R, G and B over the `n` x `n` square at x, y. */
+  function sample(img: { data: Buffer; w: number }, x: number, y: number, n = 24): number {
+    let s = 0;
+    for (let j = y; j < y + n; j++) for (let i = x; i < x + n; i++) for (let c = 0; c < 3; c++) s += img.data[(j * img.w + i) * 3 + c];
+    return s / (n * n * 3);
+  }
+
+  it('blurs the footage in canvas, not with a CSS filter', async () => {
+    const p = await open([1600, 1000], 1);
+    try {
+      expect(await p.evaluate(() => getComputedStyle(document.querySelector('.backdrop-frame')!).filter)).toBe('none');
+      type Draw = { filter: string; box: [number, number]; copy: [number, number] };
+      const draws = () => p.evaluate(() => (window as unknown as { __backdropDraws: Draw[] }).__backdropDraws);
+      /** The last draw's blur, against the token converted to copy pixels at that draw's size (object-fit: cover). */
+      const lastBlur = async () => {
+        const d = (await draws()).filter((x) => x.filter !== 'none').at(-1);
+        if (!d) return null;
+        const m = /^blur\(([\d.]+)px\) saturate\(0\.75\)$/.exec(d.filter);
+        expect(m, d.filter).not.toBeNull();
+        const token = parseFloat(await p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--blur-footage')));
+        const scale = Math.max(d.box[0] / d.copy[0], d.box[1] / d.copy[1]);
+        return { blur: Number(m![1]), expected: token / scale, token, box: d.box };
+      };
+      const first = (await lastBlur())!;
+      expect(first.token).toBe(80);
+      expect(first.box).toEqual([1984, 1240]);
+      expect(first.blur).toBeCloseTo(first.expected, 2);
+      // tied to the token, and recomputed when the window changes size
+      await p.evaluate(() => document.documentElement.style.setProperty('--blur-footage', '40px'));
+      await p.setViewportSize({ width: 1100, height: 700 });
+      await expect.poll(async () => (await lastBlur())?.box.join('x')).toBe('1364x868');
+      const second = (await lastBlur())!;
+      expect(second.token).toBe(40);
+      expect(second.blur).toBeCloseTo(second.expected, 2);
+    } finally {
+      await p.close();
+    }
+  });
+
+  it('keeps the backdrop look', async () => {
+    for (const size of [[1600, 1000], [1100, 700]] as [number, number][]) {
+      for (const [name, at] of [['test pattern', (PATTERN.start + PATTERN.end) / 2], ['white', (WHITE.start + WHITE.end) / 2]] as const) {
+        const before = await open(size, at, true);
+        const after = await open(size, at);
+        try {
+          // the comparison is between the two paths: the browser's CSS blur, and the blur in the canvas
+          expect(await before.evaluate(() => getComputedStyle(document.querySelector('.backdrop-frame')!).filter)).toBe('blur(80px) saturate(0.75)');
+          expect(await after.evaluate(() => getComputedStyle(document.querySelector('.backdrop-frame')!).filter)).toBe('none');
+          const a = await pixels(before);
+          const b = await pixels(after);
+          const diff = meanDiff(a, b);
+          const { w, h } = b;
+          const centre = sample(b, w / 2 - 12, h / 2 - 12);
+          const corners = [sample(b, 0, 0), sample(b, w - 24, 0), sample(b, 0, h - 24), sample(b, w - 24, h - 24)];
+          console.log(`backdrop look, ${name} at ${w}x${h}: mean difference R ${diff[0].toFixed(2)}, G ${diff[1].toFixed(2)}, B ${diff[2].toFixed(2)}; centre ${centre.toFixed(1)}, corners ${corners.map((c) => c.toFixed(1)).join(' ')} (CSS blur: centre ${sample(a, w / 2 - 12, h / 2 - 12).toFixed(1)}, corners ${[sample(a, 0, 0), sample(a, w - 24, 0), sample(a, 0, h - 24), sample(a, w - 24, h - 24)].map((c) => c.toFixed(1)).join(' ')})`);
+          for (const d of diff) expect(d, `${name} at ${w}x${h}`).toBeLessThanOrEqual(6);
+          // no dark rim: on the white frame every corner is as bright as the centre
+          if (name === 'white') for (const c of corners) expect(centre - c, `corner against centre at ${w}x${h}`).toBeLessThanOrEqual(6);
+        } finally {
+          await before.close();
+          await after.close();
+        }
+      }
+    }
+  });
 });
 
 /**

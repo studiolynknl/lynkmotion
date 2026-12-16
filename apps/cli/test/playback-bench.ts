@@ -95,9 +95,10 @@ export async function measurePlayback(page: Page, seconds: number): Promise<Play
 }
 
 /**
- * Software GL in headless Chromium draws CSS blur slowly, and the blurred Backdrop behind the editor
- * caps the frame rate there. So the bench also measures without the Backdrop (glass still blurs), and
- * without any CSS blur, where the page's own work decides the frame rate.
+ * Software GL in headless Chromium draws CSS blur slowly. The Backdrop behind the editor blurs its small
+ * copy in canvas (a CSS blur over the window capped playback at about 6 fps there); the glass panels still
+ * use `backdrop-filter`. So the bench also measures without the Backdrop (glass still blurs), and without
+ * any CSS blur (the Backdrop's canvas blur stays), where the page's own work decides the frame rate.
  */
 export const BENCH_MODES = {
   'as shipped': '',

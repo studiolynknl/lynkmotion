@@ -41,12 +41,13 @@ button:disabled { cursor: default; opacity: 0.4; }
 .panel-empty { color: var(--text-dim-glass); padding: var(--space-5); font-size: 14px; line-height: 20px; }
 .splash { height: 100%; display: grid; place-content: center; justify-items: center; gap: 14px; color: var(--text-dim); }
 
-/* Her current frame behind everything. */
+/*
+ * Her current frame behind everything. Backdrop.tsx blurs (--blur-footage) and desaturates the small copy in
+ * its canvas, so the compositor only scales it; only where a canvas cannot filter does the browser blur it.
+ */
 .backdrop { position: fixed; inset: 0; z-index: 0; overflow: hidden; background: var(--bg-000); pointer-events: none; }
-.backdrop-frame {
-  position: absolute; inset: -12%; width: 124%; height: 124%; object-fit: cover;
-  filter: blur(var(--blur-footage)) saturate(0.75); transform: scale(1.05);
-}
+.backdrop-frame { position: absolute; inset: -12%; width: 124%; height: 124%; object-fit: cover; transform: scale(1.05); }
+.backdrop-frame-css { filter: blur(var(--blur-footage)) saturate(0.75); }
 .backdrop-dim { position: absolute; inset: 0; background: var(--backdrop-dim); }
 
 /* ---------- tool rail and its flyout ---------- */

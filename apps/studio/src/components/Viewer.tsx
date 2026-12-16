@@ -124,6 +124,8 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
   const [gesture, setGesture] = useState<Gesture | null>(null);
   const [dragProject, setDragProject] = useState<Project | null>(null);
   const [, force] = useState(0);
+  /** Counts the images that loaded after a paused frame was drawn without them: each draws it again. */
+  const [lateImages, setLateImages] = useState(0);
   /** While playing, the viewer renders again for each drawn frame only when it outlines something. */
   const overlayRef = useRef(false);
   overlayRef.current = selection.length > 0 || faces;
@@ -151,6 +153,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
 
   useEffect(() => {
     engineRef.current = new PreviewEngine(canvasRef.current!);
+    engineRef.current.onLateImage = () => setLateImages((n) => n + 1);
     onCanvas?.(canvasRef.current);
     return () => { onCanvas?.(null); engineRef.current?.dispose(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -222,7 +225,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
       if (!cancelled) force((n) => n + 1);
     })();
     return () => { cancelled = true; };
-  }, [shown, analysis, fonts, sceneVersions, time, playing, box.w, box.h, measured]);
+  }, [shown, analysis, fonts, sceneVersions, time, playing, box.w, box.h, measured, lateImages]);
 
   // Playback clock. It runs from an anchor (position, moment, rate) and publishes every new anchor, so the
   // timeline's playhead line can move with it on the compositor.

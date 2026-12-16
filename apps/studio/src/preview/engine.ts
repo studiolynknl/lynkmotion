@@ -52,13 +52,24 @@ interface Use {
   gain?: number;
 }
 
-function waitSeek(el: HTMLMediaElement, t: number, timeout = 1500): Promise<void> {
+/** How long a paused frame waits for a video to seek or an image to load before it is drawn without it. */
+const PAUSED_WAIT_MS = 1500;
+
+function waitSeek(el: HTMLMediaElement, t: number, timeout = PAUSED_WAIT_MS): Promise<void> {
   return new Promise((resolve) => {
     if (Math.abs(el.currentTime - t) < 1e-3 && el.readyState >= 2) return resolve();
     const done = () => { clearTimeout(timer); el.removeEventListener('seeked', done); resolve(); };
     const timer = setTimeout(done, timeout);
     el.addEventListener('seeked', done);
     el.currentTime = t;
+  });
+}
+
+/** Resolves when `p` settles or after `timeout` ms, whichever comes first. */
+function settledWithin(p: Promise<unknown>, timeout = PAUSED_WAIT_MS): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, timeout);
+    p.then(() => undefined, () => undefined).then(() => { clearTimeout(timer); resolve(); });
   });
 }
 
@@ -72,6 +83,12 @@ export class PreviewEngine {
     loadModule: async (path, version) => (await import(/* @vite-ignore */ `/project-files/${path}?v=${version}`)).default,
   });
   private images = new Map<string, HTMLImageElement>();
+  /** Each image's decode, started once when it enters the project. */
+  private decoded = new Map<string, Promise<void>>();
+  /** Images the last paused frame was drawn without, because they had not loaded in time. */
+  private missing = new Set<string>();
+  /** Called when an image the last paused frame was drawn without has loaded: draw that frame again. */
+  onLateImage: (() => void) | null = null;
   private slots: Slot[] = [];
   private project: Project | null = null;
   private analysis: Record<string, Analysis> = {};
@@ -114,7 +131,10 @@ export class PreviewEngine {
       const img = new Image();
       img.src = mediaUrl(m, analysis, false);
       this.images.set(m.id, img);
-      img.decode().catch(() => undefined);
+      const id = m.id;
+      this.decoded.set(id, img.decode().then(() => {
+        if (this.missing.delete(id)) this.onLateImage?.();
+      }, () => undefined));
     }
     // Drop the elements of media that is no longer in the project.
     const media = new Set(project.media.map((m) => m.id));
@@ -321,9 +341,9 @@ export class PreviewEngine {
         if (Math.abs(el.currentTime - u.time) <= 0.5 / fps && el.readyState >= 2) return Promise.resolve();
         return waitSeek(el, u.time);
       }));
-      // A paused frame waits for its images as it waits for its videos: drawn before an image has
-      // loaded, it would stay without it until something else changes.
-      await Promise.all(nodes.map((n) => (n.clip.type === 'image' ? this.images.get(n.clip.mediaId)?.decode().catch(() => undefined) : undefined)));
+      // A paused frame waits for its images as it waits for its videos, and as long: an image that
+      // takes longer is drawn once it has loaded (onLateImage), not waited for by every frame.
+      await Promise.all(nodes.map((n) => (n.clip.type === 'image' ? settledWithin(this.decoded.get(n.clip.mediaId) ?? Promise.resolve()) : undefined)));
       if (token !== this.token) return;
     }
 
@@ -342,6 +362,10 @@ export class PreviewEngine {
     };
     this.compositor.render(project, nodes, frameSources);
     this.nodes = nodes;
+    if (!playing) {
+      this.missing.clear();
+      for (const n of nodes) if (n.clip.type === 'image' && !frameSources.image(n.clip.mediaId)) this.missing.add(n.clip.mediaId);
+    }
   }
 
   pauseAll() {

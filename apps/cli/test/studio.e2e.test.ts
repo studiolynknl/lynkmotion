@@ -2011,6 +2011,54 @@ describe('backdrop (e2e)', () => {
     }
   });
 
+  it('draws a paused frame without an image that does not arrive, and again with it once it does', async () => {
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1100, height: 700 } });
+    try {
+      // each paused frame, with the brightness of the viewer's frame when it was drawn (the pattern is
+      // bright, an empty frame black)
+      await p.addInitScript(() => {
+        const frames: { at: number; bright: number }[] = [];
+        (window as unknown as { __shown: typeof frames }).__shown = frames;
+        window.addEventListener('lynk:frame', (e) => {
+          const c = e.target as HTMLCanvasElement;
+          if (!c.dataset?.frame) return;
+          const s = document.createElement('canvas');
+          s.width = 16;
+          s.height = 16;
+          const ctx = s.getContext('2d')!;
+          ctx.drawImage(c, 0, 0, 16, 16);
+          const d = ctx.getImageData(0, 0, 16, 16).data;
+          let sum = 0;
+          for (let i = 0; i < d.length; i += 4) sum += (d[i] + d[i + 1] + d[i + 2]) / 3;
+          frames.push({ at: Date.now(), bright: sum / (d.length / 4) });
+        }, true);
+      });
+      // the test pattern (on screen at 0 s) does not arrive until the test lets it
+      let asked = 0;
+      let release!: () => void;
+      const released = new Promise<void>((r) => { release = r; });
+      await p.route('**/api/media/m_pattern', async (route) => {
+        asked ||= Date.now();
+        await released;
+        await route.continue();
+      });
+      await p.goto(`${bs.url}/?lynk-test`);
+      const shown = () => p.evaluate(() => (window as unknown as { __shown: { at: number; bright: number }[] }).__shown);
+      // the frame is drawn without it, once the image has had as long as a video seek gets (1.5 s)
+      await expect.poll(async () => (await shown()).length, { timeout: 10_000 }).toBeGreaterThan(0);
+      const [first] = await shown();
+      expect(first.bright).toBeLessThan(60);
+      expect(asked).toBeGreaterThan(0);
+      expect(first.at - asked).toBeLessThan(3_000);
+      // it arrives: the paused frame is drawn again, with it, though nothing else changed
+      const before = (await shown()).length;
+      release();
+      await expect.poll(async () => (await shown()).slice(before).some((f) => f.bright > 60), { timeout: 10_000 }).toBe(true);
+    } finally {
+      await p.close();
+    }
+  });
+
   it('keeps the backdrop look', async () => {
     for (const size of [[1600, 1000], [1100, 700]] as [number, number][]) {
       for (const [name, at] of [['test pattern', (PATTERN.start + PATTERN.end) / 2], ['white', (WHITE.start + WHITE.end) / 2]] as const) {

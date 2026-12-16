@@ -9,6 +9,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import { chromiumUnder, faceVideo, running, tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
+import { frameAction } from '../src/actions.ts';
 import { defaultAgentConfig, fifo, startStudioServer } from '../src/server.ts';
 
 afterAll(async () => { await closeRenderers(); });
@@ -419,9 +420,20 @@ describe('studio server', () => {
       const { asset } = await up.json() as { asset: { id: string } };
       expect(await srv.store.faces(asset.id)).toBeTruthy();
       note();
-      expect((await fetch(`${srv.url}/api/still?t=0.5&width=180`)).status).toBe(200);
-      const job = await (await fetch(`${srv.url}/api/export`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ preset: 'tiktok', quality: 'small' }) })).json() as { id: string };
-      await expect.poll(async () => { note(); return ((await (await fetch(`${srv.url}/api/export/${job.id}`)).json()) as { status: string }).status; }, { timeout: 60_000, interval: 100 }).toBe('done');
+      // a still, as an agent renders one (render_frame, `lynk frame`)
+      expect((await frameAction(srv.store, 0.5, 180)).length).toBeGreaterThan(0);
+      note();
+      // an export, followed as the studio follows it: by its 'export' events
+      const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      await nextMessage(ws, (m) => m.type === 'hello');
+      const exported = new Promise<Record<string, unknown>>((resolve) => ws.on('message', (d) => {
+        note();
+        const m = JSON.parse(String(d)) as Record<string, unknown>;
+        if (m.type === 'export' && (m.status === 'done' || m.status === 'error')) resolve(m);
+      }));
+      await fetch(`${srv.url}/api/export`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ preset: 'tiktok', quality: 'small' }) });
+      expect((await exported).status).toBe('done');
+      ws.close();
       expect(seen.size).toBeGreaterThan(0);
     } finally {
       await srv.close();
@@ -453,6 +465,9 @@ describe('studio server', () => {
       const dl = await fetch(`${srv.url}/project-files/${rel}`);
       expect(dl.status).toBe(200);
       expect(dl.headers.get('content-type')).toBe('video/mp4');
+      // the studio follows an export by these events and renders no stills: neither has a route of its own
+      expect((await fetch(`${srv.url}/api/export/${job.id}`)).status).toBe(404);
+      expect((await fetch(`${srv.url}/api/still?t=0.5`)).status).toBe(404);
       ws.close();
     } finally {
       await srv.close();

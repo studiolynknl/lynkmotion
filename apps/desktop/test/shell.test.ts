@@ -575,17 +575,20 @@ describe('studio server process', () => {
       const faces = async () => ((await (await fetch(`${server.url}/api/state`)).json()) as { analysis: Record<string, { faces?: unknown }> }).analysis[asset.id]?.faces;
       await expect.poll(faces, { timeout: 90_000, interval: 250 }).toBeTruthy();
       note();
-      // a render session: a still
-      expect((await fetch(`${server.url}/api/still?t=0.5&width=180`)).status).toBe(200);
-      note();
-      // an export, in parallel render pages: she closes the project while it renders
-      const job = await (await fetch(`${server.url}/api/export`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ preset: 'tiktok', quality: 'small' }) })).json() as { id: string };
-      const rendering = async () => {
+      // an export, in a render session with parallel render pages (the server process renders no stills:
+      // an agent's stills render in its own `lynk mcp`). Followed as the studio follows it, by its
+      // 'export' events; she closes the project while it renders.
+      const ws = new WebSocket(`${server.url.replace('http', 'ws')}/ws`);
+      const rendering = new Promise<void>((resolve) => ws.addEventListener('message', (e) => {
         note();
-        const j = (await (await fetch(`${server.url}/api/export/${job.id}`)).json()) as { status: string; stage: string; progress: number };
-        return j.status === 'running' && j.stage === 'render' && j.progress > 0;
-      };
-      await expect.poll(rendering, { timeout: 90_000, interval: 50 }).toBe(true);
+        const m = JSON.parse(String(e.data)) as { type: string; status?: string; stage?: string; progress?: number };
+        if (m.type === 'export' && m.status === 'running' && m.stage === 'render' && (m.progress ?? 0) > 0) resolve();
+      }));
+      await new Promise((resolve) => ws.addEventListener('open', resolve, { once: true }));
+      await fetch(`${server.url}/api/export`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ preset: 'tiktok', quality: 'small' }) });
+      await rendering;
+      note();
+      ws.close();
       expect(seen.size).toBeGreaterThan(0);
     } finally {
       await server.stop();

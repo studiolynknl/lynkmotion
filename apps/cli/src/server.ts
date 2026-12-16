@@ -17,7 +17,7 @@ import {
   type ChangeEvent, type ExportOptions, type ExportResult,
 } from '@lynkmotion/engine';
 import {
-  applyOpsAction, cutoutAction, exportAction, frameAction, presetsAction, transcribeAction,
+  applyOpsAction, cutoutAction, exportAction, presetsAction, transcribeAction,
   type RenderHost,
 } from './actions.ts';
 import { clearCurrentProject, writeCurrentProject } from './current.ts';
@@ -256,7 +256,7 @@ export async function startStudioServer(opts: {
     return job;
   }
 
-  async function api(req: IncomingMessage, res: ServerResponse, path: string, url: URL): Promise<boolean> {
+  async function api(req: IncomingMessage, res: ServerResponse, path: string): Promise<boolean> {
     const post = req.method === 'POST';
     if (req.method === 'GET' && path === '/api/state') {
       sendJson(res, 200, await state());
@@ -308,24 +308,12 @@ export async function startStudioServer(opts: {
       sendJson(res, 202, await startExport({ preset: body.preset, quality: body.quality, targetSizeMB: body.targetSizeMB, range: body.range, normalize: body.normalize }));
       return true;
     }
-    const jm = /^\/api\/export\/([a-z0-9]+)$/.exec(path);
-    if (req.method === 'GET' && jm) {
-      const job = jobs.get(jm[1]);
-      sendJson(res, job ? 200 : 404, job ?? { error: 'no such job' });
-      return true;
-    }
     if (req.method === 'GET' && path === '/api/presets') {
       sendJson(res, 200, presetsAction());
       return true;
     }
     if (req.method === 'GET' && path === '/api/agent-config') {
       sendJson(res, 200, (opts.agentConfig ?? defaultAgentConfig)());
-      return true;
-    }
-    if (req.method === 'GET' && path === '/api/still') {
-      const png = await frameAction(store, Number(url.searchParams.get('t') ?? 0), Number(url.searchParams.get('width') ?? 0) || undefined, renderHost);
-      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
-      res.end(png);
       return true;
     }
     const wm = /^\/api\/waveform\/([\w-]+)$/.exec(path);
@@ -356,7 +344,7 @@ export async function startStudioServer(opts: {
     const path = url.pathname;
     (async () => {
       if (path.startsWith('/api/') || path.startsWith('/cache/')) {
-        if (await api(req, res, path, url)) return;
+        if (await api(req, res, path)) return;
       }
       if (await routes.handle(req, res)) return;
       // Single-page app: unknown non-API paths get the studio.

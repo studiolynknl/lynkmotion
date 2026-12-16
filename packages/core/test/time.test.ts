@@ -1,11 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { parseTime, snapTime, toTimecode, newId } from '../src/index.ts';
+import { parseTime, snapTime, toClock, toShortTime, toTimecode, newId } from '../src/index.ts';
 
 describe('time utilities', () => {
   it('formats timecode HH:MM:SS:FF', () => {
     expect(toTimecode(1.5, 30)).toBe('00:00:01:15');
     expect(toTimecode(3661 + 2 / 30, 30)).toBe('01:01:01:02');
     expect(toTimecode(0, 25)).toBe('00:00:00:00');
+  });
+
+  it('toShortTime rounds 59.999 to 1:00.00', () => {
+    expect(toShortTime(59.999)).toBe('1:00.00');
+    expect(toShortTime(62.5)).toBe('1:02.50');
+    expect(toShortTime(0)).toBe('0:00.00');
+    expect(toShortTime(119.996)).toBe('2:00.00');
+    expect(toShortTime(-1)).toBe('0:00.00');
+  });
+
+  it('toClock gives whole seconds as m:ss', () => {
+    expect(toClock(38)).toBe('0:38');
+    expect(toClock(61.6)).toBe('1:02');
+    expect(toClock(59.6)).toBe('1:00');
+    expect(toClock(-3)).toBe('0:00');
   });
 
   it('parses numbers, seconds strings, timecode and m:ss', () => {

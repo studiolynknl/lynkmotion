@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EXPORT_PLATFORMS, exportPlan, formatClock, formatMB, overallProgress, renderedFrames } from '../src/lib/exportPlan.ts';
+import { EXPORT_PLATFORMS, exportPlan, formatMB, overallProgress, renderedFrames } from '../src/lib/exportPlan.ts';
 
 const reels = { maxLongSide: 1920, maxFps: 30, audioKbps: 160 };
 const whatsapp = { maxLongSide: 1280, maxFps: 30, audioKbps: 128, targetSizeMB: 15 };
@@ -28,9 +28,7 @@ describe('export plan', () => {
     expect(exportPlan({ width: 1080, height: 1920, fps: 30 }, reels, balanced, 120, 8).mb).toBe(8);
   });
 
-  it('formats clock times and sizes for the language', () => {
-    expect(formatClock(38)).toBe('0:38');
-    expect(formatClock(61.6)).toBe('1:02');
+  it('formats sizes for the language', () => {
     expect(formatMB(21.43, 'nl')).toBe('21,4');
     expect(formatMB(21.43, 'en')).toBe('21.4');
     expect(formatMB(19.3, 'nl', 0)).toBe('19');

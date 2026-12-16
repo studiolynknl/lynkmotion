@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { toShortTime, type Marker } from '@lynkmotion/core';
+import { toClock, toShortTime, type Marker } from '@lynkmotion/core';
 import { usePlayheadValue, useStudio } from '../lib/store.ts';
 import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
@@ -11,12 +11,6 @@ export const NOTE_WINDOW = 0.5;
 export function useNotes(): Marker[] {
   const markers = useStudio((s) => s.project?.markers);
   return (markers ?? []).filter((m) => m.kind === 'note').sort((a, b) => a.t - b.t);
-}
-
-/** m:ss, tabular. */
-export function noteTime(t: number): string {
-  const sec = Math.floor(t);
-  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 }
 
 /** The first note within reach of the playhead, if any. */
@@ -101,7 +95,7 @@ export function NotesPanel() {
       <ul className="note-list">
         {notes.map((n) => (
           <li key={n.id} className="note-row" data-testid="note-row">
-            <span className="note-time tabular">{noteTime(n.t)}</span>
+            <span className="note-time tabular">{toClock(n.t)}</span>
             <span className="note-text">{n.label}</span>
             <button type="button" className="icon-btn" title={s.notes.jump} aria-label={s.notes.jump} data-testid="note-jump" onClick={() => useStudio.getState().setTime(n.t)}><Icon name="play" size={16} /></button>
             <button type="button" className="icon-btn" title={s.notes.remove} aria-label={s.notes.remove} data-testid="note-delete" onClick={() => void useStudio.getState().apply([{ op: 'marker.remove', id: n.id }])}><Icon name="trash" size={16} /></button>

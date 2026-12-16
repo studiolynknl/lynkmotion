@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { projectDuration } from '@lynkmotion/core';
+import { projectDuration, toClock } from '@lynkmotion/core';
 import { api } from '../lib/api.ts';
 import { desktop } from '../lib/desktop.ts';
-import { EXPORT_PLATFORMS, exportPlan, formatClock, formatMB, overallProgress, renderedFrames } from '../lib/exportPlan.ts';
+import { EXPORT_PLATFORMS, exportPlan, formatMB, overallProgress, renderedFrames } from '../lib/exportPlan.ts';
 import { useStudio } from '../lib/store.ts';
 import { getLang, useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
@@ -121,7 +121,7 @@ export function ExportDialog({ frame = null }: { frame?: HTMLCanvasElement | nul
           <div className="ui-export-job-text is-done">
             <span className="t-body-sm ui-export-saved"><Icon name="check" size={18} />{E.saved}</span>
             <div className="ui-export-file">{name}</div>
-            <div className="t-body-sm ui-export-dim tabular">{`${formatMB(r.size / 1048576, lang)} MB · ${formatClock(r.duration)} · ${r.width}×${r.height}`}</div>
+            <div className="t-body-sm ui-export-dim tabular">{`${formatMB(r.size / 1048576, lang)} MB · ${toClock(r.duration)} · ${r.width}×${r.height}`}</div>
             <div className="t-body-sm ui-export-dim">{folderOf(r.file)}</div>
             {r.warnings.map((w) => <p key={w} className="t-body-sm ui-export-warn">{w}</p>)}
           </div>
@@ -204,7 +204,7 @@ export function ExportDialog({ frame = null }: { frame?: HTMLCanvasElement | nul
       )}
       {plan && (
         <div className="ui-dialog-info t-body-sm">
-          <span data-testid="export-info">{`${plan.width}×${plan.height} · ${plan.fps} fps · ${formatClock(duration)}`}</span>
+          <span data-testid="export-info">{`${plan.width}×${plan.height} · ${plan.fps} fps · ${toClock(duration)}`}</span>
           <span data-testid="export-estimate">{E.estimate(formatMB(plan.mb, lang, 0))}</span>
         </div>
       )}

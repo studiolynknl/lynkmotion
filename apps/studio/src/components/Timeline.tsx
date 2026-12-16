@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { clipEnd, findMedia, projectDuration, snapTime, toShortTime, toTimecode, type Clip, type Project, type Track } from '@lynkmotion/core';
+import { clipEnd, findMedia, projectDuration, snapTime, toClock, toShortTime, toTimecode, type Clip, type Project, type Track } from '@lynkmotion/core';
 import { api } from '../lib/api.ts';
 import { cssVar } from '../lib/cssVar.ts';
 import { playhead } from '../lib/playhead.ts';
@@ -229,7 +229,7 @@ function Ruler({ duration, zoom, onScrub }: { duration: number; zoom: number; on
   const step = steps.find((s) => s * zoom >= 70) ?? 600;
   const ticks = [];
   for (let t = 0; t <= duration + step; t += step) {
-    ticks.push(<div key={t.toFixed(3)} className="tick" style={{ left: t * zoom }}><span className="tabular">{step < 1 ? t.toFixed(2) : toShortTime(t).replace(/\.\d+$/, '')}</span></div>);
+    ticks.push(<div key={t.toFixed(3)} className="tick" style={{ left: t * zoom }}><span className="tabular">{step < 1 ? t.toFixed(2) : toClock(t)}</span></div>);
   }
   const ref = useRef<HTMLDivElement>(null);
   const scrub = (e: React.PointerEvent) => {

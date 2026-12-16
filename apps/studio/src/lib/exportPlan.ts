@@ -34,12 +34,6 @@ export function exportPlan(
   return { width, height, fps, frames, mb };
 }
 
-/** 38 → "0:38", 61.6 → "1:02". */
-export function formatClock(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
-
 /** A size in MB in the language's number format; at least 1 when rounded to whole numbers. */
 export function formatMB(mb: number, lang: string, digits = 1): string {
   const v = digits === 0 ? Math.max(1, Math.round(mb)) : mb;

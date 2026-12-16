@@ -22,11 +22,21 @@ export function toTimecode(t: number, fps: number): string {
   return `${p(hh)}:${p(mm)}:${p(ss)}:${p(ff)}`;
 }
 
-/** Short human time like `1:02.50` used in AI context output. */
+/**
+ * Short human time `m:ss.cc` (context, transcript, tooltips). Rounded to hundredths first, so 59.999
+ * gives `1:00.00`, not `0:60.00`.
+ */
 export function toShortTime(t: number): string {
-  const m = Math.floor(t / 60);
-  const s = t - m * 60;
+  const cs = Math.round(Math.max(0, t) * 100);
+  const m = Math.floor(cs / 6000);
+  const s = (cs % 6000) / 100;
   return `${m}:${s.toFixed(2).padStart(5, '0')}`;
+}
+
+/** A clock in whole seconds, `m:ss` (durations, ruler ticks, notes): 38 → `0:38`, 61.6 → `1:02`. */
+export function toClock(t: number): string {
+  const s = Math.max(0, Math.round(t));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
 /**

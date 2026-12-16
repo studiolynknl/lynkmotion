@@ -3,11 +3,12 @@
  * vitest.config.ts sets LYNK_FACES=0 so other tests skip detection; these tests ask for it explicitly.
  */
 import { execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { generateContext } from '@lynkmotion/core';
-import { closeRenderers, detectFaces, faceSampleRate, getRenderSession, ProjectStore, withRenderSession } from '../src/index.ts';
-import { faceVideo, tempDir } from './fixtures.ts';
+import { closeRenderers, detectFaces, faceChromiumArgs, faceSampleRate, getRenderSession, ProjectStore, withRenderSession } from '../src/index.ts';
+import { faceVideo, tempDir, testMedia } from './fixtures.ts';
 
 afterAll(async () => { await closeRenderers(); });
 
@@ -22,8 +23,8 @@ describe('face detection', () => {
     const { store, asset } = await storeWithFace();
     const faces = await detectFaces(store, asset);
     expect(faces.model).toMatch(/full/);
-    expect(faces.sampleRate).toBe(4);
-    expect(faces.frames.length).toBeGreaterThanOrEqual(7);
+    expect(faces.sampleRate).toBe(2);
+    expect(faces.frames.length).toBeGreaterThanOrEqual(3);
     for (const f of faces.frames) {
       expect(f.faces).toHaveLength(1);
       const b = f.faces[0];
@@ -54,15 +55,123 @@ describe('face detection', () => {
     }
   }, 60_000);
 
-  it('samples long media less often', () => {
-    expect(faceSampleRate(30)).toBe(4);
+  it('samples 2 frames per second, and long media less often', () => {
+    expect(faceSampleRate(30)).toBe(2);
     expect(faceSampleRate(300)).toBe(2);
     expect(faceSampleRate(3600)).toBe(1);
   });
 
+  it('runs on the GPU on macOS and Windows, on SwiftShader elsewhere and when the GPU fails', () => {
+    const angle = (args: string[]) => args.filter((a) => a.startsWith('--use-angle='));
+    expect(angle(faceChromiumArgs('darwin'))).toEqual(['--use-angle=metal']);
+    expect(angle(faceChromiumArgs('win32'))).toEqual(['--use-angle=d3d11']);
+    expect(angle(faceChromiumArgs('linux'))).toEqual(['--use-angle=swiftshader']);
+    expect(angle(faceChromiumArgs('darwin', { gpuFailed: true }))).toEqual(['--use-angle=swiftshader']);
+    expect(angle(faceChromiumArgs('win32', { gpuFailed: true }))).toEqual(['--use-angle=swiftshader']);
+    for (const p of ['darwin', 'win32'] as const) {
+      expect(faceChromiumArgs(p)).toContain('--use-gl=angle');
+      expect(faceChromiumArgs(p)).not.toContain('--enable-unsafe-swiftshader');
+    }
+    expect(faceChromiumArgs('linux')).toContain('--enable-unsafe-swiftshader');
+  });
+
+  it('publishes the proxy before faces are found', async () => {
+    const { store, asset } = await storeWithFace();
+    const events: string[] = [];
+    store.on('analysis', (e: { status: string }) => events.push(e.status));
+    const a = await store.analyze(asset.id, { faces: true });
+    // the analysis is out (in memory, on disk, to listeners) and the proxy exists; faces follow
+    expect(a.faces).toBeUndefined();
+    expect(existsSync(store.paths.proxy(asset.id))).toBe(true);
+    expect(JSON.parse(readFileSync(store.paths.analysis(asset.id), 'utf8')).faces).toBeUndefined();
+    expect(events).toEqual(['running', 'done']);
+    const faces = await store.faces(asset.id);
+    expect(faces?.frames.length).toBeGreaterThan(0);
+    expect(events).toEqual(['running', 'done', 'faces']);
+    expect(store.analysis[asset.id].faces).toEqual(faces);
+    expect(JSON.parse(readFileSync(store.paths.analysis(asset.id), 'utf8')).faces).toEqual(faces);
+    store.close();
+  });
+
+  it('reframe waits for faces that are still being found', async () => {
+    const { store, asset } = await storeWithFace();
+    await store.analyze(asset.id, { faces: true });
+    expect(store.analysis[asset.id].faces).toBeUndefined();
+    const track = store.project.tracks[0].id;
+    const r = await store.apply([
+      { op: 'clip.add', trackId: track, clip: { id: 'c_face', type: 'video', mediaId: asset.id } },
+      { op: 'clip.reframe', id: 'c_face', follow: 'face' },
+    ], { source: 'test' });
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    expect(store.analysis[asset.id].faces?.frames.length).toBeGreaterThan(0);
+    store.close();
+  });
+
+  it('another process applying a reframe waits for the faces this one is finding', async () => {
+    const { store, asset } = await storeWithFace();
+    await store.analyze(asset.id, { faces: true });
+    // a second store on the folder (an MCP process): the faces are neither in its memory nor on disk yet
+    const other = await ProjectStore.open(store.dir);
+    expect(other.analysis[asset.id].faces).toBeUndefined();
+    const r = await other.apply([
+      { op: 'clip.add', trackId: other.project.tracks[0].id, clip: { id: 'c_face', type: 'video', mediaId: asset.id } },
+      { op: 'clip.reframe', id: 'c_face', focus: 'face' },
+    ], { source: 'mcp' });
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    expect(other.analysis[asset.id].faces).toEqual(await store.faces(asset.id));
+    other.close();
+    store.close();
+  });
+
+  it('faces never hang: off, or failed, they resolve with no faces and reframe says so', async () => {
+    const store = await ProjectStore.init(tempDir('lynk-faces-'), { name: 'F', width: 1080, height: 1920, fps: 30 });
+    // LYNK_FACES=0 (the test default): no detection, and nothing to wait for
+    const off = await store.importMedia(faceVideo(), { analyze: false });
+    await store.analyze(off.id);
+    expect(await store.faces(off.id)).toBeUndefined();
+    const r = await store.apply([
+      { op: 'clip.add', trackId: store.project.tracks[0].id, clip: { id: 'c_off', type: 'video', mediaId: off.id } },
+      { op: 'clip.reframe', id: 'c_off', follow: 'face' },
+    ], { source: 'test' });
+    expect(!r.ok && r.error.code).toBe('NO_FACES');
+    // a detection that fails: logged, and kept as a warning in the analysis
+    const img = await store.importMedia(testMedia().logo, { analyze: false });
+    writeFileSync(store.mediaPath(img), 'not a picture');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await store.analyze(img.id, { faces: true });
+      expect(await store.faces(img.id)).toBeUndefined();
+      expect(warn.mock.calls.flat().join(' ')).toMatch(/[Ff]ace detection/);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(store.analysis[img.id].warnings?.join(' ')).toMatch(/Face detection skipped/);
+    store.close();
+  });
+
+  it('finishes faces that a closed process left unfinished', async () => {
+    const { store, asset } = await storeWithFace();
+    await store.analyze(asset.id, { faces: false });
+    // what a process that was stopped while finding faces leaves behind
+    const marker = store.paths.facesPending(asset.id);
+    mkdirSync(dirname(marker), { recursive: true });
+    writeFileSync(marker, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }));
+    const prev = process.env.LYNK_FACES;
+    process.env.LYNK_FACES = '1';
+    try {
+      store.resumeFaces();
+      expect((await store.faces(asset.id))?.frames.length).toBeGreaterThan(0);
+    } finally {
+      process.env.LYNK_FACES = prev;
+    }
+    expect(existsSync(marker)).toBe(false);
+    store.close();
+  });
+
   it('analyze stores faces and context prints them', async () => {
     const { store, asset } = await storeWithFace();
-    const a = await store.analyze(asset.id, { faces: true });
+    await store.analyze(asset.id, { faces: true });
+    const a = { ...store.analysis[asset.id], faces: await store.faces(asset.id) };
     expect(a.faces?.frames.length).toBeGreaterThan(0);
     const ctx = generateContext(store.project, { analysis: store.analysis }, { catalogue: false });
     expect(ctx).toMatch(/faces 0:00–0:0\d 1× at x \d+–\d+ \(of 1280\)/);

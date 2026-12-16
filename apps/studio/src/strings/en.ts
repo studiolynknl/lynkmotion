@@ -186,7 +186,7 @@ export const en = {
   },
   shapes: { box: 'Box', circle: 'Circle', line: 'Line', progress: 'Progress' },
   activity: { by: (source: string) => `Edited by ${source}`, entry: (source: string, kind: string, rev: number) => `${source} · ${kind} · rev ${rev}` },
-  errors: { op: 'Edit rejected', upload: (status: number) => `Upload failed (HTTP ${status})` },
+  errors: { importFailed: 'Import failed', op: 'Edit rejected', upload: (status: number) => `Upload failed (HTTP ${status})` },
   status: {
     live: 'Claude is working', doneAt: (time: string) => `Claude finished at ${time}`, notStarted: 'Not started yet',
   },

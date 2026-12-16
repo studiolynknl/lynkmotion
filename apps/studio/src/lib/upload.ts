@@ -1,17 +1,23 @@
 import { useStrings } from '../strings/index.ts';
 import { api } from './api.ts';
+import { desktop } from './desktop.ts';
 import { useStudio } from './store.ts';
 
 /** File types the media import takes (the Muziek tool takes audio only). */
 export const MEDIA_ACCEPT = 'video/*,audio/*,image/*';
 export const AUDIO_ACCEPT = 'audio/*';
 
-/** Import files into the project's media, one after another, with the busy line in the top bar. */
+/**
+ * Import files into the project's media, with the busy line in the top bar. The desktop app takes them
+ * by their paths on the computer; a browser uploads them, one after another.
+ */
 export function useMediaUpload(): (files: FileList | File[]) => Promise<void> {
   const s = useStrings();
   const run = useStudio((x) => x.run);
   return (files) => run(s.media.importing, async () => {
-    for (const f of Array.from(files)) await api.upload(f);
+    const list = Array.from(files);
+    if (await desktop.importFiles(list)) return;
+    for (const f of list) await api.upload(f);
   });
 }
 

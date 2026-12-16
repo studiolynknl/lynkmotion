@@ -29,7 +29,8 @@ export type OpsResult = { ok: true; revision: number; created: string[]; warning
 export type ServerEvent =
   | ({ type: 'hello' } & StudioState)
   | { type: 'change'; kind: string; source: string; revision: number; project: Project; transcripts: Record<string, Transcript | null>; canUndo: boolean; canRedo: boolean }
-  | { type: 'analysis'; mediaId: string; status: 'running' | 'done' | 'error'; analysis?: Analysis; error?: string }
+  /** 'faces': face detection finished after the analysis ('done'), and `analysis` now has them. */
+  | { type: 'analysis'; mediaId: string; status: 'running' | 'done' | 'faces' | 'error'; analysis?: Analysis; error?: string }
   | ({ type: 'export' } & ExportJob)
   | { type: 'progress'; progress: Progress | null; at: number };
 

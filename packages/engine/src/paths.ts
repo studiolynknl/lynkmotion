@@ -20,6 +20,8 @@ export function projectPaths(dir: string) {
     waveform: (id: string) => join(dir, '.cache', 'waveforms', `${id}.json`),
     filmstrip: (id: string) => join(dir, '.cache', 'filmstrips', `${id}.jpg`),
     filmstripMeta: (id: string) => join(dir, '.cache', 'filmstrips', `${id}.json`),
+    /** Present while a process is finding faces for the media (its pid and when it started). */
+    facesPending: (id: string) => join(dir, '.cache', 'faces', `${id}.pending`),
     tmp: join(dir, '.cache', 'tmp'),
     /** Undo/redo snapshots shared by every process that edits the project (CLI, MCP, studio). */
     undo: join(dir, '.cache', 'undo.json'),

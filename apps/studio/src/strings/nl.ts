@@ -185,7 +185,7 @@ export const nl: Strings = {
   },
   shapes: { box: 'Vak', circle: 'Cirkel', line: 'Lijn', progress: 'Voortgang' },
   activity: { by: (source: string) => `Aangepast door ${source}`, entry: (source: string, kind: string, rev: number) => `${source} · ${kind} · versie ${rev}` },
-  errors: { op: 'Aanpassing geweigerd', upload: (status: number) => `Uploaden mislukt (HTTP ${status})` },
+  errors: { importFailed: 'Importeren mislukt', op: 'Aanpassing geweigerd', upload: (status: number) => `Uploaden mislukt (HTTP ${status})` },
   status: {
     live: 'Claude is bezig', doneAt: (time: string) => `Claude was klaar om ${time}`, notStarted: 'Nog niet begonnen',
   },

@@ -10,10 +10,26 @@ export interface RendererIpc {
   removeListener(channel: string, listener: (...args: unknown[]) => void): unknown;
 }
 
-/** What `window.lynkDesktop` holds in the app's pages (see preload.ts). */
-export function desktopBridge(ipc: RendererIpc, platform: string) {
+/** What `window.lynkDesktop` holds in the app's pages (see preload.ts). `pathForFile` is Electron's webUtils.getPathForFile. */
+export function desktopBridge(ipc: RendererIpc, platform: string, pathForFile: (file: unknown) => string = () => '') {
   return {
     platform,
+    /**
+     * Import dropped (or chosen) files by their paths on this computer, so they are not uploaded. The
+     * paths come from Electron for the File objects themselves; the page never sees or chooses one.
+     * `noPath` when a file has none (the page made it): the studio uploads instead.
+     */
+    importFiles: async (files: unknown[]): Promise<{ ok: true } | { ok: false; error?: string; noPath?: true }> => {
+      const paths = files.map((f) => {
+        try {
+          return pathForFile(f);
+        } catch {
+          return '';
+        }
+      });
+      if (!paths.length || paths.some((p) => !p)) return { ok: false, noPath: true };
+      return ipc.invoke('lynk:import', paths) as Promise<{ ok: true } | { ok: false; error?: string }>;
+    },
     info: () => ipc.invoke('lynk:info'),
     newProject: () => ipc.invoke('lynk:new'),
     openProject: (dir?: string) => ipc.invoke('lynk:open', dir),

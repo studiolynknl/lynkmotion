@@ -275,7 +275,8 @@ export function onEvent(e: ServerEvent) {
     case 'analysis': {
       const analyzing = new Set(useStudio.getState().analyzing);
       if (e.status === 'running') analyzing.add(e.mediaId);
-      else analyzing.delete(e.mediaId);
+      // faces arrive after the analysis, while she works: they change no busy state
+      else if (e.status !== 'faces') analyzing.delete(e.mediaId);
       const analysis = { ...useStudio.getState().analysis };
       if (e.analysis) analysis[e.mediaId] = e.analysis;
       useStudio.setState({ analyzing: [...analyzing], analysis });

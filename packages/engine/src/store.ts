@@ -1,18 +1,19 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { renameRetry, renameRetrySync } from './fs-retry.ts';
-import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs';
+import { constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs';
 import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join, relative, resolve } from 'node:path';
 import {
   AnalysisSchema, applyOps, createProject, newId, ProgressError, ProgressSchema, ProjectSchema, TranscriptSchema,
-  type Analysis, type ApplyResult, type MediaAsset, type Op, type OpInput, type Progress, type Project, type Transcript,
+  type Analysis, type ApplyResult, type Faces, type MediaAsset, type Op, type OpInput, type Progress, type Project, type Transcript,
 } from '@lynkmotion/core';
 import { analyzeMedia } from './analysis.ts';
 import { detectFaces } from './faces.ts';
 import { probe } from './probe.ts';
 import { ffmpeg } from './ffmpeg.ts';
 import { mediaAbsPath, projectPaths, type ProjectPaths } from './paths.ts';
+import type { RenderRoutes } from './http/render-routes.ts';
 
 /** Image formats Chromium cannot draw; they are converted to PNG on import. */
 const BROWSER_UNSAFE_IMAGE_EXT = new Set(['.tif', '.tiff']);
@@ -89,6 +90,33 @@ async function sleep(ms: number) {
   await new Promise((r) => setTimeout(r, ms));
 }
 
+/** How long an edit waits for faces another process is still finding, before it goes on without them. */
+const FACES_WAIT_MS = 10 * 60_000;
+/** A pending-faces marker older than this is left over from a process that stopped. */
+const FACES_MARKER_MAX_AGE_MS = 60 * 60_000;
+
+const facesWanted = (asked: boolean | 'only' | undefined) => asked === true || asked === 'only' || (asked !== false && process.env.LYNK_FACES !== '0');
+
+/** Pending-faces markers of face jobs running in this process (another store on the same folder may read them). */
+const liveFaceJobs = new Set<string>();
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** Ops that read face data, and the clips they read it for. */
+function clipsNeedingFaces(op: Op | OpInput): string[] | 'track' | null {
+  const o = op as { op?: unknown; id?: unknown; ids?: unknown; focus?: unknown; follow?: unknown; layout?: unknown };
+  if (o.op === 'clip.reframe' && (o.focus === 'face' || o.follow !== undefined)) return typeof o.id === 'string' ? [o.id] : [];
+  if (o.op === 'layout.apply' && o.layout === 'stacked' && o.focus === 'faces') return Array.isArray(o.ids) ? o.ids.filter((x): x is string => typeof x === 'string') : 'track';
+  return null;
+}
+
 /** Owns one project folder: loading, atomic saving, undo/redo, imports, and change events. */
 export class ProjectStore extends EventEmitter {
   readonly paths: ProjectPaths;
@@ -114,6 +142,11 @@ export class ProjectStore extends EventEmitter {
   /** Steps whose file this store wrote or read. */
   private stepsOnDisk = new Set<string>();
   readonly analyzing = new Set<string>();
+  /** Face detection started by this store, per media id. Each resolves with the faces, or undefined when none were found. */
+  private faceJobs = new Map<string, Promise<Faces | undefined>>();
+  private closed = false;
+  /** The studio server's routes, when one runs in this process: face detection uses them rather than a server of its own. */
+  renderHost?: { routes: RenderRoutes; baseUrl: string };
 
   private constructor(readonly dir: string) {
     super();
@@ -368,6 +401,12 @@ export class ProjectStore extends EventEmitter {
 
   /** Apply an atomic batch of ops, persist it and record it for undo. */
   apply(ops: readonly (Op | OpInput)[], meta: { source: string } = { source: 'api' }): Promise<ApplyResult> {
+    // faces still being found are awaited before the queue and the lock, so other edits go on meanwhile
+    const faces = this.facesFor(ops);
+    return faces ? faces.then(() => this.applyNow(ops, meta)) : this.applyNow(ops, meta);
+  }
+
+  private applyNow(ops: readonly (Op | OpInput)[], meta: { source: string }): Promise<ApplyResult> {
     return this.serial(() => this.withLock(async () => {
       await this.syncFromDiskIfNewer();
       await this.loadUndoState();
@@ -437,7 +476,7 @@ export class ProjectStore extends EventEmitter {
    * Copy (or reference) a file into the project, probe it, register it and analyse it. `source` says who
    * asked ('studio', 'mcp', 'cli'), so the studio can tell her own imports from an agent's; default 'import'.
    */
-  async importMedia(file: string, opts: { copy?: boolean; analyze?: boolean; faces?: boolean; id?: string; name?: string; source?: string } = {}): Promise<MediaAsset> {
+  async importMedia(file: string, opts: { copy?: boolean; move?: boolean; analyze?: boolean; faces?: boolean; id?: string; name?: string; source?: string } = {}): Promise<MediaAsset> {
     const src = resolve(file);
     if (!existsSync(src)) throw new Error(`File not found: ${src}`);
     let info = await probe(src);
@@ -455,7 +494,7 @@ export class ProjectStore extends EventEmitter {
         await ffmpeg(['-v', 'error', '-y', '-i', src, '-frames:v', '1', dest]);
         info = await probe(dest);
       } else if (resolve(dest) !== src) {
-        await copyFile(src, dest);
+        await this.bringIn(src, dest, opts.move === true);
       }
       rel = relative(this.dir, dest).split('\\').join('/');
     }
@@ -463,47 +502,220 @@ export class ProjectStore extends EventEmitter {
     const asset: MediaAsset = { id: opts.id ?? newId('m'), kind, path: rel, name: opts.name ?? basename(src), probe: p };
     const r = await this.apply([{ op: 'media.add', asset }], { source: opts.source ?? 'import' });
     if (!r.ok) throw new Error(r.error.message);
-    if (opts.analyze !== false) await this.analyze(asset.id, { faces: opts.faces });
+    if (opts.analyze !== false) {
+      await this.analyze(asset.id, { faces: opts.faces });
+      await this.faces(asset.id);
+    }
     return asset;
   }
 
   /**
-   * (Re)run analysis for a media asset and store it in analysis/<id>.json. Face detection runs
-   * for video and images unless `faces` is false or LYNK_FACES=0 (an explicit `faces: true` wins);
-   * `faces: "only"` reruns just that step. A failed face step leaves a warning, not an error.
+   * Put a file into media/: `move` renames it (an upload's temporary file, on the same disk), and copies
+   * it when that cannot be done across volumes. A copy is a clone where the file system can (APFS, Btrfs).
+   */
+  private async bringIn(src: string, dest: string, move: boolean) {
+    if (move) {
+      try {
+        await rename(src, dest);
+        return;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
+      }
+    }
+    await copyFile(src, dest, fsConstants.COPYFILE_FICLONE);
+    if (move) await rm(src, { force: true });
+  }
+
+  /**
+   * (Re)run analysis for a media asset and store it in analysis/<id>.json. Resolves once the analysis is
+   * published (memory, file, an 'analysis' event with status 'done'); face detection then runs in the
+   * background for video and images, unless `faces` is false or LYNK_FACES=0 (an explicit `faces: true`
+   * wins), and publishes again with status 'faces'. `faces()` waits for it. `faces: "only"` reruns just
+   * that step and resolves when it is done. A failed face step leaves a warning, not an error.
    */
   async analyze(mediaId: string, opts: { faces?: boolean | 'only' } = {}): Promise<Analysis> {
     const asset = this.project.media.find((m) => m.id === mediaId);
     if (!asset) throw new Error(`Media ${mediaId} not found`);
+    const wantFaces = facesWanted(opts.faces) && (asset.kind === 'video' || asset.kind === 'image');
     this.analyzing.add(mediaId);
     this.emit('analysis', { mediaId, status: 'running' });
     try {
       const prev = this.analysis[mediaId];
-      const a: Analysis = opts.faces === 'only' && prev ? structuredClone(prev) : await analyzeMedia(asset, this.mediaPath(asset), {
+      if (opts.faces === 'only' && prev) {
+        if (wantFaces) await this.startFaces(asset, this.markFacesPending(mediaId));
+        this.emit('analysis', { mediaId, status: 'done' });
+        return this.analysis[mediaId];
+      }
+      const a = await analyzeMedia(asset, this.mediaPath(asset), {
         proxy: this.paths.proxy(mediaId), waveform: this.paths.waveform(mediaId),
         filmstrip: this.paths.filmstrip(mediaId), filmstripMeta: this.paths.filmstripMeta(mediaId),
       });
-      const wantFaces = opts.faces === true || opts.faces === 'only' || (opts.faces !== false && process.env.LYNK_FACES !== '0');
-      if (wantFaces && (asset.kind === 'video' || asset.kind === 'image')) {
-        a.warnings = (a.warnings ?? []).filter((w) => !w.startsWith('Face detection'));
-        try {
-          a.faces = await detectFaces(this, asset);
-        } catch (e) {
-          delete a.faces;
-          a.warnings.push(`Face detection skipped: ${(e as Error).message.split('\n')[0]}`);
-        }
-        if (!a.warnings.length) delete a.warnings;
+      // before the analysis without faces is out, so another process that reads it knows faces are coming
+      const faceJob = wantFaces ? this.markFacesPending(mediaId) : undefined;
+      try {
+        await mkdir(this.paths.analysisDir, { recursive: true });
+        await writeAtomic(this.paths.analysis(mediaId), JSON.stringify(a, null, 2));
+      } catch (e) {
+        if (faceJob) await this.endFacesPending(mediaId, faceJob);
+        throw e;
       }
-      await mkdir(this.paths.analysisDir, { recursive: true });
-      await writeAtomic(this.paths.analysis(mediaId), JSON.stringify(a, null, 2));
       this.analysis[mediaId] = a;
+      this.analyzing.delete(mediaId);
       this.emit('analysis', { mediaId, status: 'done' });
+      if (faceJob) void this.startFaces(asset, faceJob);
       return a;
     } catch (e) {
       this.emit('analysis', { mediaId, status: 'error', error: (e as Error).message });
       throw e;
     } finally {
       this.analyzing.delete(mediaId);
+    }
+  }
+
+  /** Note in .cache/faces that this process is finding faces for the media, until the job ends. Returns the job's token. */
+  private markFacesPending(mediaId: string): string {
+    const job = `${mediaId}-${newStepId()}`;
+    liveFaceJobs.add(job);
+    mkdirSync(join(this.paths.cache, 'faces'), { recursive: true });
+    writeFileSync(this.paths.facesPending(mediaId), JSON.stringify({ pid: process.pid, at: Date.now(), job }));
+    return job;
+  }
+
+  private readFacesMarker(mediaId: string): { pid: number; at: number; job?: string } | null {
+    try {
+      const m = JSON.parse(readFileSync(this.paths.facesPending(mediaId), 'utf8')) as { pid?: unknown; at?: unknown; job?: unknown };
+      return typeof m.pid === 'number' && typeof m.at === 'number' ? { pid: m.pid, at: m.at, job: typeof m.job === 'string' ? m.job : undefined } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether a running job, in another process or another store of this one, is finding faces for this media. */
+  private facesPendingElsewhere(mediaId: string): boolean {
+    const m = this.readFacesMarker(mediaId);
+    if (!m || Date.now() - m.at > FACES_MARKER_MAX_AGE_MS) return false;
+    return m.pid === process.pid ? !!m.job && liveFaceJobs.has(m.job) : processAlive(m.pid);
+  }
+
+  /** The job ended: remove its marker, unless a newer job has written its own. `keepFile` leaves it for the next open. */
+  private async endFacesPending(mediaId: string, job: string, keepFile = false) {
+    liveFaceJobs.delete(job);
+    if (keepFile || this.readFacesMarker(mediaId)?.job !== job) return;
+    await rm(this.paths.facesPending(mediaId), { force: true }).catch(() => undefined);
+  }
+
+  /** Find the faces for one media asset and publish them. Never rejects: a failure is a warning. */
+  private startFaces(asset: MediaAsset, token: string): Promise<Faces | undefined> {
+    const running = this.faceJobs.get(asset.id);
+    const job = (async (): Promise<Faces | undefined> => {
+      await running?.catch(() => undefined);
+      let faces: Faces | undefined;
+      let warning: string | undefined;
+      try {
+        faces = await detectFaces(this, asset, this.renderHost);
+      } catch (e) {
+        // closing the project stops the browser: leave the marker, so the next open finishes the job
+        if (this.closed) {
+          await this.endFacesPending(asset.id, token, true);
+          return undefined;
+        }
+        warning = `Face detection skipped: ${(e as Error).message.split('\n')[0]}`;
+        console.warn(`[lynk] ${asset.name}: ${warning}`);
+      }
+      const cur = this.analysis[asset.id];
+      try {
+        if (cur) {
+          const next: Analysis = { ...cur, warnings: (cur.warnings ?? []).filter((w) => !w.startsWith('Face detection')) };
+          if (faces) next.faces = faces;
+          else delete next.faces;
+          if (warning) next.warnings!.push(warning);
+          if (!next.warnings!.length) delete next.warnings;
+          await writeAtomic(this.paths.analysis(asset.id), JSON.stringify(next, null, 2));
+          this.analysis[asset.id] = next;
+        }
+      } catch (e) {
+        console.warn(`[lynk] ${asset.name}: could not save the faces: ${(e as Error).message}`);
+      } finally {
+        await this.endFacesPending(asset.id, token);
+      }
+      if (!this.closed) this.emit('analysis', { mediaId: asset.id, status: 'faces' });
+      return faces;
+    })();
+    this.faceJobs.set(asset.id, job);
+    void job.finally(() => { if (this.faceJobs.get(asset.id) === job) this.faceJobs.delete(asset.id); });
+    return job;
+  }
+
+  /**
+   * The faces of a media asset, once they exist. Resolves with undefined, and never hangs, when there are
+   * none: detection is off, failed, or the media has no picture. Faces this store is finding are awaited;
+   * faces another process is finding (its marker in .cache/faces) are read from disk once it has written
+   * them, waiting at most FACES_WAIT_MS.
+   */
+  async faces(mediaId: string): Promise<Faces | undefined> {
+    const job = this.faceJobs.get(mediaId);
+    if (job) return job;
+    if (this.analysis[mediaId]?.faces) return this.analysis[mediaId].faces;
+    const deadline = Date.now() + FACES_WAIT_MS;
+    for (;;) {
+      // the marker first: a process removes it after it has written the faces
+      const pending = this.facesPendingElsewhere(mediaId);
+      try {
+        const a = AnalysisSchema.parse(JSON.parse(await readFile(this.paths.analysis(mediaId), 'utf8')));
+        if (a.faces) {
+          this.analysis[mediaId] = a;
+          return a.faces;
+        }
+      } catch { /* not analysed (yet) */ }
+      if (!pending || this.closed) return undefined;
+      if (Date.now() > deadline) {
+        console.warn(`[lynk] faces for ${mediaId} are still being found by another process; going on without them`);
+        return undefined;
+      }
+      await sleep(250);
+    }
+  }
+
+  /** Wait for the faces the ops read, for media whose faces are still being found; null when the ops read none. */
+  private facesFor(ops: readonly (Op | OpInput)[]): Promise<unknown> | null {
+    const needs = ops.map(clipsNeedingFaces).filter((x) => x !== null);
+    if (!needs.length) return null;
+    const clipMedia = new Map<string, string>();
+    for (const t of this.project.tracks) for (const c of t.clips) if ('mediaId' in c) clipMedia.set(c.id, c.mediaId);
+    for (const op of ops as { op?: unknown; clip?: { id?: unknown; mediaId?: unknown } }[]) {
+      if (op.op === 'clip.add' && typeof op.clip?.id === 'string' && typeof op.clip.mediaId === 'string') clipMedia.set(op.clip.id, op.clip.mediaId);
+    }
+    const ids = new Set<string>();
+    for (const n of needs) {
+      const known = n === 'track' ? [] : n.map((c) => clipMedia.get(c));
+      // a clip it cannot tell (a whole track, a clip added without an id): every picture in the project
+      if (n === 'track' || known.some((m) => m === undefined)) for (const m of this.project.media) if (m.kind === 'video' || m.kind === 'image') ids.add(m.id);
+      for (const m of known) if (m) ids.add(m);
+    }
+    return Promise.all([...ids].map((id) => this.faces(id)));
+  }
+
+  /**
+   * Finish face detection a stopped process left unfinished (its marker is still in .cache/faces). The
+   * studio server calls this when it opens a project.
+   */
+  resumeFaces() {
+    if (process.env.LYNK_FACES === '0') return;
+    let files: string[] = [];
+    try {
+      files = readdirSync(join(this.paths.cache, 'faces'));
+    } catch {
+      return;
+    }
+    for (const f of files) {
+      const id = f.replace(/\.pending$/, '');
+      if (f === id || this.faceJobs.has(id) || this.facesPendingElsewhere(id)) continue;
+      const asset = this.project.media.find((m) => m.id === id);
+      if (!asset || !this.analysis[id] || this.analysis[id].faces) {
+        rmSync(this.paths.facesPending(id), { force: true });
+        continue;
+      }
+      void this.startFaces(asset, this.markFacesPending(id));
     }
   }
 
@@ -608,6 +820,7 @@ export class ProjectStore extends EventEmitter {
   }
 
   close() {
+    this.closed = true;
     this.watcher?.close();
     this.watcher = null;
     this.cacheWatcher?.close();

@@ -64,7 +64,9 @@ The studio server for the open project runs in its own process (an Electron util
 
 Local transcription uses whisper.cpp. The model is downloaded once, the first time you transcribe, into `%APPDATA%\Lynk Motion\whisper-models` (`LYNK_WHISPER_MODELS`): `base.en` for English and `base` for other languages, about 150 MB each. Pass `--model small` or another whisper.cpp model name to `lynk transcribe` for a different one. The API providers (OpenAI, Deepgram, ElevenLabs) work as described in the README, with their keys set as environment variables.
 
-Face detection runs offline too. The model and its WebAssembly files ship inside `studio\mediapipe`, and the bundled Chromium runs them on import; no files are downloaded and no frames leave the machine. Set `LYNK_FACES=0` to skip it.
+Files you drop on the studio, or choose with **Media importeren**, are not uploaded to the server process: the app passes their paths, and the server copies them into the project's `media` folder (on APFS a clone, which takes no time and no extra disk space), so the project folder stays complete on its own. At most two files are analysed at once; the others wait their turn.
+
+The preview, filmstrip and waveform of an imported video come first. Face detection follows in the background, so faces show up a little later; an AI agent that reframes on a face waits for them. It runs offline too: the model and its WebAssembly files ship inside `studio\mediapipe`, and the bundled Chromium runs them on the graphics card (Metal on a Mac, Direct3D 11 on Windows), or on the processor when the graphics card cannot. No files are downloaded and no frames leave the machine.
 
 ## Connecting an AI agent
 

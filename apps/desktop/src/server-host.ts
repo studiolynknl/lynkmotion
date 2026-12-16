@@ -3,7 +3,7 @@
  * process, see server-process.ts) so analysis, export and file work never hold up the window.
  * No Electron import: main passes `utilityProcess.fork`, tests pass a stand-in.
  */
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import type { AgentConfig } from './agent.ts';
 
 /** Messages from main to the server process. */
@@ -11,10 +11,28 @@ export type ToServer =
   /** API keys for the in-app assistant. Kept in the server process's memory only, never logged. */
   | { type: 'keys'; keys: { claude?: string; chatgpt?: string } }
   /** Close the project and exit. */
-  | { type: 'stop' };
+  | { type: 'stop' }
+  /**
+   * Import files she dropped on the studio, by their paths (no upload). Main sends only paths the
+   * studio window's preload got from Electron for real dropped files; the server answers with `imported`.
+   */
+  | { type: 'import'; id: number; paths: string[] };
 
 /** Messages from the server process to main. */
-export type FromServer = { type: 'ready'; url: string; name: string } | { type: 'error'; message: string };
+export type FromServer =
+  | { type: 'ready'; url: string; name: string }
+  | { type: 'error'; message: string }
+  /** The import `id` is in the project (its analysis follows), or failed with `error`. */
+  | { type: 'imported'; id: number; error?: string };
+
+/** The most files one drop may import. */
+export const MAX_IMPORT_FILES = 200;
+
+/** The paths of an import as the page sent them: 1 to MAX_IMPORT_FILES absolute paths, or null. */
+export function importPaths(raw: unknown): string[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_IMPORT_FILES) return null;
+  return raw.every((p) => typeof p === 'string' && p.length > 0 && p.length < 4096 && isAbsolute(p)) ? raw as string[] : null;
+}
 
 /** What the server process reads from LYNK_SERVER_CONFIG. Paths and the agent config only: no secrets in the environment. */
 export interface ServerConfig {
@@ -50,6 +68,8 @@ export interface ServerProcess {
   /** Ask the server to close the project and exit; kill it when it has not exited after the stop cap. */
   stop(): Promise<void>;
   send(msg: ToServer): void;
+  /** Import files by path in the server process; resolves once they are in the project. */
+  importFiles(paths: string[]): Promise<void>;
   on(ev: 'message', fn: (m: FromServer) => void): void;
   /** The process ended: after stop(), or on its own (a crash). */
   on(ev: 'exit', fn: (code: number | null) => void): void;
@@ -93,12 +113,24 @@ export function startServerProcess(dir: string, opts: StartOptions): Promise<Ser
   const exitWaiters: (() => void)[] = [];
   const messageFns: ((m: FromServer) => void)[] = [];
   const exitFns: ((code: number | null) => void)[] = [];
+  /** Imports sent to the server process and not answered yet. */
+  const imports = new Map<number, { resolve: () => void; reject: (e: Error) => void }>();
+  let importSeq = 0;
   child.on('message', (m: FromServer) => {
+    if (m?.type === 'imported') {
+      const p = imports.get(m.id);
+      imports.delete(m.id);
+      if (m.error) p?.reject(new Error(m.error));
+      else p?.resolve();
+      return;
+    }
     for (const fn of messageFns) fn(m);
   });
   child.on('exit', (code) => {
     exited = true;
     exitCode = code;
+    for (const p of imports.values()) p.reject(new Error('The studio server stopped before the import was done.'));
+    imports.clear();
     for (const w of exitWaiters.splice(0)) w();
     for (const fn of exitFns) fn(code);
   });
@@ -150,6 +182,12 @@ export function startServerProcess(dir: string, opts: StartOptions): Promise<Ser
         send: (msg) => {
           if (!exited) child.postMessage(msg);
         },
+        importFiles: (paths) => new Promise<void>((resolveImport, rejectImport) => {
+          if (exited) return rejectImport(new Error('The studio server stopped before the import was done.'));
+          const id = ++importSeq;
+          imports.set(id, { resolve: resolveImport, reject: rejectImport });
+          child.postMessage({ type: 'import', id, paths } satisfies ToServer);
+        }),
         on: (ev: 'message' | 'exit', fn: (arg: never) => void) => {
           if (ev === 'message') messageFns.push(fn as (m: FromServer) => void);
           else exitFns.push(fn as (code: number | null) => void);

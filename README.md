@@ -137,7 +137,7 @@ The cap scales with resolution and frame rate. `--target-size 15` runs a two-pas
 
 `LYNK_TRANSCRIBE_PROVIDER` picks the default transcription provider. Media is only sent to a provider when you ask for transcription or cut-out with it.
 
-Face detection needs no provider or key. It runs MediaPipe's face detector (Apache-2.0, bundled with the studio build) in the same headless Chromium that renders exports, on sampled frames: four a second for media up to two minutes, two a second up to ten minutes, one a second beyond that. It runs next to exports rather than queuing behind them. Set `LYNK_FACES=0` to turn it off.
+Face detection needs no provider or key. It runs MediaPipe's face detector (Apache-2.0, bundled with the studio build) in headless Chromium, on sampled frames: two a second for media up to ten minutes, one a second beyond that. In the studio it runs in the background after the rest of the analysis, so the preview comes first; `lynk import` and `import_media` wait for it, and `clip.reframe` and `layout.apply` wait for faces that are still being found. It uses the GPU on macOS (Metal) and Windows (Direct3D 11) and SwiftShader elsewhere, and runs next to exports rather than queuing behind them. Set `LYNK_FACES=0` to turn it off.
 
 ## Repository layout
 

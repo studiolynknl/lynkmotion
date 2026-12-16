@@ -17,7 +17,7 @@ import { windowOptions } from './window.ts';
 import { TEST_FLAG } from './bridge.ts';
 import { projectName, recentCards, startStrings, welcomeLang, welcomeStrings, type FirstFrame } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
-import { startServerProcess, type ServerProcess } from './server-host.ts';
+import { importPaths, startServerProcess, type ServerProcess } from './server-host.ts';
 
 const HERE = import.meta.dirname;
 const GITHUB = 'https://github.com/studiolynknl/lynkmotion';
@@ -306,6 +306,11 @@ function trusted(e: IpcMainInvokeEvent): boolean {
   return url.startsWith('file:') || (!!server && url.startsWith(server.url));
 }
 
+/** IPC from the studio of the open project only (not the welcome screen). */
+function fromStudio(e: IpcMainInvokeEvent): boolean {
+  return !!server && (e.senderFrame?.url ?? '').startsWith(server.url);
+}
+
 type Answer = { ok: true } | { ok: false; canceled?: boolean; error?: string };
 
 async function answer(e: IpcMainInvokeEvent, fn: () => Promise<boolean | void>): Promise<Answer> {
@@ -341,6 +346,19 @@ function registerIpc() {
     if (!trusted(e) || !server || typeof file !== 'string' || !insideFolder(server.dir, file)) return false;
     shell.showItemInFolder(resolve(file));
     return true;
+  });
+  // files she dropped on the studio, imported by path in the server process (no upload)
+  ipcMain.handle('lynk:import', async (e, raw: unknown): Promise<Answer> => {
+    const paths = importPaths(raw);
+    const s = server;
+    if (!fromStudio(e) || !paths || !s) return { ok: false, error: 'Not allowed.' };
+    try {
+      await s.importFiles(paths);
+      return { ok: true };
+    } catch (err) {
+      log(`import failed: ${(err as Error).message}`);
+      return { ok: false, error: (err as Error).message };
+    }
   });
   ipcMain.handle('lynk:get-auto-update', (e) => (trusted(e) ? loadSettings(userData).autoUpdate : null));
   ipcMain.handle('lynk:get-prefs', (e) => (trusted(e) ? loadSettings(userData).prefs : null));

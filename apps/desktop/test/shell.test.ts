@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ProjectStore } from '@lynkmotion/engine';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
-import { startServerProcess, type Fork } from '../src/server-host.ts';
+import { importPaths, startServerProcess, type Fork } from '../src/server-host.ts';
 import { addRecent, loadSettings, removeRecent } from '../src/settings.ts';
 import { lynkCommand, toolEnv } from '../src/paths.ts';
 import { platformMenu } from '../src/menu.ts';
@@ -420,6 +420,35 @@ describe('studio server process', () => {
     expect(output.join('\n')).not.toContain('SENTINEL');
   });
 
+  it.runIf(process.platform !== 'win32')('imports a dropped file by its path in the server process, without an upload', async () => {
+    const dir = join(tempDir(), 'Drop');
+    mkdirSync(dir);
+    (await ProjectStore.init(dir, { name: 'Drop' })).close();
+    const src = join(tempDir(), 'Vakantie 2026.mp4');
+    writeFileSync(src, readFileSync(testMedia().talk));
+    const server = await startServerProcess(dir, { fork: nodeFork, entry: join(SRC, 'server-process.ts'), env: process.env as Record<string, string>, agentConfig, currentProjectFile: join(tempDir(), 'c.json') });
+    try {
+      await server.importFiles([src]);
+      const state = await (await fetch(`${server.url}/api/state`)).json() as { project: { media: { name: string; path: string }[] } };
+      expect(state.project.media.map((m) => [m.name, m.path])).toEqual([['Vakantie-2026.mp4', 'media/Vakantie-2026.mp4']]);
+      // a copy: the project stays self-contained and her file stays where it was
+      expect(readFileSync(join(dir, 'media', 'Vakantie-2026.mp4')).equals(readFileSync(src))).toBe(true);
+      await expect(server.importFiles([join(dir, 'weg.mp4')])).rejects.toThrow(/not found/i);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it('accepts only a short list of absolute paths to import', () => {
+    const abs = process.platform === 'win32' ? 'C:\\Users\\lars\\clip.mp4' : '/Users/lars/clip.mp4';
+    expect(importPaths([abs])).toEqual([abs]);
+    expect(importPaths([])).toBeNull();
+    expect(importPaths('/Users/lars/clip.mp4')).toBeNull();
+    expect(importPaths(['clip.mp4'])).toBeNull();
+    expect(importPaths([abs, 42])).toBeNull();
+    expect(importPaths(Array.from({ length: 201 }, () => abs))).toBeNull();
+  });
+
   it('creates a new project in the server process', async () => {
     const dir = join(tempDir(), 'Nieuwe reel');
     const server = await startServerProcess(dir, { fork: nodeFork, entry: join(SRC, 'server-process.ts'), env: process.env as Record<string, string>, agentConfig, currentProjectFile: join(tempDir(), 'c.json'), create: { name: 'Nieuwe reel' } });
@@ -453,6 +482,25 @@ describe('studio server process', () => {
     const started = startServerProcess(tempDir(), { fork: () => child, entry: 'x', env: {}, agentConfig, currentProjectFile: 'c.json' });
     child.emit('exit', 1);
     await expect(started).rejects.toThrow(/stopped/i);
+  });
+
+  it('forwards an import by path to the server process and answers when it is done', async () => {
+    const child = fakeChild();
+    const started = startServerProcess(tempDir(), { fork: () => child, entry: 'x', env: {}, agentConfig, currentProjectFile: 'c.json' });
+    child.emit('message', { type: 'ready', url: 'http://127.0.0.1:1', name: 'P' });
+    const server = await started;
+    const ok = server.importFiles(['/a.mp4', '/b.mp4']);
+    const bad = server.importFiles(['/c.mp4']);
+    const [m1, m2] = child.sent as { type: string; id: number; paths: string[] }[];
+    expect([m1, m2].map((m) => [m.type, m.paths])).toEqual([['import', ['/a.mp4', '/b.mp4']], ['import', ['/c.mp4']]]);
+    child.emit('message', { type: 'imported', id: m2.id, error: 'Cannot read /c.mp4' });
+    child.emit('message', { type: 'imported', id: m1.id });
+    await expect(ok).resolves.toBeUndefined();
+    await expect(bad).rejects.toThrow('Cannot read /c.mp4');
+    // the process ends while an import is under way: the import fails instead of hanging
+    const lost = server.importFiles(['/d.mp4']);
+    child.emit('exit', 1);
+    await expect(lost).rejects.toThrow(/stopped/i);
   });
 
   it('asks the server process to stop, and kills it when it does not exit in time', async () => {

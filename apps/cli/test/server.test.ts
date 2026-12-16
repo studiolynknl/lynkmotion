@@ -9,7 +9,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
-import { defaultAgentConfig, startStudioServer } from '../src/server.ts';
+import { defaultAgentConfig, fifo, startStudioServer } from '../src/server.ts';
 
 afterAll(async () => { await closeRenderers(); });
 
@@ -108,6 +108,145 @@ describe('studio server', () => {
       const r = await reply;
       expect(r.ok).toBe(true);
       expect(readFileSync(join(dir, r.asset.path)).equals(file)).toBe(true);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('an uploaded file is moved, not copied', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, {});
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const file = readFileSync(testMedia().talk);
+      const { hostname, port } = new URL(srv.url);
+      const req = httpRequest({ hostname, port, path: '/api/import', method: 'POST', headers: { 'x-filename': 'talk.mp4', 'content-length': file.length } });
+      const reply = new Promise<{ ok: boolean; asset: { id: string; path: string } }>((resolve, reject) => {
+        req.on('response', (res) => { let b = ''; res.on('data', (d) => (b += d)).on('end', () => resolve(JSON.parse(b))); });
+        req.on('error', reject);
+      });
+      req.write(file.subarray(0, 1000));
+      // the upload's temporary file, while it arrives
+      const tmp = join(dir, '.cache', 'tmp');
+      let upload: string | undefined;
+      for (let i = 0; i < 100 && !upload; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+        const f = existsSync(tmp) ? readdirSync(tmp, { recursive: true, withFileTypes: true }).find((e) => e.isFile()) : undefined;
+        if (f) upload = join(f.parentPath, f.name);
+      }
+      const ino = statSync(upload!).ino;
+      req.end(file.subarray(1000));
+      const r = await reply;
+      expect(r.ok).toBe(true);
+      // the same file, renamed into media/
+      expect(statSync(join(dir, r.asset.path)).ino).toBe(ino);
+      expect(readFileSync(join(dir, r.asset.path)).equals(file)).toBe(true);
+      await expect.poll(() => readdirSync(tmp)).toEqual([]);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('a cancelled upload leaves nothing behind, and the next import still runs', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, {});
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const file = readFileSync(testMedia().talk);
+      const { hostname, port } = new URL(srv.url);
+      const req = httpRequest({ hostname, port, path: '/api/import', method: 'POST', headers: { 'x-filename': 'talk.mp4', 'content-length': file.length } });
+      req.on('error', () => undefined);
+      req.write(file.subarray(0, 1000));
+      const tmp = join(dir, '.cache', 'tmp');
+      await expect.poll(() => existsSync(tmp) && readdirSync(tmp).length).toBe(1);
+      req.destroy();
+      await expect.poll(() => readdirSync(tmp)).toEqual([]);
+      expect(srv.store.project.media).toEqual([]);
+      expect(existsSync(join(dir, 'media')) ? readdirSync(join(dir, 'media')) : []).toEqual([]);
+      const r = await fetch(`${srv.url}/api/import`, { method: 'POST', headers: { 'x-filename': 'talk.mp4' }, body: file });
+      expect(r.status).toBe(200);
+      await expect.poll(() => Object.keys(srv.store.analysis).length, { timeout: 30_000 }).toBe(1);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('the analysis queue goes on after a failed job, in order, and refuses waiting jobs when the project closes', async () => {
+    const q = fifo(2);
+    const started: number[] = [];
+    const gates: (() => void)[] = [];
+    const job = (n: number, fail = false) => q.run(() => new Promise<number>((resolve, reject) => {
+      started.push(n);
+      gates[n] = () => (fail ? reject(new Error(`job ${n} failed`)) : resolve(n));
+    }));
+    const runs = [job(0, true), job(1), job(2), job(3), job(4)];
+    await new Promise((r) => setTimeout(r, 10));
+    expect(started).toEqual([0, 1]);
+    gates[0]();
+    await expect(runs[0]).rejects.toThrow('job 0 failed');
+    expect(started).toEqual([0, 1, 2]);
+    gates[1]();
+    await expect(runs[1]).resolves.toBe(1);
+    expect(started).toEqual([0, 1, 2, 3]);
+    q.clear('closed');
+    await expect(runs[4]).rejects.toThrow('closed');
+    gates[2]();
+    gates[3]();
+    await expect(Promise.all([runs[2], runs[3]])).resolves.toEqual([2, 3]);
+    expect(started).toEqual([0, 1, 2, 3]);
+  });
+
+  it('five dropped files run at most two analyses at once', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, {});
+    const srv = await startStudioServer({ dir, port: 0 });
+    const store = srv.store;
+    let active = 0;
+    let most = 0;
+    const analyze = store.analyze.bind(store);
+    store.analyze = async (...args: Parameters<typeof analyze>) => {
+      most = Math.max(most, ++active);
+      try {
+        return await analyze(...args);
+      } finally {
+        active--;
+      }
+    };
+    try {
+      const body = readFileSync(testMedia().talk);
+      const ids: string[] = [];
+      for (let i = 0; i < 5; i++) {
+        const r = await fetch(`${srv.url}/api/import`, { method: 'POST', headers: { 'x-filename': `clip-${i}.mp4` }, body });
+        expect(r.status).toBe(200);
+        ids.push((await r.json() as { asset: { id: string } }).asset.id);
+      }
+      // waiting ones show as analysing in the studio, as before
+      const state = await (await fetch(`${srv.url}/api/state`)).json() as { analyzing: string[]; analysis: Record<string, unknown> };
+      for (const id of ids) expect(state.analyzing.includes(id) || !!state.analysis[id], id).toBe(true);
+      await expect.poll(() => ids.filter((id) => store.analysis[id]).length, { timeout: 60_000 }).toBe(5);
+      expect(most).toBe(2);
+      expect(store.analyzing.size).toBe(0);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('imports files by path (the desktop app\'s drop) through the same queue, as a copy in media/', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, {});
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const src = join(tempDir(), 'Mijn clip.mp4');
+      writeFileSync(src, readFileSync(testMedia().talk));
+      const assets = await srv.importFiles([src]);
+      expect(assets).toHaveLength(1);
+      expect(assets[0].path).toBe('media/Mijn-clip.mp4');
+      // named as the upload of that file is
+      expect(assets[0].name).toBe('Mijn-clip.mp4');
+      expect(existsSync(src)).toBe(true);
+      await expect.poll(() => !!srv.store.analysis[assets[0].id], { timeout: 30_000 }).toBe(true);
+      expect(existsSync(srv.store.paths.proxy(assets[0].id))).toBe(true);
+      await expect(srv.importFiles([join(dir, 'nope.mp4')])).rejects.toThrow(/not found/i);
     } finally {
       await srv.close();
     }

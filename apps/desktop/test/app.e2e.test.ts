@@ -355,6 +355,28 @@ describe('studio server process', () => {
     }
   }, 300_000);
 
+  it('imports a chosen or dropped file by its path, without uploading it', async () => {
+    const dir = await emptyProject('Op pad');
+    const clip = join(tempDir(), 'Mijn clip.mp4');
+    writeFileSync(clip, readFileSync(testMedia().talk));
+    const { app, page, errors } = await launch(withRecent([dir]), {}, 'nl');
+    const uploads: string[] = [];
+    page.on('request', (r) => { if (r.url().includes('/api/import')) uploads.push(r.url()); });
+    try {
+      await page.locator('[data-testid=recent-item]', { hasText: 'Op pad' }).click();
+      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      await page.setInputFiles('[data-testid=waiting-file-input]', clip);
+      await page.locator('.drop-added', { hasText: '1 bestand toegevoegd' }).waitFor({ timeout: 30_000 });
+      const s = await page.evaluate(() => fetch('/api/state').then((r) => r.json())) as { project: { media: { name: string; path: string }[] } };
+      expect(s.project.media.map((m) => [m.name, m.path])).toEqual([['Mijn-clip.mp4', 'media/Mijn-clip.mp4']]);
+      expect(uploads).toEqual([]);
+      expect(existsSync(clip)).toBe(true);
+      expect(errors).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+
   it('runs the studio server in a utility process, and goes back to the start screen with a message when it crashes', async () => {
     const dir = await emptyProject('Breekbaar');
     const { app, page } = await launch(withRecent([dir]), {}, 'nl');

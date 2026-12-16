@@ -72,7 +72,10 @@ program.command('analyze')
     const ids = mediaId ? [mediaId] : store.project.media.map((m) => m.id);
     const faces = o.faces === true ? 'only' : o.faces === false ? false : undefined;
     for (const id of ids) {
-      const a = await store.analyze(id, { faces });
+      await store.analyze(id, { faces });
+      // faces follow the rest of the analysis; the command reports them, as before
+      await store.faces(id);
+      const a = store.analysis[id];
       const n = a.faces ? Math.max(0, ...a.faces.frames.map((f) => f.faces.length)) : undefined;
       console.log(`${id}: ${a.silences.length} silences, ${a.scenes.length} scene changes${a.loudness ? `, ${a.loudness.integrated.toFixed(1)} LUFS` : ''}${n !== undefined ? `, up to ${n} face${n === 1 ? '' : 's'}` : ''}`);
       for (const w of a.warnings ?? []) console.log(`  ! ${w}`);

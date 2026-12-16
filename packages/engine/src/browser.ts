@@ -10,6 +10,48 @@ const workerBrowsers: Promise<Browser>[] = [];
 
 const CHROMIUM_ARGS = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required'];
 
+/**
+ * Chromium flags for face detection. MediaPipe runs on WebGL: on the Mac's Metal and on Windows'
+ * Direct3D 11 that is the GPU; elsewhere, and once the GPU has failed, SwiftShader on the CPU (the
+ * render browser's flags). Rendering keeps SwiftShader everywhere, so frames and exports do not change.
+ */
+export function faceChromiumArgs(platform: NodeJS.Platform, opts: { gpuFailed?: boolean } = {}): string[] {
+  const angle = opts.gpuFailed ? undefined : platform === 'darwin' ? 'metal' : platform === 'win32' ? 'd3d11' : undefined;
+  if (!angle) return CHROMIUM_ARGS;
+  return ['--use-gl=angle', `--use-angle=${angle}`, '--ignore-gpu-blocklist', '--disable-dev-shm-usage'];
+}
+
+let faceGpuFailed = false;
+let faceBrowserPromise: Promise<Browser> | null = null;
+
+/**
+ * The browser face detection runs in. On SwiftShader it is the render browser; with a GPU it is a
+ * browser of its own, so the render browser keeps its flags. `gpu` says which one it is.
+ */
+export async function getFaceBrowser(): Promise<{ browser: Browser; gpu: boolean }> {
+  const args = faceChromiumArgs(process.platform, { gpuFailed: faceGpuFailed });
+  if (args === CHROMIUM_ARGS) return { browser: await getBrowser(), gpu: false };
+  faceBrowserPromise ??= chromium.launch({ headless: true, executablePath: process.env.LYNK_CHROMIUM_PATH || undefined, args });
+  try {
+    return { browser: await faceBrowserPromise, gpu: true };
+  } catch (e) {
+    faceGpuFailed = true;
+    faceBrowserPromise = null;
+    console.warn(`[lynk] face detection: Chromium did not start on the GPU (${(e as Error).message.split('\n')[0]}); using SwiftShader`);
+    return { browser: await getBrowser(), gpu: false };
+  }
+}
+
+/** The GPU could not run face detection (no WebGL, or the detector did not start): use SwiftShader from now on. */
+export async function faceGpuFailedNow(reason: string) {
+  if (faceGpuFailed) return;
+  faceGpuFailed = true;
+  console.warn(`[lynk] face detection: the GPU did not work (${reason}); using SwiftShader`);
+  const b = faceBrowserPromise;
+  faceBrowserPromise = null;
+  try { await (await b)?.close(); } catch { /* already gone */ }
+}
+
 export async function getBrowser(): Promise<Browser> {
   if (!browserPromise) {
     browserPromise = launch().catch((e) => {
@@ -121,6 +163,11 @@ export async function closeRenderers() {
     } catch { /* ignore */ }
   }
   sessions.clear();
+  if (faceBrowserPromise) {
+    const b = faceBrowserPromise;
+    faceBrowserPromise = null;
+    try { await (await b).close(); } catch { /* ignore */ }
+  }
   for (const b of workerBrowsers.splice(0)) {
     try { await (await b).close(); } catch { /* ignore */ }
   }

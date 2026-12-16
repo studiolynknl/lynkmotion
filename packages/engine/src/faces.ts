@@ -1,34 +1,95 @@
 /**
  * Face detection as an analysis step: frames sampled from the proxy (or the image), detected by
- * MediaPipe in faces.html, on its own page in the engine's headless Chromium session. It does not
- * take a turn in the project's render queue, so exports and stills never wait for it.
+ * MediaPipe in faces.html. It runs after the rest of the analysis is out (the store starts it), on a
+ * page of its own that stays open for the project, served by the studio's routes when the studio runs.
+ * It does not take a turn in the project's render queue, so exports and stills never wait for it.
+ * On macOS and Windows the page runs on the GPU (see faceChromiumArgs), elsewhere on SwiftShader.
  * It only writes analysis data; reframing happens through ops (`clip.reframe`, `layout.apply`).
  */
 import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Page } from 'playwright-core';
 import { sourceDisplaySize, type Analysis, type MediaAsset } from '@lynkmotion/core';
-import { cleanEvalError, getRenderSession } from './browser.ts';
+import { cleanEvalError, faceGpuFailedNow, getFaceBrowser, getRenderSession } from './browser.ts';
 import { ffmpeg } from './ffmpeg.ts';
+import type { RenderRoutes } from './http/render-routes.ts';
 import type { ProjectStore } from './store.ts';
 
-export const FACE_SAMPLE_RATE = 4;
+export const FACE_SAMPLE_RATE = 2;
 
-/**
- * Detection frames per second for media of `duration` seconds: 4 for clips up to 2 minutes,
- * 2 up to 10 minutes, 1 beyond (a podcast hour is 3600 frames, about 4 minutes of detection).
- */
+/** Detection frames per second for media of `duration` seconds: 2 up to 10 minutes, 1 beyond (a podcast hour is 3600 frames). */
 export function faceSampleRate(duration: number): number {
-  if (duration <= 120) return FACE_SAMPLE_RATE;
-  return duration <= 600 ? 2 : 1;
+  return duration <= 600 ? FACE_SAMPLE_RATE : 1;
 }
 const BATCH = 32;
 
 type PageFace = { x: number; y: number; w: number; h: number; score: number };
 type FacesWindow = { lynkFaces: { model: string; detect(j: string[]): Promise<PageFace[][]> }; lynkFacesReady?: boolean; lynkFacesError?: string };
 
-export async function detectFaces(store: ProjectStore, asset: MediaAsset): Promise<NonNullable<Analysis['faces']>> {
+/** One open faces page per project, and its jobs one at a time. */
+const pages = new WeakMap<ProjectStore, Promise<Page>>();
+const queues = new WeakMap<ProjectStore, Promise<unknown>>();
+
+async function loadFacesPage(page: Page, baseUrl: string) {
+  await page.goto(`${baseUrl}/faces.html`);
+  await page.waitForFunction('window.lynkFacesReady === true || typeof window.lynkFacesError === "string"', null, { timeout: 60_000 });
+  const error = await page.evaluate(() => (window as unknown as FacesWindow).lynkFacesError);
+  if (error) throw new Error(`the face detector did not start: ${error}`);
+}
+
+async function openFacesPage(store: ProjectStore, host?: { routes: RenderRoutes; baseUrl: string }): Promise<Page> {
+  const s = await getRenderSession(store, host);
+  const { browser, gpu } = await getFaceBrowser();
+  if (gpu) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      // MediaPipe needs WebGL; without it the GPU is no use here
+      const webgl = await page.evaluate(() => !!document.createElement('canvas').getContext('webgl2'));
+      if (!webgl) throw new Error('no WebGL context');
+      await loadFacesPage(page, s.baseUrl);
+      return page;
+    } catch (e) {
+      await context.close().catch(() => undefined);
+      await faceGpuFailedNow((e as Error).message.split('\n')[0]);
+      return openFacesPage(store, host);
+    }
+  }
+  const page = await s.page.context().newPage();
+  try {
+    await loadFacesPage(page, s.baseUrl);
+  } catch (e) {
+    await page.close().catch(() => undefined);
+    throw e;
+  }
+  return page;
+}
+
+/** The project's faces page, opened on first use and reused after. */
+async function facesPage(store: ProjectStore, host?: { routes: RenderRoutes; baseUrl: string }): Promise<Page> {
+  let p = pages.get(store);
+  if (p) {
+    const page = await p.catch(() => null);
+    if (page && !page.isClosed()) return page;
+  }
+  p = openFacesPage(store, host);
+  pages.set(store, p);
+  return p;
+}
+
+/**
+ * Faces in a video (sampled, see faceSampleRate) or an image. `host` is the studio server's routes,
+ * so no second server is started for the page; without it the render session starts its own.
+ */
+export function detectFaces(store: ProjectStore, asset: MediaAsset, host?: { routes: RenderRoutes; baseUrl: string }): Promise<NonNullable<Analysis['faces']>> {
+  const run = (queues.get(store) ?? Promise.resolve()).then(() => detect(store, asset, host), () => detect(store, asset, host));
+  queues.set(store, run.catch(() => undefined));
+  return run;
+}
+
+async function detect(store: ProjectStore, asset: MediaAsset, host?: { routes: RenderRoutes; baseUrl: string }): Promise<NonNullable<Analysis['faces']>> {
   if (asset.kind !== 'video' && asset.kind !== 'image') throw new Error(`Media ${asset.id} is ${asset.kind}; faces are detected in video and images.`);
   const { width, height } = sourceDisplaySize(asset);
   const proxy = store.paths.proxy(asset.id);
@@ -41,39 +102,28 @@ export async function detectFaces(store: ProjectStore, asset: MediaAsset): Promi
     else await ffmpeg(['-y', '-i', src, '-frames:v', '1', '-vf', scale, '-q:v', '4', join(dir, '000001.jpg')]);
     const files = (await readdir(dir)).filter((f) => f.endsWith('.jpg')).sort();
     if (!files.length) throw new Error(`no frames could be extracted from ${asset.name}`);
-    const s = await getRenderSession(store);
-    {
-      const page = await s.page.context().newPage();
+    const page = await facesPage(store, host);
+    const model = await page.evaluate(() => (window as unknown as FacesWindow).lynkFaces.model);
+    const frames: NonNullable<Analysis['faces']>['frames'] = [];
+    for (let i = 0; i < files.length; i += BATCH) {
+      const batch = await Promise.all(files.slice(i, i + BATCH).map(async (f) => (await readFile(join(dir, f))).toString('base64')));
+      let found: PageFace[][];
       try {
-        await page.goto(`${s.baseUrl}/faces.html`);
-        await page.waitForFunction('window.lynkFacesReady === true || typeof window.lynkFacesError === "string"', null, { timeout: 60_000 });
-        const error = await page.evaluate(() => (window as unknown as FacesWindow).lynkFacesError);
-        if (error) throw new Error(`the face detector did not start: ${error}`);
-        const model = await page.evaluate(() => (window as unknown as FacesWindow).lynkFaces.model);
-        const frames: NonNullable<Analysis['faces']>['frames'] = [];
-        for (let i = 0; i < files.length; i += BATCH) {
-          const batch = await Promise.all(files.slice(i, i + BATCH).map(async (f) => (await readFile(join(dir, f))).toString('base64')));
-          let found: PageFace[][];
-          try {
-            found = await page.evaluate((jpegs) => (window as unknown as FacesWindow).lynkFaces.detect(jpegs), batch);
-          } catch (e) {
-            throw cleanEvalError(e);
-          }
-          found.forEach((faces, k) => {
-            frames.push({
-              t: Math.round(((i + k) / rate) * 1000) / 1000,
-              faces: faces.map((f) => ({
-                x: Math.round(f.x * width), y: Math.round(f.y * height), w: Math.round(f.w * width), h: Math.round(f.h * height),
-                score: Math.round(f.score * 1000) / 1000,
-              })),
-            });
-          });
-        }
-        return { model, sampleRate: rate, frames };
-      } finally {
-        await page.close();
+        found = await page.evaluate((jpegs) => (window as unknown as FacesWindow).lynkFaces.detect(jpegs), batch);
+      } catch (e) {
+        throw cleanEvalError(e);
       }
+      found.forEach((faces, k) => {
+        frames.push({
+          t: Math.round(((i + k) / rate) * 1000) / 1000,
+          faces: faces.map((f) => ({
+            x: Math.round(f.x * width), y: Math.round(f.y * height), w: Math.round(f.w * width), h: Math.round(f.h * height),
+            score: Math.round(f.score * 1000) / 1000,
+          })),
+        });
+      });
     }
+    return { model, sampleRate: rate, frames };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

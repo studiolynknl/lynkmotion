@@ -11,6 +11,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { basename, join, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
+import type { MediaAsset } from '@lynkmotion/core';
 import {
   ProjectStore, readBody, RenderRoutes, safeJoin, sendFile, sendJson, studioDist,
   type ChangeEvent, type ExportOptions, type ExportResult,
@@ -37,7 +38,50 @@ function limitBytes(max: number) {
 export interface StudioServer {
   url: string;
   store: ProjectStore;
+  /**
+   * Import files from this machine by path (the desktop app's drop: no upload). Each is copied (a clone
+   * where the disk can) into media/ and analysed in the same queue as uploads. Resolves once all are in
+   * the project; rejects on the first that cannot be read.
+   */
+  importFiles(paths: string[]): Promise<MediaAsset[]>;
   close(): Promise<void>;
+}
+
+/** Analyses at once: the proxy encode already uses several cores, and faces follow in the background. */
+export const ANALYSIS_CONCURRENCY = 2;
+
+/** Run jobs first come, first served, at most `limit` at a time. */
+export function fifo(limit: number) {
+  const waiting: { go: () => void; drop: (e: Error) => void }[] = [];
+  let running = 0;
+  const next = () => {
+    if (running >= limit) return;
+    const job = waiting.shift();
+    if (job) {
+      running++;
+      job.go();
+    }
+  };
+  return {
+    run<T>(fn: () => Promise<T>): Promise<T> {
+      return new Promise<T>((resolve, reject) => {
+        waiting.push({
+          go: () => {
+            fn().then(resolve, reject).finally(() => {
+              running--;
+              next();
+            });
+          },
+          drop: reject,
+        });
+        next();
+      });
+    },
+    /** Refuse the jobs that have not started. */
+    clear(reason: string) {
+      for (const job of waiting.splice(0)) job.drop(new Error(reason));
+    },
+  };
 }
 
 interface ExportJob { id: string; status: 'running' | 'done' | 'error'; stage: string; progress: number; result?: ExportResult; error?: string }
@@ -102,6 +146,21 @@ export async function startStudioServer(opts: {
   const routes = new RenderRoutes(store);
   const jobs = new Map<string, ExportJob>();
   let renderHost: RenderHost;
+  const analyses = fifo(ANALYSIS_CONCURRENCY);
+
+  /**
+   * Analyse in the queue. A waiting one shows as analysing in the studio right away, as when all ran at
+   * once; only the proxy and the analysis wait their turn (faces follow in the background).
+   */
+  const queueAnalysis = (mediaId: string) => {
+    store.analyzing.add(mediaId);
+    store.emit('analysis', { mediaId, status: 'running' });
+    return analyses.run(() => store.analyze(mediaId)).catch((e: Error) => {
+      // never started (the project closed): no longer analysing
+      if (store.analyzing.delete(mediaId)) store.emit('analysis', { mediaId, status: 'error', error: e.message });
+      throw e;
+    });
+  };
 
   const events = new WebSocketServer({ noServer: true });
   const broadcast = (msg: unknown) => {
@@ -128,7 +187,7 @@ export async function startStudioServer(opts: {
     broadcast({ type: 'change', kind: ev.kind, source: ev.source, revision: ev.revision, project: ev.project, transcripts, canUndo: store.canUndo, canRedo: store.canRedo });
   };
   const onAnalysis = (ev: { mediaId: string; status: string; error?: string }) => {
-    broadcast({ type: 'analysis', ...ev, analysis: ev.status === 'done' ? store.analysis[ev.mediaId] : undefined });
+    broadcast({ type: 'analysis', ...ev, analysis: ev.status === 'done' || ev.status === 'faces' ? store.analysis[ev.mediaId] : undefined });
   };
   store.on('change', onChange);
   store.on('analysis', onAnalysis);
@@ -191,10 +250,10 @@ export async function startStudioServer(opts: {
       try {
         // Stream to disk: phone videos are often several GB.
         await pipeline(req, limitBytes(MAX_UPLOAD), createWriteStream(tmp));
-        // her own import: 'studio', so it never counts as Claude working
-        const asset = await store.importMedia(tmp, { analyze: false, name, source: 'studio' });
+        // her own import: 'studio', so it never counts as Claude working. The upload is moved into media/, not copied.
+        const asset = await store.importMedia(tmp, { analyze: false, move: true, name, source: 'studio' });
         sendJson(res, 200, { ok: true, asset });
-        store.analyze(asset.id).catch(() => undefined);
+        queueAnalysis(asset.id).catch(() => undefined);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
@@ -202,7 +261,7 @@ export async function startStudioServer(opts: {
     }
     if (post && path === '/api/analyze') {
       const body = await jsonBody<{ mediaId: string }>(req);
-      sendJson(res, 200, { ok: true, analysis: await store.analyze(body.mediaId) });
+      sendJson(res, 200, { ok: true, analysis: await queueAnalysis(body.mediaId) });
       return true;
     }
     if (post && path === '/api/transcribe') {
@@ -311,12 +370,27 @@ export async function startStudioServer(opts: {
   const shown = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
   const url = `http://${shown.includes(':') ? `[${shown}]` : shown}:${port}`;
   renderHost = { routes, baseUrl: url };
+  // face detection loads its page from this server
+  store.renderHost = renderHost;
+  store.resumeFaces();
   if (opts.currentProjectFile) writeCurrentProject(opts.currentProjectFile, store.dir);
 
   return {
     url,
     store,
+    async importFiles(paths) {
+      const assets: MediaAsset[] = [];
+      for (const p of paths) {
+        // named as an upload of the same file would be
+        const name = basename(p).replace(/[^\w.-]+/g, '-') || 'upload.bin';
+        const asset = await store.importMedia(p, { analyze: false, name, source: 'studio' });
+        assets.push(asset);
+        queueAnalysis(asset.id).catch(() => undefined);
+      }
+      return assets;
+    },
     async close() {
+      analyses.clear('The project was closed.');
       if (opts.currentProjectFile) clearCurrentProject(opts.currentProjectFile, store.dir);
       store.off('change', onChange);
       store.off('analysis', onAnalysis);

@@ -40,6 +40,12 @@ async function stop() {
 parent.on((m) => {
   if (m?.type === 'keys') keys = { ...(typeof m.keys?.claude === 'string' ? { claude: m.keys.claude } : {}), ...(typeof m.keys?.chatgpt === 'string' ? { chatgpt: m.keys.chatgpt } : {}) };
   else if (m?.type === 'stop') void stop();
+  else if (m?.type === 'import') {
+    // by path, from the studio's drop in the app: the same import and queue as an upload, without the upload
+    const id = m.id;
+    if (!server) parent.post({ type: 'imported', id, error: 'The project is not open.' });
+    else server.importFiles(m.paths).then(() => parent.post({ type: 'imported', id }), (e: Error) => parent.post({ type: 'imported', id, error: e.message }));
+  }
 });
 
 try {

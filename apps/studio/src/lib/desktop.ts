@@ -2,7 +2,10 @@
  * The desktop app's bridge (apps/desktop/src/bridge.ts), when the studio runs inside it. In a plain
  * browser there is none and every call here reports that, so nothing depends on Electron.
  */
+import { t } from '../strings/index.ts';
+
 interface DesktopBridge {
+  importFiles?: (files: File[]) => Promise<{ ok: true } | { ok: false; error?: string; noPath?: true }>;
   info?: () => Promise<{ version: string } | null>;
   showItemInFolder?: (path: string) => Promise<boolean>;
   getAutoUpdate?: () => Promise<boolean | null>;
@@ -17,6 +20,18 @@ function bridge(): DesktopBridge | null {
 }
 
 export const desktop = {
+  /**
+   * Import files by their paths on this computer (the app only): no upload. Resolves false when the
+   * files cannot be imported that way (a browser, or a file without a path), so the caller uploads them.
+   */
+  importFiles: async (files: File[]): Promise<boolean> => {
+    const b = bridge();
+    if (typeof b?.importFiles !== 'function') return false;
+    const r = await b.importFiles(files);
+    if (r.ok) return true;
+    if (r.noPath) return false;
+    throw new Error(r.error ?? t().errors.importFailed);
+  },
   /** Show a file in Explorer or Finder; false in a browser. */
   canShowInFolder: () => typeof bridge()?.showItemInFolder === 'function',
   showItemInFolder: (path: string) => bridge()?.showItemInFolder?.(path) ?? Promise.resolve(false),

@@ -13,7 +13,7 @@ describe('desktop bridge', () => {
     const ipc = Object.assign(new EventEmitter(), { invoke: async (...a: unknown[]) => { calls.push(a); return a[0]; } });
     const api = desktopBridge(ipc, 'win32');
     expect(api.platform).toBe('win32');
-    expect(Object.keys(api).sort()).toEqual(['forget', 'getAutoUpdate', 'getPrefs', 'info', 'newProject', 'onOpenConnect', 'openProject', 'platform', 'setAutoUpdate', 'setPrefs', 'showItemInFolder', 'welcome'].sort());
+    expect(Object.keys(api).sort()).toEqual(['forget', 'getAutoUpdate', 'getPrefs', 'importFiles', 'info', 'newProject', 'onOpenConnect', 'openProject', 'platform', 'setAutoUpdate', 'setPrefs', 'showItemInFolder', 'welcome'].sort());
     await api.showItemInFolder('/p/exports/a.mp4');
     await api.getAutoUpdate();
     await api.setAutoUpdate(false);
@@ -26,6 +26,18 @@ describe('desktop bridge', () => {
     off();
     ipc.emit('lynk:open-connect', {});
     expect(opened).toBe(1);
+  });
+
+  it('imports dropped files by their paths, which the page never sees', async () => {
+    const calls: unknown[][] = [];
+    const ipc = Object.assign(new EventEmitter(), { invoke: async (...a: unknown[]) => { calls.push(a); return { ok: true }; } });
+    // what webUtils.getPathForFile gives: the path of a dropped file, '' for a File the page made itself
+    const api = desktopBridge(ipc, 'darwin', (f) => (f as { path?: string }).path ?? '');
+    expect(await api.importFiles([{ path: '/Users/lars/a.mp4' }, { path: '/Users/lars/b.mov' }])).toEqual({ ok: true });
+    expect(calls).toEqual([['lynk:import', ['/Users/lars/a.mp4', '/Users/lars/b.mov']]]);
+    // a file without a path is uploaded instead
+    expect(await api.importFiles([{ path: '/Users/lars/a.mp4' }, {}])).toEqual({ ok: false, noPath: true });
+    expect(calls).toHaveLength(1);
   });
 
   it('keeps the test-only event-loop probe on its own channel, outside the bridge the pages always get', async () => {

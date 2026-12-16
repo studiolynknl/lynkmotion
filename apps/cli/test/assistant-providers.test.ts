@@ -119,6 +119,43 @@ for (const id of ['claude', 'chatgpt'] as const) {
         await srv.close();
       }
     });
+
+    it('a refused key is asked again on a fresh look, and on any change of key or provider; a good one is not', async () => {
+      const api = await fake();
+      const keys = fileKeyStore(tempDir(), {});
+      keys.setKey(id, KEYS[id]);
+      keys.setProvider(id);
+      const dir = tempDir();
+      (await ProjectStore.init(dir, { name: 'Opnieuw' })).close();
+      const srv = await startStudioServer({ dir, port: 0, assistant: { keys, endpoints: { claude: api.url, chatgpt: api.url } } });
+      const checks = () => api.seen.filter((s) => s.method === 'GET').length;
+      const get = async (fresh = false) => (await (await fetch(`${srv.url}/api/assistant${fresh ? '?fresh=1' : ''}`)).json()).status;
+      const post = async (path: string, body: unknown) => (await (await fetch(`${srv.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()).status;
+      try {
+        api.queue(billing[id]);
+        expect(await get()).toBe('no-credit');
+        // an ordinary look keeps what the check said: no request per look
+        expect(await get()).toBe('no-credit');
+        expect(checks()).toBe(1);
+        // she topped up: a fresh look (Beginnen, opening Settings) asks again
+        expect(await get(true)).toBe('ok');
+        expect(checks()).toBe(2);
+        // a key that works is not asked again, fresh or not
+        expect(await get(true)).toBe('ok');
+        expect(checks()).toBe(2);
+
+        // the same key saved again is checked again, not taken from before
+        api.queue(billing[id]);
+        expect(await post('/api/assistant/key', { provider: id, key: KEYS[id] })).toBe('no-credit');
+        expect(await post('/api/assistant/key', { provider: id, key: KEYS[id] })).toBe('ok');
+        expect(checks()).toBe(4);
+        // and so after choosing a provider
+        expect(await post('/api/assistant/provider', { provider: id })).toBe('ok');
+        expect(checks()).toBe(5);
+      } finally {
+        await srv.close();
+      }
+    });
   });
 }
 

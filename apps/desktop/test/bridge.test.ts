@@ -20,13 +20,14 @@ describe('desktop bridge', () => {
     await api.getPrefs();
     await api.setPrefs({ lang: 'en' });
     await api.assistant.get();
+    await api.assistant.get({ fresh: true });
     await api.assistant.setKey('claude', 'sk-ant-x');
     await api.assistant.setProvider('chatgpt');
     await api.openKeyPage('chatgpt');
     await api.agentConfig();
     expect(calls).toEqual([
       ['lynk:show-item', '/p/exports/a.mp4'], ['lynk:get-auto-update'], ['lynk:set-auto-update', false], ['lynk:get-prefs'], ['lynk:set-prefs', { lang: 'en' }],
-      ['lynk:assistant-get'], ['lynk:assistant-set-key', { provider: 'claude', key: 'sk-ant-x' }], ['lynk:assistant-set-provider', { provider: 'chatgpt' }],
+      ['lynk:assistant-get', { fresh: false }], ['lynk:assistant-get', { fresh: true }], ['lynk:assistant-set-key', { provider: 'claude', key: 'sk-ant-x' }], ['lynk:assistant-set-provider', { provider: 'chatgpt' }],
       ['lynk:open-key-page', { provider: 'chatgpt' }], ['lynk:agent-config'],
     ]);
     let opened = 0;

@@ -14,7 +14,7 @@ import { TranscriptPanel } from './components/TranscriptPanel.tsx';
 import { SettingsDialog } from './components/SettingsDialog.tsx';
 import { Viewer } from './components/Viewer.tsx';
 import { Handover } from './components/stage/Handover.tsx';
-import { StartScreen } from './components/stage/StartScreen.tsx';
+import { StartBackdrop, StartScreen } from './components/stage/StartScreen.tsx';
 import { WorkingScreen } from './components/stage/WorkingScreen.tsx';
 import { api } from './lib/api.ts';
 import { desktop } from './lib/desktop.ts';
@@ -117,7 +117,7 @@ export function App() {
   if (stage === 'waiting') {
     return (
       <div className="app" data-stage={stage} data-reduced-motion={reducedMotion || undefined}>
-        <Backdrop source={null} />
+        <StartBackdrop />
         <TopBar editorControls={false} />
         <StartScreen />
         {toasts}

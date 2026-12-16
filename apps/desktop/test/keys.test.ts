@@ -115,6 +115,34 @@ describe('the key in the app', () => {
     expect(sent.at(-1)).toEqual({ type: 'keys', keys: {}, provider: 'chatgpt' });
   });
 
+  it('a refused key is asked again on a fresh look and on any change of key or provider; a good one is not', async () => {
+    const dataDir = tempDir();
+    const checked: string[] = [];
+    let verdict: 'ok' | 'no-credit' = 'no-credit';
+    const a = assistantSettings({
+      dataDir, safe: fakeSafe(), lang: () => 'nl',
+      check: async (id) => { checked.push(id); return verdict; },
+      send: () => undefined,
+    });
+    expect(await a.setKey('claude', KEY)).toMatchObject({ ok: true, status: 'no-credit' });
+    // an ordinary look keeps what the check said
+    expect(await a.get()).toMatchObject({ status: 'no-credit' });
+    expect(checked).toHaveLength(1);
+    // she topped up: a fresh look (Beginnen, opening Settings) asks again
+    verdict = 'ok';
+    expect(await a.get(true)).toMatchObject({ status: 'ok' });
+    expect(checked).toHaveLength(2);
+    // a key that works is not asked again, fresh or not
+    expect(await a.get(true)).toMatchObject({ status: 'ok' });
+    expect(checked).toHaveLength(2);
+    // the same key saved again is checked again, and so after choosing a provider
+    verdict = 'no-credit';
+    expect(await a.setKey('claude', KEY)).toMatchObject({ ok: true, status: 'no-credit' });
+    verdict = 'ok';
+    expect(await a.setProvider('claude')).toMatchObject({ ok: true, status: 'ok' });
+    expect(checked).toHaveLength(4);
+  });
+
   it('only the studio and the welcome screen may read or change the key; any other file: page is refused', () => {
     const welcome = join(tempDir(), 'dist', 'welcome.html');
     const studio = 'http://127.0.0.1:4321';

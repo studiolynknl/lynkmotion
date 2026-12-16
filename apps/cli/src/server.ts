@@ -164,21 +164,25 @@ export async function startStudioServer(opts: {
   // a server started for tests never reads her keys (keys.json or the environment) unless handed some
   const keys = opts.assistant?.keys ?? (process.env.LYNK_STUDIO_TEST === '1' ? memoryKeyStore() : fileKeyStore());
   const endpoints = opts.assistant?.endpoints ?? {};
-  /** What each key's check said, by provider and key (kept in memory only), so a GET does not ask again. */
+  /**
+   * What each key's check said, by provider and key (kept in memory only), so a GET does not ask again.
+   * Forgotten when she saves a key or chooses a provider. A refusal (no credit, a bad key) is asked again
+   * on a fresh look (`?fresh=1`: Beginnen, opening Settings), as she may have fixed it at the provider.
+   */
   const checked = new Map<string, KeyStatus>();
-  const keyStatus = async (id: ProviderId): Promise<KeyStatus> => {
+  const keyStatus = async (id: ProviderId, fresh = false): Promise<KeyStatus> => {
     const key = keys.key(id);
     if (!key) return 'missing';
     const known = checked.get(`${id}\n${key}`);
-    if (known) return known;
+    if (known && !(fresh && known !== 'ok')) return known;
     const status = await createProvider(id, { key, baseURL: endpoints[id] }).check();
     // a network failure or a rate limit says nothing lasting about the key: asked again next time
     if (status !== 'offline' && status !== 'rate-limited') checked.set(`${id}\n${key}`, status);
     return status;
   };
   /** The provider (the chosen one by default), its key's status and hint: never the key. */
-  const assistantInfo = async (id: ProviderId = keys.provider()): Promise<AssistantInfo> => (
-    { provider: id, name: PROVIDER_NAMES[id], status: await keyStatus(id), keyHint: keyHint(keys.key(id)) }
+  const assistantInfo = async (id: ProviderId = keys.provider(), fresh = false): Promise<AssistantInfo> => (
+    { provider: id, name: PROVIDER_NAMES[id], status: await keyStatus(id, fresh), keyHint: keyHint(keys.key(id)) }
   );
 
   /**
@@ -390,7 +394,7 @@ export async function startStudioServer(opts: {
       return true;
     }
     if (req.method === 'GET' && path === '/api/assistant') {
-      sendJson(res, 200, await assistantInfo());
+      sendJson(res, 200, await assistantInfo(undefined, new URL(req.url ?? '/', 'http://local').searchParams.get('fresh') === '1'));
       return true;
     }
     if (post && (path === '/api/assistant/key' || path === '/api/assistant/provider')) {
@@ -405,6 +409,8 @@ export async function startStudioServer(opts: {
         sendJson(res, 400, { ok: false, error: { code: 'BAD_PROVIDER', message: 'provider must be "claude" or "chatgpt".' } });
         return true;
       }
+      // a change: every key is checked again from here on
+      checked.clear();
       if (path === '/api/assistant/provider') {
         keys.setProvider(body.provider);
         sendJson(res, 200, { ok: true, ...(await assistantInfo()) });

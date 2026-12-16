@@ -200,6 +200,7 @@ export const nl: Strings = {
       files: 'Je beelden',
       busy: (name: string) => `${name} is nog bezig met je vorige bericht. Wacht even en probeer het dan opnieuw.`,
       failed: 'Je bericht is niet verstuurd. Probeer het nog eens.',
+      tooLong: 'Je bericht is te lang. Maak het korter en probeer het dan nog eens.',
     },
     working: {
       title: 'Claude bewerkt je video', doneTitle: 'Je video is klaar',

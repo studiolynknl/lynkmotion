@@ -16,7 +16,7 @@ import { BUILTIN_SCENES, CAPTION_STYLE_PRESETS, clipBox, clipViewport, coverage,
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { fileKeyStore, memoryKeyStore } from '../src/assistant/keys.ts';
 import { startStudioServer } from '../src/server.ts';
-import { headerText, startFakeApi, type FakeApi } from './fake-providers.ts';
+import { anthropicError, headerText, startFakeApi, type FakeApi } from './fake-providers.ts';
 import { cutsProject } from './playback-bench.ts';
 
 // The studio servers below run for tests: their pages may take the ?lynk-test hook (window.__lynk).
@@ -1582,6 +1582,100 @@ describe('start screen: Wat wil je maken? (e2e)', () => {
     }
   });
 
+  it('a message that is too long says so', async () => {
+    const tp = await withKey('Te lang');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(tp.srv.url);
+      await p.locator('[data-testid=start-screen]').waitFor();
+      const composer = p.getByRole('textbox', { name: 'Bericht aan Claude' });
+      await composer.fill('a'.repeat(20_001));
+      await p.getByRole('button', { name: 'Beginnen', exact: true }).click();
+      const alert = p.locator('[data-testid=start-composer] [role=alert]');
+      await alert.waitFor();
+      expect(await alert.textContent()).toBe('Je bericht is te lang. Maak het korter en probeer het dan nog eens.');
+      // nothing was sent, and her text is still there to shorten
+      expect(await stageOf(p)).toBe('waiting');
+      expect((await composer.inputValue()).length).toBe(20_001);
+      const chat = await (await fetch(`${tp.srv.url}/api/chat`)).json() as { messages: unknown[] };
+      expect(chat.messages).toEqual([]);
+    } finally {
+      await p.close();
+      await tp.srv.close();
+    }
+  });
+
+  it('a refused key she fixes in Settings lets Beginnen send', async () => {
+    const d = tempDir('lynk-e2e-start-');
+    (await ProjectStore.init(d, { name: 'Tegoed op' })).close();
+    // browser mode: keys.json in this test's own folder, with a key whose credit has run out
+    const keys = fileKeyStore(tempDir('lynk-e2e-start-keys-'), {});
+    keys.setKey('claude', KEY);
+    const ok = fake.fallback;
+    fake.fallback = anthropicError(402, 'billing_error', 'Your credit balance is too low.');
+    const rp = { dir: d, srv: await startStudioServer({ dir: d, port: 0, assistant: { keys, endpoints: { claude: fake.url } } }) };
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(rp.srv.url);
+      await p.locator('[data-testid=start-screen]').waitFor();
+      const composer = p.getByRole('textbox', { name: 'Bericht aan Claude' });
+      await composer.fill('Maak een Reel van mijn tuin');
+      await p.getByRole('button', { name: 'Beginnen', exact: true }).click();
+      const dlg = p.locator('[data-testid=settings-dialog]');
+      await dlg.locator('[data-testid=settings-reason]', { hasText: 'Claude kan nog niet beginnen.' }).waitFor();
+      await dlg.locator('[data-testid=settings-key-status]', { hasText: 'Je tegoed bij de aanbieder is op.' }).waitFor();
+      // she tops up her credit and pastes the same key again: it is checked again, not taken from before
+      fake.fallback = ok;
+      await dlg.getByRole('button', { name: 'Wijzigen' }).click();
+      const field = dlg.getByLabel('Sleutel van Anthropic', { exact: true }).and(dlg.locator('input'));
+      await field.fill(KEY);
+      await field.press('Enter');
+      await dlg.locator('[data-testid=settings-key-status]', { hasText: 'Werkt. Bewaard op deze computer.' }).waitFor();
+      await p.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'detached' });
+      fake.queue(message('msg_1', [{ type: 'text', text: 'Ik begin.' }], 'end_turn'));
+      await p.getByRole('button', { name: 'Beginnen', exact: true }).click();
+      await expect.poll(async () => ((await (await fetch(`${rp.srv.url}/api/chat`)).json()) as { messages: { role: string; text: string }[] }).messages[0]).toMatchObject({ role: 'user', text: 'Maak een Reel van mijn tuin' });
+      expect(await p.locator('[data-testid=settings-dialog]').count()).toBe(0);
+    } finally {
+      fake.fallback = ok;
+      await fetch(`${rp.srv.url}/api/chat/stop`, { method: 'POST' });
+      await p.close();
+      await rp.srv.close();
+    }
+  });
+
+  it('her footage, blurred, fills the backdrop once she has added some', async () => {
+    const bp = await emptyProject('Achtergrond');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(bp.srv.url);
+      await p.locator('[data-testid=start-screen]').waitFor();
+      // no footage yet: the plain background
+      await p.waitForTimeout(500);
+      expect(await p.isVisible('[data-testid=backdrop] .backdrop-frame')).toBe(false);
+      expect(await p.locator('[data-testid=backdrop] .backdrop-dim').count()).toBe(0);
+      await p.setInputFiles('[data-testid=start-file-input]', testMedia().talk);
+      await p.locator('[data-testid=start-added]', { hasText: '1 video toegevoegd' }).waitFor();
+      // once the video is analysed: a frame of it, blurred, behind the screen with the dim over it
+      await expect.poll(() => p.isVisible('[data-testid=backdrop] .backdrop-frame'), { timeout: 30_000 }).toBe(true);
+      expect(await p.locator('[data-testid=backdrop] .backdrop-dim').count()).toBe(1);
+      // drawn from her video: the copy is not empty
+      const lit = await p.evaluate(() => {
+        const c = document.querySelector<HTMLCanvasElement>('[data-testid=backdrop] .backdrop-frame')!;
+        const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+        return n;
+      });
+      expect(lit).toBeGreaterThan(0);
+      expect(await stageOf(p)).toBe('waiting');
+    } finally {
+      await p.close();
+      await bp.srv.close();
+    }
+  });
+
   it('Zelf beginnen opens the editor', async () => {
     const zp = await emptyProject('Zelf beginnen');
     const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
@@ -1859,8 +1953,10 @@ describe('settings: Algemeen and AI-assistent (e2e)', () => {
 
   it('a failed first load offers a retry, never "checking" next to the error', async () => {
     // the server's answer to the first look is lost: a code the studio does not know, in English
-    await ps.route('**/api/assistant', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'SOMETHING_NEW', message: 'Internal failure in English' } }) }));
-    const dlg = await openSettings('AI-assistent').catch(async (e) => { await ps.unroute('**/api/assistant'); throw e; });
+    // (the look asks for a fresh check: `/api/assistant?fresh=1`)
+    const look = (u: URL) => u.pathname === '/api/assistant';
+    await ps.route(look, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'SOMETHING_NEW', message: 'Internal failure in English' } }) }));
+    const dlg = await openSettings('AI-assistent').catch(async (e) => { await ps.unroute(look); throw e; });
     try {
       const error = dlg.locator('[data-testid=settings-key-error]');
       await error.filter({ hasText: 'Dat lukte niet. Probeer het nog eens.' }).waitFor();
@@ -1869,7 +1965,7 @@ describe('settings: Algemeen and AI-assistent (e2e)', () => {
       expect(await dlg.textContent()).not.toContain('Sleutel controleren');
       expect(await dlg.textContent()).not.toContain('Internal failure');
     } finally {
-      await ps.unroute('**/api/assistant');
+      await ps.unroute(look);
     }
     // a way forward: Opnieuw proberen asks again, and the saved key's hint and status come back
     await dlg.getByRole('button', { name: 'Opnieuw proberen' }).click();

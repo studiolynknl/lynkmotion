@@ -85,6 +85,17 @@ describe('store journey', () => {
     }
   });
 
+  it('a message the server finds too long says so, not "try again"', async () => {
+    hello(0);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: false, error: { code: 'BAD_TEXT', message: 'too long' } }), { status: 400 })));
+    try {
+      expect(await useStudio.getState().sendChat('x'.repeat(20_001), 'nl')).toEqual({ ok: false, code: 'TOO_LONG' });
+      expect(useStudio.getState().stage).toBe('waiting');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('a reply still running after a reload shows working', () => {
     onEvent({ type: 'hello', project: project(0), transcripts: {}, analysis: {}, analyzing: [], canUndo: false, canRedo: false, fonts: [], jobs: [], progress: null, progressAt: null, chatRunning: true } as never);
     expect(useStudio.getState().stage).toBe('working');

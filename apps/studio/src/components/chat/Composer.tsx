@@ -42,7 +42,7 @@ export function Composer({
   return (
     <div className={`composer ${disabled ? 'is-disabled' : ''}`} data-testid={testId}>
       <textarea
-        ref={inputRef} className="composer-input" rows={rows} value={value} placeholder={placeholder} aria-label={label}
+        ref={inputRef} className="composer-input t-body" rows={rows} value={value} placeholder={placeholder} aria-label={label}
         disabled={disabled} onChange={(e) => onChange(e.target.value)} onKeyDown={onKeyDown}
       />
       <div className="composer-foot">

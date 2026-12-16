@@ -33,8 +33,8 @@ export interface StudioState {
  */
 export type ChatEvent = { type: 'done'; replyId: string } | { type: 'text' | 'tool' | 'progress' | 'error' };
 
-/** Why her message was not sent: the assistant is still on the last one, or anything else. */
-export type ChatSendResult = { ok: true; replyId: string } | { ok: false; code: 'BUSY' | 'FAILED' };
+/** Why her message was not sent: the assistant is still on the last one, it is too long, or anything else. */
+export type ChatSendResult = { ok: true; replyId: string } | { ok: false; code: 'BUSY' | 'TOO_LONG' | 'FAILED' };
 
 export interface OpError { opIndex: number; op?: string; code: string; path?: string; message: string; hint?: string }
 /** The project is not in the reply: it reaches every client once, in the 'change' broadcast. */
@@ -86,7 +86,9 @@ export const api = {
       const r = await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, lang }) });
       const data = await r.json().catch(() => null) as { ok?: boolean; replyId?: unknown; error?: { code?: unknown } } | null;
       if (r.ok && data?.ok && typeof data.replyId === 'string') return { ok: true, replyId: data.replyId };
-      return { ok: false, code: data?.error?.code === 'BUSY' ? 'BUSY' : 'FAILED' };
+      const c = data?.error?.code;
+      // BAD_TEXT: the page sends no empty message, so it is one over the server's limit
+      return { ok: false, code: c === 'BUSY' ? 'BUSY' : c === 'BAD_TEXT' ? 'TOO_LONG' : 'FAILED' };
     } catch {
       return { ok: false, code: 'FAILED' };
     }

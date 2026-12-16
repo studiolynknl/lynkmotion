@@ -3,18 +3,15 @@
  * right. Tokens only. Lime only when the send button is the screen's primary action.
  */
 .composer {
-  display: flex; flex-direction: column; gap: 10px;
+  display: flex; flex-direction: column; gap: var(--space-2);
   padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
   border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--fill-subtle);
-  transition: border-color var(--duration-fast);
 }
-.composer:focus-within { border-color: var(--text-dim-glass); }
 /* the ring goes round the whole composer, as round any field */
 .composer:has(.composer-input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .composer-input {
   display: block; width: 100%; height: auto; min-height: 0; padding: var(--space-1) 0; resize: none;
   border: 0; border-radius: 0; background: transparent; color: var(--text);
-  font-size: 16px; line-height: 23px; font-weight: 400;
 }
 .composer-input:focus-visible { outline: none; }
 .composer-input::placeholder { color: var(--text-dim-glass); opacity: 1; }

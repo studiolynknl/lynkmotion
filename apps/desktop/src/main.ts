@@ -445,7 +445,7 @@ function registerIpc() {
   // Settings › AI-assistent, from the start screen and from the studio: those two pages only, not any
   // other file: page. The key goes from the page to main once; only its hint and status come back, and a
   // refusal is a sentence in her language (the reason, if any, goes to main.log).
-  ipcMain.handle('lynk:assistant-get', (e) => (mayAssist(e) ? assistant.get() : null));
+  ipcMain.handle('lynk:assistant-get', (e, body: unknown) => (mayAssist(e) ? assistant.get(((body ?? {}) as { fresh?: unknown }).fresh === true) : null));
   ipcMain.handle('lynk:assistant-set-key', (e, body: unknown) => {
     if (!mayAssist(e)) return assistant.notAllowed();
     const b = (body ?? {}) as { provider?: unknown; key?: unknown };

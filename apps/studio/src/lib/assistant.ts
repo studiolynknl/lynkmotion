@@ -46,7 +46,7 @@ const STATUSES: readonly KeyStatus[] = ['ok', 'missing', 'invalid', 'no-credit',
 const CODES: readonly AssistantError[] = ['BAD_PROVIDER', 'BAD_KEY', 'NOT_ENCRYPTED', 'KEY_NOT_SAVED', 'PROVIDER_NOT_SAVED', 'NOT_ALLOWED'];
 
 interface AssistantBridge {
-  get(): Promise<unknown>;
+  get(o?: { fresh?: boolean }): Promise<unknown>;
   setKey(provider: string, key: string): Promise<unknown>;
   setProvider(provider: string): Promise<unknown>;
 }
@@ -104,10 +104,13 @@ async function safely(fn: () => Promise<AssistantResult>): Promise<AssistantResu
 }
 
 export const assistant = {
-  /** The chosen provider, its key's status and hint. */
-  get: () => safely(async () => {
+  /**
+   * The chosen provider, its key's status and hint. `fresh` (Beginnen, opening Settings): a key that was
+   * refused before is checked again, as she may have fixed it at the provider since.
+   */
+  get: (o: { fresh?: boolean } = {}) => safely(async () => {
     const b = bridge();
-    return b ? result(await b.get()) : viaServer('/api/assistant');
+    return b ? result(await b.get({ fresh: o.fresh === true })) : viaServer(o.fresh ? '/api/assistant?fresh=1' : '/api/assistant');
   }),
   /** Save a provider's key and check it. The key is sent once and kept nowhere here. */
   setKey: (provider: ProviderId, key: string) => safely(async () => {

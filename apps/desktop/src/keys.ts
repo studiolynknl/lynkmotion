@@ -66,7 +66,11 @@ export function mayUseAssistant(url: string, o: { welcome: string; studio?: stri
 }
 
 export function assistantSettings(o: AssistantSettingsOptions) {
-  /** What each stored key's check said, by provider and its encrypted form (so no plain key is kept). */
+  /**
+   * What each stored key's check said, by provider and its encrypted form (so no plain key is kept).
+   * Forgotten when she saves a key or chooses a provider. A refusal (no credit, a bad key) is asked again
+   * on a fresh look (Beginnen, opening Settings), as she may have fixed it at the provider.
+   */
   const known = new Map<string, KeyStatus>();
 
   /** The provider's key, decrypted; undefined without one, or when this computer cannot decrypt it. */
@@ -81,12 +85,13 @@ export function assistantSettings(o: AssistantSettingsOptions) {
     }
   };
 
-  const info = async (id: ProviderId): Promise<AssistantInfo> => {
+  const info = async (id: ProviderId, fresh = false): Promise<AssistantInfo> => {
     const encrypted = loadSettings(o.dataDir).keys[id];
     const key = keyOf(id, encrypted);
     let status: KeyStatus = 'missing';
     if (key && encrypted) {
-      const cached = known.get(`${id}\n${encrypted}`);
+      const found = known.get(`${id}\n${encrypted}`);
+      const cached = fresh && found !== 'ok' ? undefined : found;
       status = cached ?? await o.check(id, key);
       // a network failure or a rate limit says nothing lasting about the key: asked again next time
       if (!cached && status !== 'offline' && status !== 'rate-limited') known.set(`${id}\n${encrypted}`, status);
@@ -121,8 +126,8 @@ export function assistantSettings(o: AssistantSettingsOptions) {
   };
 
   return {
-    /** The chosen provider, its key's status and hint: `lynk:assistant-get`. */
-    get: () => info(loadSettings(o.dataDir).assistant.provider),
+    /** The chosen provider, its key's status and hint: `lynk:assistant-get`. `fresh`: a refusal is checked again. */
+    get: (fresh = false) => info(loadSettings(o.dataDir).assistant.provider, fresh),
 
     /** Save (or with '' remove) a provider's key and check it: `lynk:assistant-set-key`. */
     async setKey(provider: unknown, raw: unknown): Promise<AssistantAnswer> {
@@ -133,6 +138,8 @@ export function assistantSettings(o: AssistantSettingsOptions) {
       if (key) o.secret?.(key);
       return saving('the key', 'KEY_NOT_SAVED', async () => {
         setEncryptedKey(o.dataDir, provider, key ? o.safe.encryptString(key).toString('base64') : null);
+        // a change: every key is checked again from here on
+        known.clear();
         o.send(keysMessage());
         return { ok: true, ...(await info(provider)) };
       });
@@ -143,6 +150,7 @@ export function assistantSettings(o: AssistantSettingsOptions) {
       if (!isProviderId(provider)) return refuse('BAD_PROVIDER');
       return saving('the provider', 'PROVIDER_NOT_SAVED', async () => {
         setAssistantProvider(o.dataDir, provider);
+        known.clear();
         o.send(keysMessage());
         return { ok: true, ...(await info(provider)) };
       });

@@ -48,7 +48,7 @@ export function desktopBridge(ipc: RendererIpc, platform: string, pathForFile: (
      * nothing changed.
      */
     assistant: {
-      get: () => ipc.invoke('lynk:assistant-get'),
+      get: (o?: { fresh?: boolean }) => ipc.invoke('lynk:assistant-get', { fresh: o?.fresh === true }),
       setKey: (provider: string, key: string) => ipc.invoke('lynk:assistant-set-key', { provider, key }),
       setProvider: (provider: string) => ipc.invoke('lynk:assistant-set-provider', { provider }),
     },

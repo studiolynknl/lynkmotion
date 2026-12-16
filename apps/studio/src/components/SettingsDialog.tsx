@@ -120,11 +120,11 @@ function AssistantSettings({ onConnect, reason }: { onConnect(): void; reason?: 
     return true;
   };
 
-  /** Ask the backend how things are: on opening, and again from Opnieuw proberen. */
+  /** Ask the backend how things are: on opening, and again from Opnieuw proberen (a refused key is checked again). */
   const load = async (retry: boolean) => {
     const n = ++latest.current;
     setError(null);
-    const r = await assistant.get();
+    const r = await assistant.get({ fresh: true });
     if (!answer(n, r) || !retry) return;
     // the retry button has gone: focus what took its place (or the button again, if it failed again)
     requestAnimationFrame(() => (r.ok ? changeButton.current ?? field.current : retryButton.current)?.focus());

@@ -201,6 +201,7 @@ export const en = {
       files: 'Your footage',
       busy: (name: string) => `${name} is still working on your last message. Wait a moment, then try again.`,
       failed: 'Your message was not sent. Please try again.',
+      tooLong: 'Your message is too long. Make it shorter, then try again.',
     },
     working: {
       title: 'Claude is editing your video', doneTitle: 'Your video is ready',

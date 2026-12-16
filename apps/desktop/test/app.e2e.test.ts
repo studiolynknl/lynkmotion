@@ -170,34 +170,35 @@ async function emptyProject(name: string): Promise<string> {
 }
 
 /**
- * The FFmpeg, Chromium and Electron processes running on this computer now: each FFmpeg with its CPU time
- * and start, and how many of the others with their CPU time together.
+ * The FFmpeg, Chromium and Electron processes running on this computer now: each FFmpeg with its CPU time,
+ * start, parent and command line (whose paths name the test that started it), and how many of the others
+ * with their CPU time together.
  */
 function toolProcesses(): string {
-  let rows: { pid: string; name: string; cpuS: number; started: string }[];
+  let rows: { pid: string; name: string; cpuS: number; started: string; ppid: string; command: string }[];
   try {
     if (process.platform === 'win32') {
-      const script = "Get-Process | Where-Object { $_.ProcessName -match '^(ffmpeg|ffprobe|chrome|headless_shell|electron)' } | "
-        + "ForEach-Object { '{0}|{1}|{2}|{3:HH:mm:ss}' -f $_.Id, $_.ProcessName, $_.TotalProcessorTime.TotalSeconds, $_.StartTime }";
+      const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(ffmpeg|ffprobe|chrome|headless_shell|electron)' } | "
+        + "ForEach-Object { '{0}|{1}|{2}|{3:HH:mm:ss}|{4}|{5}' -f $_.ProcessId, ($_.Name -replace '\\.exe$', ''), (($_.KernelModeTime + $_.UserModeTime) / 1e7), $_.CreationDate, $_.ParentProcessId, $_.CommandLine }";
       rows = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 20_000 }).split(/\r?\n/).filter(Boolean).map((l) => {
-        const [pid, name, cpu, started] = l.split('|');
-        return { pid, name, cpuS: Number(cpu.replace(',', '.')), started };
+        const [pid, name, cpu, started, ppid, ...command] = l.split('|');
+        return { pid, name, cpuS: Number(cpu.replace(',', '.')), started, ppid, command: command.join('|') };
       });
     } else {
-      rows = execFileSync('ps', ['-eo', 'pid=,times=,etimes=,comm='], { encoding: 'utf8', timeout: 20_000 }).split('\n').map((l) => l.trim().split(/\s+/))
-        .filter((c) => /^(ffmpeg|ffprobe|chrome|headless_shell|electron)/.test(c[3] ?? ''))
-        .map(([pid, cpu, age, name]) => ({ pid, name, cpuS: Number(cpu), started: new Date(Date.now() - Number(age) * 1000).toISOString().slice(11, 19) }));
+      rows = execFileSync('ps', ['-eo', 'pid=,ppid=,times=,etimes=,comm=,args='], { encoding: 'utf8', timeout: 20_000 }).split('\n').map((l) => l.trim().split(/\s+/))
+        .filter((c) => /^(ffmpeg|ffprobe|chrome|headless_shell|electron)/.test(c[4] ?? ''))
+        .map(([pid, ppid, cpu, age, name, ...command]) => ({ pid, name, cpuS: Number(cpu), started: new Date(Date.now() - Number(age) * 1000).toISOString().slice(11, 19), ppid, command: command.join(' ') }));
     }
   } catch (e) {
     return `(could not list them: ${(e as Error).message.split('\n')[0]})`;
   }
-  const ffmpeg = rows.filter((r) => /^ff/.test(r.name)).map((r) => `${r.name} ${r.pid} (CPU ${r.cpuS.toFixed(1)} s, since ${r.started})`);
+  const ffmpeg = rows.filter((r) => /^ff/.test(r.name)).map((r) => `\n  ${r.name} ${r.pid} (CPU ${r.cpuS.toFixed(1)} s, since ${r.started}, parent ${r.ppid}): ${r.command.slice(0, 240)}`);
   const others = new Map<string, { n: number; cpuS: number }>();
   for (const r of rows.filter((r) => !/^ff/.test(r.name))) {
     const o = others.get(r.name) ?? { n: 0, cpuS: 0 };
     others.set(r.name, { n: o.n + 1, cpuS: o.cpuS + r.cpuS });
   }
-  return [ffmpeg.length ? ffmpeg.join(', ') : 'no FFmpeg', ...[...others].map(([name, o]) => `${o.n} ${name} (CPU ${o.cpuS.toFixed(1)} s together)`)].join('; ');
+  return [ffmpeg.length ? ffmpeg.join('') : 'no FFmpeg', ...[...others].map(([name, o]) => `${o.n} ${name} (CPU ${o.cpuS.toFixed(1)} s together)`)].join('; ');
 }
 
 /**

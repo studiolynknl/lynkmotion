@@ -4,7 +4,9 @@ import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { request as httpRequest } from 'node:http';
-import { join } from 'node:path';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { join, sep } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { closeRenderers, probe, ProjectStore } from '@lynkmotion/engine';
@@ -495,6 +497,61 @@ describe('studio server', () => {
       expect(analyze).not.toHaveBeenCalled();
     } finally {
       analyze.mockRestore();
+      await srv.close();
+    }
+  }, 120_000);
+
+  it('a leftover in .cache/analysing that cannot be removed does not stop the project from opening', async () => {
+    const dir = tempDir();
+    const st = await ProjectStore.init(dir, {});
+    await st.close();
+    // the mark of an analysis interrupted while queued, for media that was removed since
+    mkdirSync(join(dir, '.cache', 'analysing', 'm_removed'), { recursive: true });
+    // nothing under .cache/analysing can be removed (on Windows: a scanner or indexer holding it)
+    const rmSync = fs.rmSync;
+    fs.rmSync = ((path: fs.PathLike, opts?: fs.RmOptions) => {
+      if (String(path).includes(`${sep}analysing${sep}`)) throw Object.assign(new Error(`EPERM: operation not permitted, rm '${path}'`), { code: 'EPERM' });
+      return rmSync(path, opts);
+    }) as typeof fs.rmSync;
+    syncBuiltinESMExports();
+    let srv: Awaited<ReturnType<typeof startStudioServer>> | undefined;
+    try {
+      srv = await startStudioServer({ dir, port: 0 });
+      expect((await fetch(`${srv.url}/api/state`)).status).toBe(200);
+      expect(srv.store.analyzing.size).toBe(0);
+    } finally {
+      fs.rmSync = rmSync;
+      syncBuiltinESMExports();
+      await srv?.close();
+    }
+    // removed at a later open, once it can be
+    const again = await startStudioServer({ dir, port: 0 });
+    try {
+      expect(readdirSync(join(dir, '.cache', 'analysing'))).toEqual([]);
+    } finally {
+      await again.close();
+    }
+  });
+
+  it('a run another process started hours ago counts as dead, though a process with its id is alive', async () => {
+    const dir = tempDir();
+    const st = await ProjectStore.init(dir, {});
+    const old = await st.importMedia(testMedia().talk, { analyze: false });
+    const recent = await st.importMedia(testMedia().wide, { analyze: false });
+    await st.close();
+    // runs of a live process (the pid is our parent's): one started 4 hours ago, which no analysis takes
+    // (its pid since reused, or a process on another machine sharing the folder), one started a moment ago
+    const run = (startedAt: number) => `${process.ppid}-${startedAt.toString(36)}-${process.ppid.toString(36)}-1`;
+    const stale = join(dir, '.cache', 'analysing', old.id, run(Date.now() - 4 * 3600_000));
+    const live = join(dir, '.cache', 'analysing', recent.id, run(Date.now()));
+    for (const f of [stale, live]) mkdirSync(f, { recursive: true });
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      expect([...srv.store.analyzing]).toEqual([old.id]);
+      expect(existsSync(stale)).toBe(false);
+      expect(existsSync(live)).toBe(true);
+      await expect.poll(() => !!srv.store.analysis[old.id], { timeout: 60_000 }).toBe(true);
+    } finally {
       await srv.close();
     }
   }, 120_000);

@@ -122,6 +122,17 @@ const facesWanted = (asked: boolean | 'only' | undefined) => asked === true || a
 const liveFaceJobs = new Set<string>();
 /** Analysis runs under way in this process: their folders' names in .cache/analysing/<media id>/. */
 const liveAnalysisRuns = new Set<string>();
+/**
+ * An analysis run of another process older than this is left over, even when a process with its pid is
+ * alive: the pid may have been reused, or belong to another machine sharing the folder. A proxy encode
+ * runs at several times real time, so this leaves hours of footage room.
+ */
+const ANALYSIS_RUN_MAX_AGE_MS = 3 * 3600_000;
+
+/** When a run (`<pid>-<newStepId>`) started, from its name; NaN when the name does not say. */
+function runStartedAt(run: string): number {
+  return parseInt(run.split('-')[1] ?? '', 36);
+}
 
 function processAlive(pid: number): boolean {
   try {
@@ -726,7 +737,8 @@ export class ProjectStore extends EventEmitter {
       let live = this.analyzing.has(id);
       for (const run of runs) {
         const pid = Number(run.split('-')[0]);
-        if (pid === process.pid ? liveAnalysisRuns.has(run) : Number.isInteger(pid) && pid > 0 && processAlive(pid)) {
+        const recent = Date.now() - runStartedAt(run) < ANALYSIS_RUN_MAX_AGE_MS;
+        if (pid === process.pid ? liveAnalysisRuns.has(run) : Number.isInteger(pid) && pid > 0 && recent && processAlive(pid)) {
           live = true;
           continue;
         }
@@ -739,7 +751,10 @@ export class ProjectStore extends EventEmitter {
       }
       if (live) continue;
       if (!this.project.media.some((m) => m.id === id)) {
-        rmSync(pending, { recursive: true, force: true });
+        // a later open tries again: a cleanup must never stop a project from opening
+        try {
+          rmSync(pending, { recursive: true, force: true });
+        } catch { /* held open (on Windows, by a scanner or indexer) */ }
         continue;
       }
       interrupted.push(id);

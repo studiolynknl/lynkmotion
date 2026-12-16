@@ -408,7 +408,14 @@ export async function startStudioServer(opts: {
   store.resumeFaces();
   // media whose analysis was interrupted (the project closed while it ran or waited its turn, or its
   // process was killed): analysed now, so its clips get their filmstrip, waveform, silences and scenes
-  for (const id of store.interruptedAnalyses()) queueAnalysis(id).catch(() => undefined);
+  let interrupted: string[] = [];
+  try {
+    interrupted = store.interruptedAnalyses();
+  } catch (e) {
+    // the project opens all the same; they are found at the next open
+    console.warn(`[lynk] could not check for interrupted analyses: ${(e as Error).message}`);
+  }
+  for (const id of interrupted) queueAnalysis(id).catch(() => undefined);
   if (opts.currentProjectFile) writeCurrentProject(opts.currentProjectFile, store.dir);
 
   return {

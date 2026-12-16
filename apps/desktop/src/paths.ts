@@ -34,22 +34,32 @@ function hasMacSlices(resourcesDir: string): boolean {
   return existsSync(tools) && readdirSync(tools).some((name) => name.startsWith('darwin-'));
 }
 
+/** What decides whether toolEnv may leave out a tool: whether the app is installed, and the variables already set. */
+export interface ToolEnvOptions {
+  /** An installed app (Electron's `app.isPackaged`, or the bundled lynk inside one). */
+  packaged?: boolean;
+  /** The environment the tools are applied to: a LYNK_* variable set there wins over the bundled tool. */
+  env?: NodeJS.ProcessEnv;
+}
+
 /**
  * Environment variables that point the engine at the tools bundled with the app
  * (resources/tools/…, resources/studio). Only tools that exist are set, so a development run
- * falls back to FFmpeg, Chromium and whisper on the system. On a Mac with tool slices every tool of
- * this architecture's slice must be there: a missing one throws MissingToolError, naming the file,
- * rather than letting the app use another FFmpeg or fail later with a vaguer error.
+ * falls back to FFmpeg, Chromium and whisper on the system. On a Mac, an installed app (or a checkout
+ * with tool slices) needs every tool of this architecture's slice: a missing one throws
+ * MissingToolError, naming the file, rather than letting the app use another FFmpeg or fail later
+ * with a vaguer error. A tool whose LYNK_* variable is already set may be missing, since that
+ * variable wins (applyToolEnv).
  */
-export function toolEnv(resourcesDir: string, platform: NodeJS.Platform, userDataDir: string, arch: string = process.arch): Record<string, string> {
+export function toolEnv(resourcesDir: string, platform: NodeJS.Platform, userDataDir: string, arch: string = process.arch, options: ToolEnvOptions = {}): Record<string, string> {
   const exe = platform === 'win32' ? '.exe' : '';
   const dir = toolsDir(resourcesDir, arch, platform);
-  const required = platform === 'darwin' && hasMacSlices(resourcesDir);
+  const required = platform === 'darwin' && (options.packaged === true || hasMacSlices(resourcesDir));
   const env: Record<string, string> = {};
   for (const [key, rel] of Object.entries(TOOLS)) {
     const path = join(dir, rel + exe);
     if (existsSync(path)) env[key] = path;
-    else if (required) throw new MissingToolError(path);
+    else if (required && !options.env?.[key]) throw new MissingToolError(path);
   }
   if (env.LYNK_WHISPER_BIN) env.LYNK_WHISPER_MODELS = join(userDataDir, 'whisper-models');
   if (existsSync(join(resourcesDir, 'studio', 'render.html'))) env.LYNK_STUDIO_DIST = join(resourcesDir, 'studio');
@@ -91,11 +101,12 @@ export interface Resources {
  * The app's resources, one lookup for the app (main) and the `lynk` command bundled with it, so both use
  * the same tools. `appPath` is the folder that holds dist/ (Electron's `app.getAppPath()`): <resources>/app
  * when installed, apps/desktop in development, where tools fetched for packaging sit in vendor/ and the
- * studio is this checkout's build. Throws MissingToolError when the Mac app lacks a tool of its slice.
+ * studio is this checkout's build. Throws MissingToolError when the Mac app lacks a tool of its slice that
+ * no LYNK_* variable in `env` stands in for.
  */
 export function resolveResources(appPath: string, isPackaged: boolean, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, home = homedir(), arch: string = process.arch): Resources {
   const dir = isPackaged ? dirname(appPath) : join(appPath, 'vendor');
-  const vars = toolEnv(dir, platform, userDataDir(platform, env, home), arch);
+  const vars = toolEnv(dir, platform, userDataDir(platform, env, home), arch, { packaged: isPackaged, env });
   const dev = resolve(appPath, '..', 'studio', 'dist');
   if (!vars.LYNK_STUDIO_DIST && existsSync(join(dev, 'render.html'))) vars.LYNK_STUDIO_DIST = dev;
   return { dir, env: vars };

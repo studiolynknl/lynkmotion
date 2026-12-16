@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
-import { MissingToolError, resolveResources, TOOLS, toolEnv, toolsDir, userDataDir } from '../src/paths.ts';
+import { applyToolEnv, MissingToolError, resolveResources, TOOLS, toolEnv, toolsDir, userDataDir } from '../src/paths.ts';
 import { startStrings } from '../src/welcome.ts';
 
 /** An installed Mac app's Resources folder with a tool slice per architecture in `archs`. */
@@ -90,5 +90,45 @@ describe('tool slices of the universal Mac app', () => {
     expect(main).toMatch(/instanceof MissingToolError/);
     expect(main).toMatch(/toolMissing\(/);
     expect(readFileSync(resolve(import.meta.dirname, '..', 'src', 'cli.ts'), 'utf8')).toMatch(/instanceof MissingToolError/);
+  });
+
+  it('fails when an installed Mac app has lost its whole tools folder, instead of using the system tools', () => {
+    const res = macResources([]);
+    const appPath = join(res, 'app');
+    const failure = (() => {
+      try {
+        resolveResources(appPath, true, {}, 'darwin', tempDir(), 'arm64');
+      } catch (e) {
+        return e;
+      }
+      return null;
+    })();
+    expect(failure).toBeInstanceOf(MissingToolError);
+    expect((failure as MissingToolError).file).toBe(join(res, 'tools', 'darwin-arm64', 'ffmpeg', 'ffmpeg'));
+    expect(() => resolveResources(appPath, true, {}, 'darwin', tempDir(), 'x64')).toThrow(join(res, 'tools', 'darwin-x64', 'ffmpeg', 'ffmpeg'));
+    // a development checkout without fetched tools still uses the system's
+    const desktop = join(tempDir(), 'desktop');
+    mkdirSync(join(desktop, 'vendor'), { recursive: true });
+    expect(resolveResources(desktop, false, {}, 'darwin', tempDir(), 'arm64').env.LYNK_FFMPEG).toBeUndefined();
+  });
+
+  it('lets a LYNK_* variable she set stand in for a missing bundled tool', () => {
+    const res = macResources(['x64', 'arm64']);
+    const appPath = join(res, 'app');
+    rmSync(join(res, 'tools', 'darwin-arm64', 'ffmpeg', 'ffmpeg'));
+    const env: NodeJS.ProcessEnv = { LYNK_FFMPEG: '/opt/ffmpeg/bin/ffmpeg' };
+    const found = resolveResources(appPath, true, env, 'darwin', tempDir(), 'arm64');
+    applyToolEnv(env, found.env);
+    expect(env.LYNK_FFMPEG).toBe('/opt/ffmpeg/bin/ffmpeg');
+    expect(env.LYNK_FFPROBE).toBe(join(res, 'tools', 'darwin-arm64', 'ffmpeg', 'ffprobe'));
+    // a tool without a variable of her own must still be there
+    rmSync(join(res, 'tools', 'darwin-arm64', 'whisper', 'whisper-cli'));
+    expect(() => resolveResources(appPath, true, { LYNK_FFMPEG: '/opt/ffmpeg/bin/ffmpeg' }, 'darwin', tempDir(), 'arm64')).toThrow(join(res, 'tools', 'darwin-arm64', 'whisper', 'whisper-cli'));
+    // every tool her own: the app starts without any bundled tools
+    const bare = macResources([]);
+    const own = { LYNK_FFMPEG: '/o/ffmpeg', LYNK_FFPROBE: '/o/ffprobe', LYNK_CHROMIUM_PATH: '/o/chrome-headless-shell', LYNK_WHISPER_BIN: '/o/whisper-cli' };
+    const all = { ...own };
+    applyToolEnv(all, resolveResources(join(bare, 'app'), true, own, 'darwin', tempDir(), 'arm64').env);
+    expect(all).toMatchObject(own);
   });
 });

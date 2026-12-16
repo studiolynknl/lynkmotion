@@ -8,7 +8,7 @@ import { dirname, resolve } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { generateContext } from '@lynkmotion/core';
 import { createServer, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { closeRenderers, closeRenderSession, detectFaces, faceChromiumArgs, faceGpu, faceGpuHasFailed, faceLimits, facesPage, faceSampleRate, getBrowser, getFaceBrowser, getRenderSession, ProjectStore, RenderRoutes, renderPages, renderStill, withRenderSession } from '../src/index.ts';
 import { chromiumUnder, faceVideo, running, tempDir, testMedia } from './fixtures.ts';
 
@@ -348,6 +348,31 @@ describe('face detection', () => {
     await expect(detectFaces(store, asset)).rejects.toThrow(/closed/);
     expect(chromiumUnder().size).toBe(0);
   }, 60_000);
+
+  it('a closed project\'s render server answers nothing more, also on a connection that was busy as it closed', async () => {
+    const { store } = await storeWithFace();
+    const session = await getRenderSession(store);
+    const sock = connect(Number(new URL(session.baseUrl).port), '127.0.0.1');
+    const replies: string[] = [];
+    sock.on('data', (d) => replies.push(String(d).split('\r\n')[0]));
+    sock.on('error', () => undefined);
+    const ended = new Promise<void>((r) => sock.once('close', () => r()));
+    // a first request and its answer, so the server has the connection
+    sock.write('GET /render.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+    await expect.poll(() => replies.length).toBe(1);
+    expect(replies[0]).toBe('HTTP/1.1 200 OK');
+    // a second one under way (its headers not all there) when the project closes
+    sock.write('GET /render.html HTTP/1.1\r\nHost: 127.0.0.1\r\n');
+    await new Promise((r) => setTimeout(r, 100));
+    await closeRenderSession(store);
+    sock.write('\r\n');
+    // the connection is closed, not kept alive to serve the project after its close
+    const outcome = await Promise.race([ended.then(() => 'closed'), new Promise((r) => setTimeout(() => r('still open'), 2_000))]);
+    sock.destroy();
+    expect(outcome).toBe('closed');
+    expect(replies).toHaveLength(1);
+    await store.close();
+  });
 
   it.runIf(process.platform === 'linux')('a close that races an in-flight launch leaves no Chromium under the process', async () => {
     // the project closes at every point of opening its export pages and its faces page

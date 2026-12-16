@@ -223,6 +223,7 @@ export function getRenderSession(store: ProjectStore, existing?: { routes: Rende
         // Without a page nothing will close this server, and it would keep the process alive.
         if (server) {
           server.close();
+          server.closeAllConnections();
           routes.dispose();
         }
         throw e;
@@ -255,7 +256,9 @@ async function endSession(store: ProjectStore) {
     const s = await p;
     s.closed = true;
     for (const pg of s.pages) await pg.context().close().catch(() => undefined);
+    // and its connections: one busy as it closed would be kept alive, serving the closed project
     s.server?.close();
+    s.server?.closeAllConnections();
     if (s.server) s.routes.dispose();
   } catch { /* it never opened */ }
 }

@@ -13,6 +13,8 @@ interface DesktopBridge {
   onOpenConnect?: (cb: () => void) => () => void;
   getPrefs?: () => Promise<unknown>;
   setPrefs?: (prefs: Record<string, unknown>) => Promise<unknown>;
+  openKeyPage?: (provider: string) => Promise<boolean>;
+  agentConfig?: () => Promise<{ config: Record<string, unknown>; command: string } | null>;
 }
 
 function bridge(): DesktopBridge | null {
@@ -45,6 +47,18 @@ export const desktop = {
   onOpenConnect: (cb: () => void) => bridge()?.onOpenConnect?.(cb) ?? (() => {}),
   /** Instellingen saved by the app for every project (null in a browser, which keeps them in localStorage). */
   getPrefs: async (): Promise<unknown> => (typeof bridge()?.getPrefs === 'function' ? bridge()!.getPrefs!() : null),
+  /**
+   * "Waar vind ik mijn sleutel?": in the app, main opens the provider's key page in the system browser
+   * (only that page). False in a browser, where the link opens it in a new tab itself.
+   */
+  openKeyPage: (provider: string): boolean => {
+    const open = bridge()?.openKeyPage;
+    if (typeof open !== 'function') return false;
+    void open(provider).catch(() => undefined);
+    return true;
+  },
+  /** The MCP config for another AI app, from the app (its welcome screen has no studio server); null in a browser. */
+  agentConfig: async () => (typeof bridge()?.agentConfig === 'function' ? bridge()!.agentConfig!() : null),
   /** Save a changed setting in the app too; nothing in a browser. Never throws. */
   savePrefs: (prefs: Record<string, unknown>) => { void bridge()?.setPrefs?.(prefs)?.catch(() => undefined); },
 };

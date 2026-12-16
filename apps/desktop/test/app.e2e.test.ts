@@ -11,6 +11,7 @@ import { _electron, type ElectronApplication, type Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ProjectStore } from '@lynkmotion/engine';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
+import { headerText, startFakeApi } from '../../cli/test/fake-providers.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const ELECTRON = createRequire(join(ROOT, 'package.json'))('electron') as unknown as string;
@@ -342,6 +343,105 @@ describe('settings across projects', () => {
       await app.close();
     }
   });
+});
+
+describe('settings on the start screen', () => {
+  /** The key field, by its label (the hint shown in its place has the same label). */
+  const keyField = (dlg: ReturnType<Page['locator']>, label: string) => dlg.getByLabel(label, { exact: true }).and(dlg.locator('input'));
+
+  it('the start screen opens Settings', async () => {
+    // a stand-in for the provider: no real key, no real API
+    const fake = await startFakeApi();
+    const KEY = `sk-proj-${'testkey'.repeat(6)}9b2c`;
+    const dir = await emptyProject('Met sleutel');
+    const userData = withRecent([dir]);
+    const { app, page, errors } = await launch(userData, { LYNK_DESKTOP_TEST_ENDPOINTS: JSON.stringify({ claude: fake.url, chatgpt: fake.url }) }, 'nl');
+    try {
+      // a Linux test machine has no keychain: Electron's in-memory password stands in for it, so safeStorage can encrypt
+      const encryption = await app.evaluate(({ safeStorage }) => {
+        if (process.platform === 'linux' && !safeStorage.isEncryptionAvailable()) safeStorage.setUsePlainTextEncryption(true);
+        return safeStorage.isEncryptionAvailable();
+      });
+      expect(encryption).toBe(true);
+      await page.waitForSelector('[data-testid=recent-item]');
+      const open = page.locator('[data-testid=settings-open]');
+      expect(await open.getAttribute('aria-label')).toBe('Instellingen');
+      await open.click();
+      const dlg = page.locator('[data-testid=settings-dialog]');
+      await dlg.waitFor();
+      expect(await dlg.locator('h2').textContent()).toBe('Instellingen');
+      expect(await dlg.textContent()).toContain('Geldt voor al je projecten.');
+      // from the start screen it opens on AI-assistent, as on R3-01
+      expect(await dlg.getByRole('tab', { name: 'AI-assistent' }).getAttribute('aria-selected')).toBe('true');
+
+      // the assistant's calls answer this page: choose ChatGPT, save a key, see it work
+      await dlg.getByRole('radio', { name: /ChatGPT/ }).click();
+      await keyField(dlg, 'Sleutel van OpenAI').fill(KEY);
+      await dlg.getByRole('button', { name: 'Bewaren' }).click();
+      await dlg.locator('[data-testid=settings-key-status]', { hasText: 'Werkt. Bewaard op deze computer.' }).waitFor({ timeout: 40_000 });
+      expect(await dlg.locator('[data-testid=settings-key-hint]').textContent()).toBe('sk-proj-…9b2c');
+      expect(await page.content()).not.toContain(KEY);
+      expect(await page.evaluate(() => JSON.stringify({ ...localStorage }))).not.toContain(KEY);
+      // checked with the provider (the fake), with the key; kept encrypted, never as text
+      expect(fake.seen.some((s) => headerText(s).includes(KEY))).toBe(true);
+      const saved = readFileSync(join(userData, 'settings.json'), 'utf8');
+      expect(saved).not.toContain(KEY);
+      expect(JSON.parse(saved).assistant.provider).toBe('chatgpt');
+      expect(JSON.parse(saved).keys.chatgpt).toBeTruthy();
+
+      // Waar vind ik mijn sleutel?: the provider's own page, in the system browser
+      await app.evaluate(({ shell }) => {
+        const g = globalThis as unknown as { opened: string[] };
+        g.opened = [];
+        shell.openExternal = (async (url: string) => { g.opened.push(url); }) as typeof shell.openExternal;
+      });
+      await dlg.getByRole('link', { name: 'Waar vind ik mijn sleutel?' }).click();
+      await expect.poll(() => app.evaluate(() => (globalThis as unknown as { opened: string[] }).opened)).toEqual(['https://platform.openai.com/api-keys']);
+      // main opens only those two pages, whatever a page asks for
+      expect(await page.evaluate(() => (window as unknown as { lynkDesktop: { openKeyPage(p: string): Promise<boolean> } }).lynkDesktop.openKeyPage('https://example.com'))).toBe(false);
+      expect(await app.evaluate(() => (globalThis as unknown as { opened: string[] }).opened)).toEqual(['https://platform.openai.com/api-keys']);
+      expect(page.url()).toMatch(/^file:/);
+
+      // Algemeen: the same settings as in a project, automatic updates included
+      await dlg.getByRole('tab', { name: 'Algemeen' }).click();
+      expect(await dlg.getByRole('switch', { name: 'Automatisch bijwerken' }).isVisible()).toBe(true);
+
+      // Koppelen opens the connect dialog, with the app's own MCP config
+      await dlg.getByRole('tab', { name: 'AI-assistent' }).click();
+      await dlg.locator('[data-testid=settings-connect]').click();
+      const connect = page.locator('[data-testid=connect-dialog]');
+      await connect.waitFor();
+      await expect.poll(() => page.inputValue('[data-testid=connect-config]')).not.toBe('');
+      expect(JSON.parse(await page.inputValue('[data-testid=connect-config]')).mcpServers.lynkmotion.args.at(-1)).toBe('mcp');
+      await page.keyboard.press('Escape');
+      await connect.waitFor({ state: 'detached' });
+      expect(await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe('settings-open');
+
+      // English, chosen here: the start screen speaks it once Settings closes
+      await open.click();
+      await dlg.waitFor();
+      await dlg.getByRole('tab', { name: 'Algemeen' }).click();
+      await dlg.getByRole('radio', { name: 'English' }).click();
+      expect(await dlg.locator('h2').textContent()).toBe('Settings');
+      await page.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'detached' });
+      await expect.poll(() => page.textContent('h1')).toBe('Your projects');
+      expect(await open.getAttribute('aria-label')).toBe('Settings');
+
+      // a project's studio sees the same provider and key: they apply to every project
+      await page.locator('[data-testid=recent-item]').click();
+      await waitForStudio(page, userData);
+      await page.click('[data-testid=settings-open]');
+      await dlg.waitFor();
+      await dlg.getByRole('tab', { name: 'AI assistant' }).click();
+      await dlg.locator('[data-testid=settings-key-hint]', { hasText: 'sk-proj-…9b2c' }).waitFor();
+      expect(await dlg.getByRole('radio', { name: /ChatGPT/ }).getAttribute('aria-checked')).toBe('true');
+      expect(errors).toEqual([]);
+    } finally {
+      await app.close();
+      await fake.close();
+    }
+  }, 120_000);
 });
 
 describe('studio server process', () => {

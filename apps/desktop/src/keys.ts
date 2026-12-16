@@ -27,8 +27,14 @@ export interface SafeStorage {
 
 export type KeysMessage = Extract<ToServer, { type: 'keys' }>;
 
-/** What a Settings call answers: the provider's state, or why nothing changed (in her language). */
-export type AssistantAnswer = ({ ok: true } & AssistantInfo) | { ok: false; error: string };
+/** Why a Settings call changed nothing; the studio shows its own sentence for each (strings `settings.errors`). */
+export type AssistantErrorCode = 'BAD_PROVIDER' | 'BAD_KEY' | 'NOT_ENCRYPTED' | 'KEY_NOT_SAVED' | 'PROVIDER_NOT_SAVED' | 'NOT_ALLOWED';
+
+/**
+ * What a Settings call answers: the provider's state, or why nothing changed. The page goes by `code`;
+ * `error` is the same reason as a sentence in her language, never an error's own message.
+ */
+export type AssistantAnswer = ({ ok: true } & AssistantInfo) | { ok: false; code: AssistantErrorCode; error: string };
 
 export interface AssistantSettingsOptions {
   /** The app's data folder, which holds settings.json. */
@@ -98,23 +104,19 @@ export function assistantSettings(o: AssistantSettingsOptions) {
     return { type: 'keys', keys, provider: s.assistant.provider };
   };
 
-  /** Settings' copy in her language. */
-  const copy = () => {
-    const lang = o.lang();
-    const t = lang === 'en' ? en : nl;
-    return {
-      notAKey: t.settings.notAKey, keyNotEncrypted: t.settings.keyNotEncrypted, unknownProvider: t.settings.unknownProvider,
-      keyNotSaved: t.settings.keyNotSaved, providerNotSaved: t.settings.providerNotSaved, notAllowed: t.settings.assistantNotAllowed,
-    };
+  /** A refusal: its code, and Settings' sentence for it in her language. */
+  const refuse = (code: AssistantErrorCode): AssistantAnswer => {
+    const t = o.lang() === 'en' ? en : nl;
+    return { ok: false, code, error: t.settings.errors[code] };
   };
 
-  /** Run a change; if it fails, the reason goes to the log and she gets `error` in her language. */
-  const saving = async (what: string, error: 'keyNotSaved' | 'providerNotSaved', fn: () => Promise<AssistantAnswer>): Promise<AssistantAnswer> => {
+  /** Run a change; if it fails, the reason goes to the log and she gets `code` (and its sentence). */
+  const saving = async (what: string, code: 'KEY_NOT_SAVED' | 'PROVIDER_NOT_SAVED', fn: () => Promise<AssistantAnswer>): Promise<AssistantAnswer> => {
     try {
       return await fn();
     } catch (err) {
       o.log?.(`assistant: ${what} could not be saved: ${(err as Error).message}`);
-      return { ok: false, error: copy()[error] };
+      return refuse(code);
     }
   };
 
@@ -124,12 +126,12 @@ export function assistantSettings(o: AssistantSettingsOptions) {
 
     /** Save (or with '' remove) a provider's key and check it: `lynk:assistant-set-key`. */
     async setKey(provider: unknown, raw: unknown): Promise<AssistantAnswer> {
-      if (!isProviderId(provider)) return { ok: false, error: copy().unknownProvider };
+      if (!isProviderId(provider)) return refuse('BAD_PROVIDER');
       const key = cleanKey(raw);
-      if (key === undefined) return { ok: false, error: copy().notAKey };
-      if (key && !o.safe.isEncryptionAvailable()) return { ok: false, error: copy().keyNotEncrypted };
+      if (key === undefined) return refuse('BAD_KEY');
+      if (key && !o.safe.isEncryptionAvailable()) return refuse('NOT_ENCRYPTED');
       if (key) o.secret?.(key);
-      return saving('the key', 'keyNotSaved', async () => {
+      return saving('the key', 'KEY_NOT_SAVED', async () => {
         setEncryptedKey(o.dataDir, provider, key ? o.safe.encryptString(key).toString('base64') : null);
         o.send(keysMessage());
         return { ok: true, ...(await info(provider)) };
@@ -138,8 +140,8 @@ export function assistantSettings(o: AssistantSettingsOptions) {
 
     /** Choose Claude or ChatGPT: `lynk:assistant-set-provider`. */
     async setProvider(provider: unknown): Promise<AssistantAnswer> {
-      if (!isProviderId(provider)) return { ok: false, error: copy().unknownProvider };
-      return saving('the provider', 'providerNotSaved', async () => {
+      if (!isProviderId(provider)) return refuse('BAD_PROVIDER');
+      return saving('the provider', 'PROVIDER_NOT_SAVED', async () => {
         setAssistantProvider(o.dataDir, provider);
         o.send(keysMessage());
         return { ok: true, ...(await info(provider)) };
@@ -147,7 +149,7 @@ export function assistantSettings(o: AssistantSettingsOptions) {
     },
 
     /** The answer to a page that may not use these calls (see mayUseAssistant). */
-    notAllowed: (): AssistantAnswer => ({ ok: false, error: copy().notAllowed }),
+    notAllowed: (): AssistantAnswer => refuse('NOT_ALLOWED'),
 
     /** The keys and provider for a server process that has just started. */
     keysMessage,

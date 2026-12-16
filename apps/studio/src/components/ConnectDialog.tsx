@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { api } from '../lib/api.ts';
-import { useStudio } from '../lib/store.ts';
 import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
 import { Dialog } from './ui/Dialog.tsx';
@@ -22,24 +20,27 @@ async function copyText(text: string, fallback: HTMLTextAreaElement | null): Pro
   }
 }
 
+type AgentConfig = { config: Record<string, unknown> };
+
 /**
- * Screen 10, "Claude koppelen": three steps, a button that copies the MCP config from the studio
- * server, and a status line that turns to connected once an edit or a progress report has come in
- * over MCP in this session.
+ * Screen 10, "Claude koppelen": three steps, a button that copies the MCP config, and a status line
+ * that turns to connected once an edit or a progress report has come in over MCP in this session.
+ * The config comes from `loadConfig` (the studio server, or the desktop app on its start screen);
+ * `connected` null leaves the status line out (the start screen has no project to watch).
  */
-export function ConnectDialog() {
+export function ConnectDialog({ onClose: close, connected, loadConfig }: {
+  onClose(): void; connected: boolean | null; loadConfig(): Promise<AgentConfig | null>;
+}) {
   const s = useStrings(); const C = s.connect;
-  const close = () => useStudio.setState({ dialog: null });
-  const connected = useStudio((x) => x.claudeSeen);
   const [config, setConfig] = useState('');
   const [copied, setCopied] = useState<'yes' | 'failed' | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     let live = true;
-    api.agentConfig().then((c) => { if (live) setConfig(JSON.stringify(c.config, null, 2)); }, () => undefined);
+    loadConfig().then((c) => { if (live && c) setConfig(JSON.stringify(c.config, null, 2)); }, () => undefined);
     return () => { live = false; };
-  }, []);
+  }, [loadConfig]);
   useEffect(() => {
     // "Gekopieerd" for about two seconds; after a failure the text stays out to copy by hand
     if (copied !== 'yes') return;
@@ -48,7 +49,7 @@ export function ConnectDialog() {
   }, [copied]);
 
   const copy = async () => {
-    const text = config || JSON.stringify((await api.agentConfig()).config, null, 2);
+    const text = config || JSON.stringify((await loadConfig())?.config ?? {}, null, 2);
     if (!config) setConfig(text);
     setCopied((await copyText(text, area.current)) ? 'yes' : 'failed');
   };
@@ -86,9 +87,11 @@ export function ConnectDialog() {
         ref={area} className={copied === 'failed' ? 'ui-config' : 'ui-offscreen'} value={config} readOnly
         tabIndex={copied === 'failed' ? 0 : -1} aria-hidden={copied === 'failed' ? undefined : true} aria-label={C.copy} data-testid="connect-config"
       />
-      <div className={`ui-dialog-info ui-status t-body-sm ${connected ? 'is-on' : ''}`} role="status" data-testid="connect-status">
-        <span className="ui-status-dot" aria-hidden />{connected ? C.connected : C.notConnected}
-      </div>
+      {connected !== null && (
+        <div className={`ui-dialog-info ui-status t-body-sm ${connected ? 'is-on' : ''}`} role="status" data-testid="connect-status">
+          <span className="ui-status-dot" aria-hidden />{connected ? C.connected : C.notConnected}
+        </div>
+      )}
     </Dialog>
   );
 }

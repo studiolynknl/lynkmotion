@@ -58,6 +58,10 @@ export const ICONS: Record<string, IconDef> = {
   wand: legacy('M3 13l7-7M10 3v2M13 6h-2M12.5 3.5l-1.5 1.5'),
   film: legacy('M2 3h12v10H2zM5 3v10M11 3v10M2 6h3M2 10h3M11 6h3M11 10h3'),
   agent: legacy('M8 2v2M4.5 5.5h7v6h-7zM6.5 8h.01M9.5 8h.01M3 8v2M13 8v2'),
+  // the key in Settings › AI-assistent, as drawn on canvas R3-01 (not yet in design/lynk-motion/icons)
+  key: ds('<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/>'),
+  // a status that needs her attention (Settings › AI-assistent)
+  alert: ds('<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/>'),
   stepBack: legacy('M10 4L6 8l4 4'),
   stepFwd: legacy('M6 4l4 4-4 4'),
 };

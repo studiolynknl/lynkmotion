@@ -5,7 +5,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -14,7 +14,9 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
 import { BUILTIN_SCENES, CAPTION_STYLE_PRESETS, clipBox, clipViewport, coverage, TEMPLATES, TEXT_STYLE_PRESETS, type Clip, type Project, type VisualClip } from '@lynkmotion/core';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
+import { fileKeyStore } from '../src/assistant/keys.ts';
 import { startStudioServer } from '../src/server.ts';
+import { headerText, startFakeApi, type FakeApi } from './fake-providers.ts';
 import { cutsProject } from './playback-bench.ts';
 
 // The studio servers below run for tests: their pages may take the ?lynk-test hook (window.__lynk).
@@ -735,10 +737,11 @@ describe('studio (e2e)', () => {
     }
     await check(() => page.click('[data-testid=export-open]'), 'export-dialog', 'export-open');
     await check(() => page.click('[data-testid=settings-open]'), 'settings-dialog', 'settings-open');
-    // Opnieuw koppelen swaps settings for the connect dialog; closing it returns to the settings button
+    // Koppelen (AI-assistent) swaps settings for the connect dialog; closing it returns to the settings button
     await check(async () => {
       await page.click('[data-testid=settings-open]');
-      await page.click('[data-testid=settings-reconnect]');
+      await page.getByRole('tab', { name: 'AI-assistent' }).click();
+      await page.click('[data-testid=settings-connect]');
     }, 'connect-dialog', 'settings-open');
     // the close button and a click on the scrim close too
     await page.click('[data-testid=settings-open]');
@@ -1067,6 +1070,9 @@ describe('editor layout, 4:5 at 1280x800 (e2e)', () => {
     await p45.click('[data-testid=settings-open]');
     await p45.locator('[data-testid=settings-dialog]').waitFor();
     expect(await smallTargets(p45)).toEqual([]);
+    await p45.getByRole('tab', { name: 'AI-assistent' }).click();
+    await p45.locator('[data-testid=settings-key-input]').waitFor();
+    expect(await smallTargets(p45), 'AI-assistent').toEqual([]);
     await p45.keyboard.press('Escape');
     await p45.locator('[data-testid=settings-dialog]').waitFor({ state: 'detached' });
   });
@@ -1088,6 +1094,10 @@ describe('editor layout, 4:5 at 1280x800 (e2e)', () => {
     await p45.locator('[data-testid=settings-dialog]').waitFor();
     await p45.waitForTimeout(250);
     expect(await lowContrast(p45), 'settings').toEqual([]);
+    await p45.getByRole('tab', { name: 'AI-assistent' }).click();
+    await p45.locator('[data-testid=settings-key-input]').waitFor();
+    await p45.waitForTimeout(250);
+    expect(await lowContrast(p45), 'AI-assistent').toEqual([]);
     await p45.keyboard.press('Escape');
     await p45.locator('[data-testid=settings-dialog]').waitFor({ state: 'detached' });
   });
@@ -1476,6 +1486,208 @@ describe('connect dialog (e2e)', () => {
       await p.close();
       await cp.srv.close();
     }
+  });
+});
+
+describe('settings: Algemeen and AI-assistent (e2e)', () => {
+  // test-only key: never a real one; the provider is the fake below
+  const KEY = `sk-ant-api03-${'testkey'.repeat(6)}3f9a`;
+  let fake: FakeApi;
+  let keysDir: string;
+  let sp: { dir: string; srv: Server };
+  let ps: Page;
+  const pageErrors: string[] = [];
+
+  beforeAll(async () => {
+    fake = await startFakeApi();
+    keysDir = tempDir('lynk-e2e-keys-');
+    const d = tempDir('lynk-e2e-settings-');
+    (await ProjectStore.init(d, { name: 'Instellingen' })).close();
+    // browser mode: keys.json in a folder of this test's own, the environment's keys ignored
+    sp = { dir: d, srv: await startStudioServer({ dir: d, port: 0, assistant: { keys: fileKeyStore(keysDir, {}), endpoints: { claude: fake.url, chatgpt: fake.url } } }) };
+    ps = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    ps.on('pageerror', (e) => pageErrors.push(e.message));
+    await ps.goto(sp.srv.url);
+    await ps.locator('[data-testid=waiting-screen]').waitFor();
+  });
+
+  afterAll(async () => {
+    await ps?.close();
+    await sp?.srv.close();
+    await fake?.close();
+  });
+
+  async function openSettings(tab?: 'AI-assistent') {
+    await ps.click('[data-testid=settings-open]');
+    const dlg = ps.locator('[data-testid=settings-dialog]');
+    await dlg.waitFor();
+    if (tab) await dlg.getByRole('tab', { name: tab }).click();
+    return dlg;
+  }
+  async function closeSettings() {
+    await ps.keyboard.press('Escape');
+    await ps.locator('[data-testid=settings-dialog]').waitFor({ state: 'detached' });
+  }
+  const focusedName = () => ps.evaluate(() => document.activeElement?.textContent ?? null);
+  /** The key field, by its label (the hint shown in its place has the same label). */
+  const keyField = (dlg: ReturnType<Page['locator']>, label: string) => dlg.getByLabel(label, { exact: true }).and(dlg.locator('input'));
+
+  it('settings has Algemeen and AI-assistent tabs with arrow-key navigation', async () => {
+    const dlg = await openSettings();
+    expect(await dlg.getByRole('tablist').getByRole('tab').allTextContents()).toEqual(['Algemeen', 'AI-assistent']);
+    const general = dlg.getByRole('tab', { name: 'Algemeen' });
+    const ai = dlg.getByRole('tab', { name: 'AI-assistent' });
+    // Algemeen first: the tab is chosen and the only one in the Tab order (roving tabindex)
+    expect(await general.getAttribute('aria-selected')).toBe('true');
+    expect(await ai.getAttribute('aria-selected')).toBe('false');
+    expect(await general.getAttribute('tabindex')).toBe('0');
+    expect(await ai.getAttribute('tabindex')).toBe('-1');
+    // each tab controls its panel, which is labelled by the tab
+    for (const tab of [general, ai]) {
+      const panel = ps.locator(`[id="${await tab.getAttribute('aria-controls')}"]`);
+      expect(await panel.getAttribute('role')).toBe('tabpanel');
+      expect(await panel.getAttribute('aria-labelledby')).toBe(await tab.getAttribute('id'));
+    }
+    const panelOf = async (tab: typeof general) => ps.locator(`[id="${await tab.getAttribute('aria-controls')}"]`);
+    expect(await (await panelOf(general)).isVisible()).toBe(true);
+    expect(await (await panelOf(ai)).isVisible()).toBe(false);
+    // Algemeen: taal, Rustige beweging, veilige zones (automatisch bijwerken only in the app)
+    expect(await dlg.getByRole('radiogroup', { name: 'Taal' }).isVisible()).toBe(true);
+    expect(await dlg.getByRole('radiogroup', { name: 'Rustige beweging' }).isVisible()).toBe(true);
+    expect(await dlg.getByRole('switch', { name: 'Veilige zones tonen' }).isVisible()).toBe(true);
+
+    // arrows move the choice and the focus, wrapping; Home and End go to the first and last
+    await general.focus();
+    await ps.keyboard.press('ArrowRight');
+    expect(await ai.getAttribute('aria-selected')).toBe('true');
+    expect(await focusedName()).toBe('AI-assistent');
+    expect(await (await panelOf(ai)).isVisible()).toBe(true);
+    expect(await (await panelOf(general)).isVisible()).toBe(false);
+    expect(await dlg.getByRole('radiogroup', { name: 'Aanbieder' }).isVisible()).toBe(true);
+    await ps.keyboard.press('ArrowRight');
+    expect(await general.getAttribute('aria-selected')).toBe('true');
+    expect(await focusedName()).toBe('Algemeen');
+    await ps.keyboard.press('ArrowLeft');
+    expect(await ai.getAttribute('aria-selected')).toBe('true');
+    await ps.keyboard.press('Home');
+    expect(await general.getAttribute('aria-selected')).toBe('true');
+    expect(await focusedName()).toBe('Algemeen');
+    await ps.keyboard.press('End');
+    expect(await ai.getAttribute('aria-selected')).toBe('true');
+    expect(await ai.getAttribute('tabindex')).toBe('0');
+    expect(await general.getAttribute('tabindex')).toBe('-1');
+    // Tab leaves the tab list for the chosen panel, not for the other tab
+    await ps.keyboard.press('Tab');
+    expect(await ps.evaluate((id) => !!document.activeElement?.closest(`[id="${id}"]`), await ai.getAttribute('aria-controls'))).toBe(true);
+    await closeSettings();
+  });
+
+  it('saving a key shows Werkt and the masked hint, never the key', async () => {
+    const dlg = await openSettings('AI-assistent');
+    const claude = dlg.getByRole('radio', { name: /Claude/ });
+    const chatgpt = dlg.getByRole('radio', { name: /ChatGPT/ });
+    await claude.waitFor();
+    expect(await claude.getAttribute('aria-checked')).toBe('true');
+    expect(await claude.textContent()).toContain('Van Anthropic');
+    expect(await chatgpt.textContent()).toContain('Van OpenAI');
+    expect(await dlg.textContent()).toContain('Je betaalt per gebruik bij de aanbieder, niet via Lynk Motion.');
+
+    // no key yet: a field to paste one into
+    const field = keyField(dlg, 'Sleutel van Anthropic');
+    await field.waitFor();
+    await field.fill(KEY);
+    await dlg.getByRole('button', { name: 'Bewaren' }).click();
+    await dlg.locator('[data-testid=settings-key-status]', { hasText: 'Werkt. Bewaard op deze computer.' }).waitFor();
+    expect(await dlg.locator('[data-testid=settings-key-hint]').textContent()).toBe('sk-ant-…3f9a');
+    // the typed key is gone from the page: not in the DOM, a field, storage or the address
+    expect(await ps.content()).not.toContain(KEY);
+    expect(await ps.evaluate(() => [...document.querySelectorAll('input')].map((i) => i.value).join('\n'))).not.toContain(KEY);
+    expect(await ps.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }))).not.toContain(KEY);
+    expect(ps.url()).not.toContain(KEY);
+    // it went to the provider once, from the server, and is kept in keys.json
+    expect(fake.seen.filter((s) => headerText(s).includes(KEY)).length).toBeGreaterThan(0);
+    expect(JSON.parse(readFileSync(join(keysDir, 'keys.json'), 'utf8')).claude).toBe(KEY);
+
+    // Wijzigen clears the field for a new key; saving it empty removes nothing
+    await dlg.getByRole('button', { name: 'Wijzigen' }).click();
+    expect(await field.inputValue()).toBe('');
+    expect(await dlg.getByRole('button', { name: 'Bewaren' }).isDisabled()).toBe(true);
+    await dlg.getByRole('button', { name: 'Annuleren' }).click();
+    expect(await dlg.locator('[data-testid=settings-key-hint]').textContent()).toBe('sk-ant-…3f9a');
+    expect(JSON.parse(readFileSync(join(keysDir, 'keys.json'), 'utf8')).claude).toBe(KEY);
+    await closeSettings();
+
+    // opened again: the hint and the status come from the server
+    const again = await openSettings('AI-assistent');
+    await again.locator('[data-testid=settings-key-status]', { hasText: 'Werkt. Bewaard op deze computer.' }).waitFor();
+    expect(await again.locator('[data-testid=settings-key-hint]').textContent()).toBe('sk-ant-…3f9a');
+
+    // ChatGPT: chosen for every project, with its own (empty) key field
+    await again.getByRole('radio', { name: /ChatGPT/ }).click();
+    await keyField(again, 'Sleutel van OpenAI').waitFor();
+    await expect.poll(() => JSON.parse(readFileSync(join(keysDir, 'keys.json'), 'utf8')).provider).toBe('chatgpt');
+    expect(await again.getByRole('radio', { name: /ChatGPT/ }).getAttribute('aria-checked')).toBe('true');
+    // arrows choose in the provider group too
+    await ps.keyboard.press('ArrowLeft');
+    await again.locator('[data-testid=settings-key-hint]').waitFor();
+    await expect.poll(() => JSON.parse(readFileSync(join(keysDir, 'keys.json'), 'utf8')).provider).toBe('claude');
+    expect(pageErrors).toEqual([]);
+    await closeSettings();
+  });
+
+  it('shows its own sentence for a refused key, never the server\'s English message', async () => {
+    const dlg = await openSettings('AI-assistent');
+    await dlg.locator('[data-testid=settings-key-hint]').waitFor();
+    await dlg.getByRole('button', { name: 'Wijzigen' }).click();
+    // the real server refuses a key with spaces: BAD_KEY, with an English message next to the code
+    await keyField(dlg, 'Sleutel van Anthropic').fill('sk-ant met spaties');
+    await dlg.getByRole('button', { name: 'Bewaren' }).click();
+    const error = dlg.locator('[data-testid=settings-key-error]');
+    await error.waitFor();
+    expect(await error.textContent()).toBe('Dit is geen API-sleutel. Plak de sleutel zoals de aanbieder hem geeft.');
+    expect(await dlg.textContent()).not.toContain('That is not an API key');
+    // a code the studio does not know, with an English message: its own general sentence
+    await ps.route('**/api/assistant/key', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'SOMETHING_NEW', message: 'Internal failure in English' } }) }));
+    try {
+      await keyField(dlg, 'Sleutel van Anthropic').fill(`sk-ant-${'nieuw'.repeat(6)}`);
+      await dlg.getByRole('button', { name: 'Bewaren' }).click();
+      await error.filter({ hasText: 'Dat lukte niet. Probeer het nog eens.' }).waitFor();
+      expect(await dlg.textContent()).not.toContain('Internal failure');
+    } finally {
+      await ps.unroute('**/api/assistant/key');
+    }
+    // nothing was replaced
+    expect(JSON.parse(readFileSync(join(keysDir, 'keys.json'), 'utf8')).claude).toBe(KEY);
+    await closeSettings();
+  });
+
+  it('Waar vind ik mijn sleutel? opens the provider\'s key page in a new tab', async () => {
+    const dlg = await openSettings('AI-assistent');
+    const link = dlg.getByRole('link', { name: 'Waar vind ik mijn sleutel?' });
+    expect(await link.getAttribute('href')).toBe('https://console.anthropic.com/settings/keys');
+    expect(await link.getAttribute('target')).toBe('_blank');
+    expect(await link.getAttribute('rel')).toBe('noopener');
+    await dlg.getByRole('radio', { name: /ChatGPT/ }).click();
+    await expect.poll(() => link.getAttribute('href')).toBe('https://platform.openai.com/api-keys');
+    await dlg.getByRole('radio', { name: /Claude/ }).click();
+    await expect.poll(() => link.getAttribute('href')).toBe('https://console.anthropic.com/settings/keys');
+    await closeSettings();
+  });
+
+  it('Andere AI-app koppelen opens the connect dialog', async () => {
+    const dlg = await openSettings('AI-assistent');
+    const row = dlg.locator('[data-testid=settings-connect-row]');
+    expect(await row.textContent()).toContain('Andere AI-app koppelen');
+    expect(await row.textContent()).toContain('Voor gevorderden.');
+    await row.getByRole('button', { name: 'Koppelen' }).click();
+    const connect = ps.locator('[data-testid=connect-dialog]');
+    await connect.waitFor();
+    await dlg.waitFor({ state: 'detached' });
+    expect(await connect.locator('h2').textContent()).toBe('Claude koppelen');
+    await expect.poll(() => ps.inputValue('[data-testid=connect-config]')).not.toBe('');
+    await ps.keyboard.press('Escape');
+    await connect.waitFor({ state: 'detached' });
+    expect(await ps.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe('settings-open');
   });
 });
 

@@ -19,6 +19,8 @@ import { projectNames, recentCards, startStrings, thumbnails, welcomeLang, welco
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
 import { importPaths, startServerProcess, type ServerProcess } from './server-host.ts';
 import { assistantSettings, checkKey, mayUseAssistant } from './keys.ts';
+import { isProviderId, type ProviderId } from '@lynkmotion/cli/assistant/keys';
+import { KEY_PAGES } from '../../studio/src/lib/assistant.ts';
 import { createLog } from './log.ts';
 
 const HERE = import.meta.dirname;
@@ -56,6 +58,19 @@ const TESTING = process.env.LYNK_DESKTOP_TEST === '1';
 /** Folder chosen by a test instead of a native dialog (only with LYNK_DESKTOP_TEST=1, see testHook). */
 const testPick = () => testHook(process.env, 'LYNK_DESKTOP_TEST_PICK');
 
+/**
+ * A stand-in for the providers' APIs, as JSON `{ claude?, chatgpt? }` of base URLs (only with
+ * LYNK_DESKTOP_TEST=1, see testHook): the app's tests check keys against a fake, never a real API.
+ */
+const testEndpoints = (): Partial<Record<ProviderId, string>> => {
+  try {
+    const v = JSON.parse(testHook(process.env, 'LYNK_DESKTOP_TEST_ENDPOINTS') ?? '{}') as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(v).filter(([k, url]) => isProviderId(k) && typeof url === 'string'));
+  } catch {
+    return {};
+  }
+};
+
 /** The welcome screen's language: the one chosen in Instellingen, else the system's (Dutch unless it is English). */
 const lang = () => loadSettings(userData).prefs.lang ?? welcomeLang(app.getLocale());
 
@@ -74,6 +89,7 @@ const assistant = assistantSettings({
     env: { ...process.env } as Record<string, string>,
     provider,
     key,
+    baseURL: testEndpoints()[provider],
   }),
   send: (message) => server?.send(message),
   secret: (key) => log.secret(key),
@@ -123,6 +139,8 @@ async function startServer(dir: string, create?: { name: string }): Promise<Serv
     // the tool variables were applied to this process's environment at start-up
     env: { ...process.env } as Record<string, string>,
     agentConfig: agentConfigFor(lynkLaunch()),
+    // tests only: the assistant's providers are a fake (empty otherwise)
+    endpoints: testEndpoints(),
     // `lynk mcp` without a folder (the Connect config) reads this file to name the open project when it asks which one
     currentProjectFile: join(userData, 'current-project.json'),
     create,
@@ -414,6 +432,15 @@ function registerIpc() {
     if (on) void updates?.check();
     return s.autoUpdate;
   });
+  // "Waar vind ik mijn sleutel?": the provider's key page in her browser, and no other address
+  ipcMain.handle('lynk:open-key-page', (e, body: unknown) => {
+    const provider = ((body ?? {}) as { provider?: unknown }).provider;
+    if (!mayAssist(e) || !isProviderId(provider)) return false;
+    void shell.openExternal(KEY_PAGES[provider]).catch((err: Error) => log(`could not open the key page: ${err.message}`));
+    return true;
+  });
+  // "Andere AI-app koppelen" on the start screen, which has no studio server to ask
+  ipcMain.handle('lynk:agent-config', (e) => (trusted(e) ? agentConfigFor(lynkLaunch()) : null));
   // Settings › AI-assistent, from the start screen and from the studio: those two pages only, not any
   // other file: page. The key goes from the page to main once; only its hint and status come back, and a
   // refusal is a sentence in her language (the reason, if any, goes to main.log).

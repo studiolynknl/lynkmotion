@@ -26,7 +26,7 @@ export function startStrings(lang: WelcomeLang) {
 export function welcomeStrings(lang: WelcomeLang) {
   const t = lang === 'en' ? en : nl;
   const { title, subtitle, open, new: create, empty } = t.start;
-  return { appName: t.appName, title, subtitle, open, new: create, empty, help: t.common.help };
+  return { appName: t.appName, title, subtitle, open, new: create, empty, help: t.common.help, settings: t.common.settings };
 }
 
 /** The cached filmstrip a card's first frame is cut from: one tile of it, in pixels. */

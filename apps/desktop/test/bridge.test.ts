@@ -13,7 +13,7 @@ describe('desktop bridge', () => {
     const ipc = Object.assign(new EventEmitter(), { invoke: async (...a: unknown[]) => { calls.push(a); return a[0]; } });
     const api = desktopBridge(ipc, 'win32');
     expect(api.platform).toBe('win32');
-    expect(Object.keys(api).sort()).toEqual(['assistant', 'forget', 'getAutoUpdate', 'getPrefs', 'importFiles', 'info', 'newProject', 'onOpenConnect', 'openProject', 'platform', 'setAutoUpdate', 'setPrefs', 'showItemInFolder', 'welcome'].sort());
+    expect(Object.keys(api).sort()).toEqual(['agentConfig', 'assistant', 'forget', 'getAutoUpdate', 'getPrefs', 'importFiles', 'info', 'newProject', 'onOpenConnect', 'openKeyPage', 'openProject', 'platform', 'setAutoUpdate', 'setPrefs', 'showItemInFolder', 'welcome'].sort());
     await api.showItemInFolder('/p/exports/a.mp4');
     await api.getAutoUpdate();
     await api.setAutoUpdate(false);
@@ -22,9 +22,12 @@ describe('desktop bridge', () => {
     await api.assistant.get();
     await api.assistant.setKey('claude', 'sk-ant-x');
     await api.assistant.setProvider('chatgpt');
+    await api.openKeyPage('chatgpt');
+    await api.agentConfig();
     expect(calls).toEqual([
       ['lynk:show-item', '/p/exports/a.mp4'], ['lynk:get-auto-update'], ['lynk:set-auto-update', false], ['lynk:get-prefs'], ['lynk:set-prefs', { lang: 'en' }],
       ['lynk:assistant-get'], ['lynk:assistant-set-key', { provider: 'claude', key: 'sk-ant-x' }], ['lynk:assistant-set-provider', { provider: 'chatgpt' }],
+      ['lynk:open-key-page', { provider: 'chatgpt' }], ['lynk:agent-config'],
     ]);
     let opened = 0;
     const off = api.onOpenConnect(() => opened++);

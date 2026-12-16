@@ -16,11 +16,14 @@ import { Viewer } from './components/Viewer.tsx';
 import { Handover } from './components/stage/Handover.tsx';
 import { WaitingScreen } from './components/stage/WaitingScreen.tsx';
 import { WorkingScreen } from './components/stage/WorkingScreen.tsx';
+import { api } from './lib/api.ts';
 import { desktop } from './lib/desktop.ts';
 import { useReducedMotion } from './lib/motion.ts';
 import { installShortcuts } from './lib/shortcuts.ts';
 import { startSync, useStudio } from './lib/store.ts';
 import { useStrings } from './strings/index.ts';
+
+const closeDialog = () => useStudio.setState({ dialog: null });
 
 function ErrorToast() {
   const s = useStrings();
@@ -87,6 +90,7 @@ export function App() {
   const exportOpen = useStudio((s) => s.exportOpen);
   const stage = useStudio((s) => s.stage);
   const dialog = useStudio((s) => s.dialog);
+  const claudeSeen = useStudio((s) => s.claudeSeen);
   const [frame, setFrame] = useState<HTMLCanvasElement | null>(null);
   const reducedMotion = useReducedMotion();
   useEffect(() => startSync(), []);
@@ -99,8 +103,8 @@ export function App() {
     <Fragment key="overlays">
       {!connected && <div className="toast">{s.disconnected}</div>}
       <ErrorToast />
-      {dialog === 'settings' && <SettingsDialog />}
-      {dialog === 'connect' && <ConnectDialog />}
+      {dialog === 'settings' && <SettingsDialog onClose={closeDialog} onConnect={() => useStudio.setState({ dialog: 'connect' })} />}
+      {dialog === 'connect' && <ConnectDialog onClose={closeDialog} connected={claudeSeen} loadConfig={api.agentConfig} />}
     </Fragment>
   );
   if (stage === 'waiting') {

@@ -90,10 +90,10 @@ describe('the key in the app', () => {
     expect(settings(fakeSafe()).keysMessage()).toEqual({ type: 'keys', keys: { claude: KEY }, provider: 'chatgpt' });
 
     // what cannot be a key or a provider is refused, without repeating it
-    for (const [p, k, error] of [['gemini', KEY, null], ['claude', `${KEY} ${KEY}`, nl.settings.notAKey], ['claude', 42, nl.settings.notAKey]] as const) {
+    for (const [p, k, code] of [['gemini', KEY, null], ['claude', `${KEY} ${KEY}`, 'BAD_KEY'], ['claude', 42, 'BAD_KEY']] as const) {
       const r = await a.setKey(p, k);
       expect(r.ok).toBe(false);
-      if (error) expect(r).toEqual({ ok: false, error });
+      if (code) expect(r).toEqual({ ok: false, code, error: nl.settings.errors[code] });
       expect(JSON.stringify(r)).not.toContain(KEY);
     }
     expect(await a.setProvider('gemini')).toMatchObject({ ok: false });
@@ -102,7 +102,7 @@ describe('the key in the app', () => {
     const other = tempDir();
     const before = sent.length;
     const b = settings(fakeSafe(false), other);
-    expect(await b.setKey('claude', KEY)).toEqual({ ok: false, error: nl.settings.keyNotEncrypted });
+    expect(await b.setKey('claude', KEY)).toEqual({ ok: false, code: 'NOT_ENCRYPTED', error: nl.settings.errors.NOT_ENCRYPTED });
     expect(existsSync(join(other, 'settings.json')) ? readFileSync(join(other, 'settings.json'), 'utf8') : '').not.toContain('keys');
     expect(sent).toHaveLength(before);
     expect(checked).toHaveLength(1);
@@ -139,24 +139,24 @@ describe('the key in the app', () => {
     }
   });
 
-  it('refuses in her language, never with the raw error', async () => {
+  it('refuses with a code and a sentence in her language, never with the raw error', async () => {
     const broken = join(tempDir(), 'not-a-folder');
     writeFileSync(broken, 'x');
     const logged: string[] = [];
     let lang: 'nl' | 'en' = 'nl';
     const a = assistantSettings({ dataDir: broken, safe: fakeSafe(), lang: () => lang, check: async () => 'ok', send: () => {}, log: (line) => void logged.push(line) });
     // settings.json cannot be written: the reason goes to the log, she gets a sentence
-    expect(await a.setKey('claude', KEY)).toEqual({ ok: false, error: nl.settings.keyNotSaved });
-    expect(await a.setProvider('chatgpt')).toEqual({ ok: false, error: nl.settings.providerNotSaved });
+    expect(await a.setKey('claude', KEY)).toEqual({ ok: false, code: 'KEY_NOT_SAVED', error: nl.settings.errors.KEY_NOT_SAVED });
+    expect(await a.setProvider('chatgpt')).toEqual({ ok: false, code: 'PROVIDER_NOT_SAVED', error: nl.settings.errors.PROVIDER_NOT_SAVED });
     expect(logged.join('\n')).toMatch(/ENOTDIR|EEXIST/);
     expect(logged.join('\n')).not.toContain(KEY);
-    expect(await a.setKey('gemini', KEY)).toEqual({ ok: false, error: nl.settings.unknownProvider });
-    expect(await a.setProvider('gemini')).toEqual({ ok: false, error: nl.settings.unknownProvider });
-    expect(a.notAllowed()).toEqual({ ok: false, error: nl.settings.assistantNotAllowed });
+    expect(await a.setKey('gemini', KEY)).toEqual({ ok: false, code: 'BAD_PROVIDER', error: nl.settings.errors.BAD_PROVIDER });
+    expect(await a.setProvider('gemini')).toEqual({ ok: false, code: 'BAD_PROVIDER', error: nl.settings.errors.BAD_PROVIDER });
+    expect(a.notAllowed()).toEqual({ ok: false, code: 'NOT_ALLOWED', error: nl.settings.errors.NOT_ALLOWED });
     lang = 'en';
-    expect(await a.setKey('claude', KEY)).toEqual({ ok: false, error: en.settings.keyNotSaved });
-    expect(await a.setProvider('gemini')).toEqual({ ok: false, error: en.settings.unknownProvider });
-    expect(a.notAllowed()).toEqual({ ok: false, error: en.settings.assistantNotAllowed });
+    expect(await a.setKey('claude', KEY)).toEqual({ ok: false, code: 'KEY_NOT_SAVED', error: en.settings.errors.KEY_NOT_SAVED });
+    expect(await a.setProvider('gemini')).toEqual({ ok: false, code: 'BAD_PROVIDER', error: en.settings.errors.BAD_PROVIDER });
+    expect(a.notAllowed()).toEqual({ ok: false, code: 'NOT_ALLOWED', error: en.settings.errors.NOT_ALLOWED });
     // main hands the page these answers only: no English of its own, no error's message
     const main = readFileSync(join(SRC, 'main.ts'), 'utf8');
     const handlers = main.slice(main.indexOf("'lynk:assistant-get'"), main.indexOf('if (TESTING) registerTestIpc()'));

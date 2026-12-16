@@ -1,18 +1,24 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { assistant, KEY_PAGES, PROVIDERS, type AssistantError, type AssistantResult, type AssistantView, type ProviderId } from '../lib/assistant.ts';
 import { desktop } from '../lib/desktop.ts';
 import { getMotionPreference, setMotionPreference, type MotionPreference } from '../lib/motion.ts';
 import { setSafeZones, useSafeZones } from '../lib/prefs.ts';
-import { useStudio } from '../lib/store.ts';
 import { getLang, setLang, useStrings, type Lang } from '../strings/index.ts';
-import { Dialog } from './ui/Dialog.tsx';
+import { Icon } from './Icon.tsx';
+import { Dialog, DialogSection } from './ui/Dialog.tsx';
+import { ExportOption } from './ui/ExportOption.tsx';
+import { radioKey } from './ui/radio.ts';
 import { SegmentedControl } from './ui/SegmentedControl.tsx';
+import { TabPanel, Tabs } from './ui/Tabs.tsx';
 import { Toggle } from './ui/Toggle.tsx';
 
 declare const __LYNK_VERSION__: string;
 
-function Row({ title, sub, children }: { title: string; sub: string; children: ReactNode }) {
+export type SettingsTab = 'general' | 'assistant';
+
+function Row({ title, sub, children, testId }: { title: string; sub: string; children: ReactNode; testId?: string }) {
   return (
-    <div className="ui-setting">
+    <div className="ui-setting" data-testid={testId}>
       <div>
         <div className="ui-setting-title">{title}</div>
         <div className="ui-setting-sub">{sub}</div>
@@ -22,19 +28,13 @@ function Row({ title, sub, children }: { title: string; sub: string; children: R
   );
 }
 
-/**
- * Screen 11, "Instellingen": language (switches at once), safe zones (the viewer's own setting),
- * Rustige beweging, automatic updates (only inside the desktop app), connecting Claude again, and
- * the version.
- */
-export function SettingsDialog() {
+/** Algemeen: language (switches at once), safe zones, Rustige beweging, automatic updates (only in the app), the version. */
+function GeneralSettings() {
   const s = useStrings(); const S = s.settings;
-  const close = () => useStudio.setState({ dialog: null });
   const safe = useSafeZones();
   const [motion, setMotion] = useState<MotionPreference>(getMotionPreference);
   const [autoUpdate, setAutoUpdate] = useState<boolean | null>(null);
   const [version, setVersion] = useState(__LYNK_VERSION__);
-  const connected = useStudio((x) => x.claudeSeen);
   const lang = getLang();
 
   useEffect(() => {
@@ -46,10 +46,7 @@ export function SettingsDialog() {
   }, []);
 
   return (
-    <Dialog
-      title={S.title} subtitle={S.subtitle} onClose={close} width={640} testId="settings-dialog"
-      actions={<button type="button" className="btn primary" onClick={close}>{S.done}</button>}
-    >
+    <>
       <div className="ui-settings">
         <Row title={S.language} sub={S.languageSub}>
           <SegmentedControl<Lang>
@@ -74,11 +71,195 @@ export function SettingsDialog() {
             />
           </Row>
         )}
-        <Row title={S.claude} sub={connected ? S.claudeSub : S.claudeNotConnected}>
-          <button type="button" className="btn small" onClick={() => useStudio.setState({ dialog: 'connect' })} data-testid="settings-reconnect">{S.reconnect}</button>
-        </Row>
       </div>
       <div className="t-label ui-version">{S.version(version)}</div>
+    </>
+  );
+}
+
+/**
+ * AI-assistent: Claude or ChatGPT (a radio group of two cards), the chosen provider's key, its status,
+ * the cost note with the link to the provider's key page, and "Andere AI-app koppelen".
+ *
+ * The key field is not React state: the typed key is read from the field once when she saves, sent to
+ * main (the app) or the studio server (a browser), and the field is cleared. What comes back, and what
+ * is shown, is the hint (`sk-ant-…3f9a`) and the status, never the key.
+ */
+function AssistantSettings({ onConnect }: { onConnect(): void }) {
+  const s = useStrings(); const S = s.settings;
+  const keyId = useId();
+  /** What the backend last said: the chosen provider, its key's status and hint. */
+  const [info, setInfo] = useState<AssistantView | null>(null);
+  /** The card she just chose, shown as chosen while the backend saves it. */
+  const [choosing, setChoosing] = useState<ProviderId | null>(null);
+  const [savingKey, setSavingKey] = useState(false);
+  const [error, setError] = useState<AssistantError | null>(null);
+  /** Wijzigen: an empty field for a new key, in place of the hint. */
+  const [editing, setEditing] = useState(false);
+  /** Whether the field holds anything (so Bewaren can be off); never what it holds. */
+  const [typed, setTyped] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
+  const changeButton = useRef<HTMLButtonElement>(null);
+  const live = useRef(true);
+  /** Only the answer to the latest request counts (she may click the other card before the first answer). */
+  const latest = useRef(0);
+
+  const answer = (n: number, r: AssistantResult) => {
+    if (!live.current || n !== latest.current) return false;
+    if (r.ok) { setInfo(r.info); setError(null); } else setError(r.code);
+    return true;
+  };
+
+  useEffect(() => {
+    live.current = true;
+    const n = ++latest.current;
+    void assistant.get().then((r) => answer(n, r));
+    return () => { live.current = false; };
+  }, []);
+
+  const provider: ProviderId = choosing ?? info?.provider ?? 'claude';
+  // the backend has answered for the provider shown
+  const known = !!info && info.provider === provider && !choosing;
+  const showHint = known && !!info.keyHint && !editing;
+
+  const choose = async (p: ProviderId) => {
+    if (p === provider) return;
+    const n = ++latest.current;
+    setChoosing(p); setEditing(false); setError(null);
+    const r = await assistant.setProvider(p);
+    if (answer(n, r)) setChoosing(null);
+  };
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const el = field.current;
+    if (!el || savingKey) return;
+    const key = el.value;
+    // sent once, then gone from the page; an empty field changes nothing
+    el.value = '';
+    setTyped(false);
+    if (!key.trim()) return;
+    const n = ++latest.current;
+    setSavingKey(true); setError(null);
+    const r = await assistant.setKey(provider, key);
+    if (!live.current) return;
+    setSavingKey(false);
+    if (!answer(n, r)) return;
+    if (r.ok) {
+      setEditing(false);
+      requestAnimationFrame(() => changeButton.current?.focus());
+    }
+    // refused: the field is back, empty, for another try
+    else requestAnimationFrame(() => field.current?.focus());
+  };
+
+  const change = () => {
+    setEditing(true); setError(null); setTyped(false);
+    // the field takes the hint's place: focus it once it is there
+    requestAnimationFrame(() => field.current?.focus());
+  };
+  const cancel = () => {
+    if (field.current) field.current.value = '';
+    setEditing(false); setTyped(false); setError(null);
+  };
+
+  const openKeyPage = (e: MouseEvent<HTMLAnchorElement>) => {
+    // in the app, main opens the page in her browser; in a browser, the link opens a new tab
+    if (desktop.openKeyPage(provider)) e.preventDefault();
+  };
+
+  // while she types a new key, the old key's status would describe the wrong key
+  const status = !known || savingKey ? 'checking' : editing || info.status === 'missing' ? null : info.status;
+
+  return (
+    <div className="ui-assistant">
+      <DialogSection title={S.providerQuestion}>
+        <div role="radiogroup" aria-label={S.providerGroup} className="ui-provider-grid" data-testid="settings-providers">
+          {PROVIDERS.map((p, i) => (
+            <ExportOption
+              key={p} name={S.providers[p].name} meta={S.providers[p].by} checked={p === provider} testId={`settings-provider-${p}`}
+              onSelect={() => void choose(p)} onKeyDown={(e) => radioKey(e, i, PROVIDERS.length, (n) => void choose(PROVIDERS[n]))}
+            />
+          ))}
+        </div>
+      </DialogSection>
+
+      <div className="ui-key">
+        {showHint || !known ? (
+          <>
+            <div className="ui-key-label t-caption" id={`${keyId}-label`}>{S.keyLabel[provider]}</div>
+            <div className="ui-key-row">
+              <span className="ui-key-box" role="group" aria-labelledby={`${keyId}-label`}>
+                <Icon name="key" size={18} />
+                <span className="ui-key-hint" data-testid="settings-key-hint">{showHint ? info.keyHint : ''}</span>
+              </span>
+              <button ref={changeButton} type="button" className="btn" onClick={change} disabled={!showHint} data-testid="settings-key-change">{S.change}</button>
+            </div>
+          </>
+        ) : (
+          <form className="ui-key-form" onSubmit={(e) => void save(e)}>
+            <label className="ui-key-label t-caption" htmlFor={`${keyId}-input`}>{S.keyLabel[provider]}</label>
+            <div className="ui-key-row">
+              <span className="ui-key-box ui-key-box--input">
+                <Icon name="key" size={18} />
+                <input
+                  ref={field} id={`${keyId}-input`} type="password" autoComplete="off" spellCheck={false} autoCapitalize="off" autoCorrect="off"
+                  readOnly={savingKey} placeholder={S.keyPlaceholder} onInput={(e) => setTyped(!!e.currentTarget.value.trim())} data-testid="settings-key-input"
+                  aria-describedby={error ? `${keyId}-error` : undefined}
+                />
+              </span>
+              {info?.keyHint && <button type="button" className="btn" onClick={cancel} disabled={savingKey}>{S.cancel}</button>}
+              <button type="submit" className="btn" disabled={!typed || savingKey} data-testid="settings-key-save">{S.save}</button>
+            </div>
+          </form>
+        )}
+        {status && (
+          <div className={`ui-key-status t-label ${status === 'ok' || status === 'checking' ? '' : 'is-problem'}`} role="status" data-testid="settings-key-status">
+            {status !== 'checking' && <Icon name={status === 'ok' ? 'check' : 'alert'} size={16} />}
+            {S.keyStatus[status]}
+          </div>
+        )}
+        {error && (
+          <div className="ui-key-status t-label is-problem" role="alert" id={`${keyId}-error`} data-testid="settings-key-error">
+            <Icon name="alert" size={16} />{S.errors[error]}
+          </div>
+        )}
+      </div>
+
+      <p className="ui-key-cost t-body-sm">
+        {S.cost}{' '}
+        <a className="ui-link" href={KEY_PAGES[provider]} target="_blank" rel="noopener" onClick={openKeyPage} data-testid="settings-key-page">{S.whereKey}</a>
+      </p>
+
+      <Row title={S.otherApp} sub={S.otherAppSub} testId="settings-connect-row">
+        <button type="button" className="btn small" onClick={onConnect} data-testid="settings-connect"><Icon name="link2" size={18} />{S.connect}</button>
+      </Row>
+    </div>
+  );
+}
+
+/**
+ * Instellingen (screen 11, R3-01): two tabs, Algemeen and AI-assistent. The same dialog opens in a
+ * project and on the desktop app's start screen; the settings apply to every project.
+ */
+export function SettingsDialog({ onClose, onConnect, initialTab = 'general' }: {
+  onClose(): void; onConnect(): void; initialTab?: SettingsTab;
+}) {
+  const s = useStrings(); const S = s.settings;
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const tabs = useId();
+
+  return (
+    <Dialog
+      title={S.title} subtitle={S.subtitle} onClose={onClose} width={640} testId="settings-dialog"
+      actions={<button type="button" className="btn primary" onClick={onClose}>{S.done}</button>}
+    >
+      <Tabs<SettingsTab>
+        label={S.title} idBase={tabs} value={tab} onChange={setTab} testId="settings-tabs"
+        options={[{ value: 'general', label: S.tabs.general, testId: 'settings-tab-general' }, { value: 'assistant', label: S.tabs.assistant, testId: 'settings-tab-assistant' }]}
+      />
+      <TabPanel idBase={tabs} value="general" selected={tab === 'general'}><GeneralSettings /></TabPanel>
+      <TabPanel idBase={tabs} value="assistant" selected={tab === 'assistant'}><AssistantSettings onConnect={onConnect} /></TabPanel>
     </Dialog>
   );
 }

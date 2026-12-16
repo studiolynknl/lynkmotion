@@ -23,12 +23,13 @@ export function toolEnv(resourcesDir: string, platform: NodeJS.Platform, userDat
 }
 
 /**
- * A test hook of the app's own end-to-end tests: LYNK_DESKTOP_USER_DATA (a data folder of the test's own)
- * or LYNK_DESKTOP_TEST_PICK (the folder a native dialog would pick). Read only when the app runs for those
+ * A test hook of the app's own end-to-end tests: LYNK_DESKTOP_USER_DATA (a data folder of the test's own),
+ * LYNK_DESKTOP_TEST_PICK (the folder a native dialog would pick) or LYNK_DESKTOP_TEST_ENDPOINTS (a fake
+ * provider API to check keys against). Read only when the app runs for those
  * tests (LYNK_DESKTOP_TEST=1), so a variable left over in her environment can never move her settings or
  * pick a folder for her.
  */
-export function testHook(env: NodeJS.ProcessEnv, name: 'LYNK_DESKTOP_USER_DATA' | 'LYNK_DESKTOP_TEST_PICK'): string | null {
+export function testHook(env: NodeJS.ProcessEnv, name: 'LYNK_DESKTOP_USER_DATA' | 'LYNK_DESKTOP_TEST_PICK' | 'LYNK_DESKTOP_TEST_ENDPOINTS'): string | null {
   return env.LYNK_DESKTOP_TEST === '1' ? env[name] || null : null;
 }
 

@@ -30,7 +30,7 @@ On every start the app checks the GitHub releases of this repository. When a new
 
 Only published releases count. Drafts and pre-releases are invisible to the updater.
 
-Switch off **Automatisch bijwerken** (**Update automatically**) in the editor's **Instellingen** (**Settings**) to skip the check on start; **Help → Check for updates** still works. The setting holds for every project.
+Switch off **Automatisch bijwerken** (**Update automatically**) in **Instellingen** (**Settings**), tab **Algemeen** (**General**), to skip the check on start; **Help → Check for updates** still works. The setting holds for every project.
 
 On macOS this needs a signed app: macOS only installs an update signed by the same developer. A Mac build without a Developer ID (see [Signing the Mac app](#signing-the-mac-app)) still checks on start, but offers to open the releases page instead of downloading. Install the new version by replacing the app in **Applications**; your settings and projects stay.
 
@@ -42,7 +42,7 @@ On Windows:
 Lynk Motion/
   Lynk Motion.exe
   resources/
-    app/dist/          main.mjs (the window), server-process.mjs (the studio server), cli.mjs (the lynk command), preload.cjs, welcome.html
+    app/dist/          main.mjs (the window), server-process.mjs (the studio server), cli.mjs (the lynk command), preload.cjs, welcome.html and welcome-settings.js (Instellingen on the start screen)
     app/node_modules/  playwright-core and electron-updater
     studio/            the built studio, also used to render export frames
     tools/ffmpeg/      ffmpeg.exe, ffprobe.exe, licence and source notes
@@ -62,7 +62,7 @@ Lynk Motion.app/Contents/
 
 The studio server for the open project runs in its own process (an Electron utility process started from `server-process.mjs`), not in the window's process, so importing, analysing and exporting never hold up the window. The app points that process at the bundled tools through `LYNK_FFMPEG`, `LYNK_FFPROBE`, `LYNK_CHROMIUM_PATH`, `LYNK_WHISPER_BIN` and `LYNK_STUDIO_DIST`. A variable you set yourself wins, so you can use your own FFmpeg build.
 
-The AI assistant's API keys (Claude or ChatGPT, set in Instellingen) stay on the computer. The app encrypts each key with the operating system's keychain (Electron `safeStorage`) and stores only the encrypted form in `settings.json`; where the system offers no encryption, the key is not saved. The key is decrypted only to hand it to the server process, which makes the model calls and keeps the key in memory. A key is checked in a short-lived process of its own. The window never receives a key, only its start and last four characters, and `main.log` never contains one. In the browser (`lynk studio`) the server keeps the key in `keys.json` in the same folder, readable only by you; `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` win when they are set.
+The AI assistant's API keys (Claude or ChatGPT, set in **Instellingen**, tab **AI-assistent**, from the start screen's settings button or inside a project) stay on the computer. **Waar vind ik mijn sleutel?** opens the provider's key page in your browser. The app encrypts each key with the operating system's keychain (Electron `safeStorage`) and stores only the encrypted form in `settings.json`; where the system offers no encryption, the key is not saved. The key is decrypted only to hand it to the server process, which makes the model calls and keeps the key in memory. A key is checked in a short-lived process of its own. The window never receives a key, only its start and last four characters, and `main.log` never contains one. In the browser (`lynk studio`) the server keeps the key in `keys.json` in the same folder, readable only by you; `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` win when they are set.
 
 Local transcription uses whisper.cpp. The model is downloaded once, the first time you transcribe, into the `whisper-models` folder of the app's data folder (`LYNK_WHISPER_MODELS`; `%APPDATA%/Lynk Motion/whisper-models` on Windows, `~/Library/Application Support/Lynk Motion/whisper-models` on a Mac): `base.en` for English and `base` for other languages, about 150 MB each. Pass `--model small` or another whisper.cpp model name to `lynk transcribe` for a different one. The API providers (OpenAI, Deepgram, ElevenLabs) work as described in the README, with their keys set as environment variables.
 
@@ -72,7 +72,7 @@ The preview, filmstrip and waveform of an imported video come first. Face detect
 
 ## Connecting an AI agent
 
-**Help → Connect an AI agent** shows the MCP configuration for this installation. With a project open it opens the editor's **Claude koppelen** dialog (**Connect Claude** in English), which copies the configuration for you; on the start screen a message box shows it and copies it to the clipboard. It looks like this:
+**Help → Connect an AI agent** shows the MCP configuration for this installation. With a project open it opens the editor's **Claude koppelen** dialog (**Connect Claude** in English), which copies the configuration for you; on the start screen a message box shows it and copies it to the clipboard. **Instellingen › AI-assistent › Andere AI-app koppelen** opens the same dialog, on the start screen too. It looks like this:
 
 ```json
 {

@@ -3,9 +3,10 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
+import { currentProjectFile, writeCurrentProject, clearCurrentProject } from '../src/current.ts';
 import { createMcpServer } from '../src/mcp.ts';
 import { assistantTools } from '../src/tools.ts';
 
@@ -149,5 +150,82 @@ describe('MCP server', () => {
     const eta = await client.callTool({ name: 'report_progress', arguments: { current: 0, etaSeconds: 86_401 } });
     expect(eta.isError).toBe(true);
     await server.close();
+  });
+
+  describe('asks which project before it edits', () => {
+    const saved = process.env.LYNK_CONFIG_DIR;
+    afterEach(() => { if (saved === undefined) delete process.env.LYNK_CONFIG_DIR; else process.env.LYNK_CONFIG_DIR = saved; });
+
+    /** `lynk mcp` without a folder (the Connect dialog's config), with `name` open in the studio. */
+    async function openInStudio(name: string) {
+      process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+      const dir = join(tempDir(), name);
+      (await ProjectStore.init(dir, { name, width: 540, height: 960 })).close();
+      writeCurrentProject(currentProjectFile(), dir);
+      const server = createMcpServer();
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: 'test', version: '0' });
+      await Promise.all([server.connect(a), client.connect(b)]);
+      return { dir: resolve(dir), client, close: async () => { clearCurrentProject(currentProjectFile(), dir); await client.close(); } };
+    }
+
+    it('the instructions tell the agent to ask which project first', async () => {
+      const { client, close } = await openInStudio('Mijn tuin');
+      try {
+        const instructions = client.getInstructions() ?? '';
+        expect(instructions).toMatch(/ask the person which project[^\n]*before[^\n]*get_context without a project/i);
+        expect(instructions).not.toContain('else the project open in the Lynk Motion studio');
+        const apply = (await client.listTools()).tools.find((t) => t.name === 'apply_ops')!;
+        expect((apply.inputSchema.properties as Record<string, { description?: string }>).project.description).toMatch(/ask the person/i);
+      } finally {
+        await close();
+      }
+    });
+
+    it('apply_ops without a project refuses and names the open project', async () => {
+      const { dir, client, close } = await openInStudio('Mijn tuin');
+      try {
+        const before = (await ProjectStore.open(dir)).project;
+        const ask = `Ask the person which project to edit. Open in the studio: Mijn tuin (${dir}). Then pass project: '${dir}'`;
+        const r = await client.callTool({ name: 'apply_ops', arguments: { ops: [{ op: 'clip.add', trackId: before.tracks[1].id, clip: { type: 'text', text: 'Niet gevraagd', start: 0, duration: 2 } }] } });
+        expect(r.isError).toBe(true);
+        expect((r.content as TextContent[])[0].text).toBe(ask);
+        expect((await ProjectStore.open(dir)).project.revision).toBe(before.revision);
+        // tools that only read ask too; get_context is how the agent finds out what to ask
+        for (const [name, args] of [['get_project', {}], ['render_frame', { time: 0 }], ['undo', {}], ['report_progress', { steps: ['Knippen'], current: 0 }]] as const) {
+          const refused = await client.callTool({ name, arguments: args });
+          expect(refused.isError, name).toBe(true);
+          expect((refused.content as TextContent[])[0].text, name).toBe(ask);
+        }
+        // tools that take no project are not affected
+        expect((await client.callTool({ name: 'get_reference', arguments: { section: 'ops' } })).isError).toBeFalsy();
+      } finally {
+        await close();
+      }
+    });
+
+    it('with project set it edits that project', async () => {
+      const { dir, client, close } = await openInStudio('Mijn tuin');
+      try {
+        const project = (await ProjectStore.open(dir)).project;
+        const r = await client.callTool({ name: 'apply_ops', arguments: { project: dir, ops: [{ op: 'clip.add', trackId: project.tracks[1].id, clip: { type: 'text', text: 'Gevraagd', start: 0, duration: 2 } }] } });
+        expect(r.isError).toBeFalsy();
+        expect((await ProjectStore.open(dir)).project.tracks[1].clips.map((c) => (c as { text?: string }).text)).toEqual(['Gevraagd']);
+        // one call with the folder does not choose it for the next: each call names its project
+        const again = await client.callTool({ name: 'get_project', arguments: {} });
+        expect(again.isError).toBe(true);
+        expect((again.content as TextContent[])[0].text).toContain('Ask the person which project to edit.');
+        // another folder than the one open in the studio: the agent asked, so it is used
+        const other = tempDir();
+        const o = await ProjectStore.init(other, { name: 'Ander' });
+        const trackId = o.project.tracks[1].id;
+        o.close();
+        expect((await client.callTool({ name: 'apply_ops', arguments: { project: other, ops: [{ op: 'clip.add', trackId, clip: { type: 'text', text: 'Elders', start: 0, duration: 2 } }] } })).isError).toBeFalsy();
+        expect((await ProjectStore.open(other)).project.tracks[1].clips).toHaveLength(1);
+        expect((await ProjectStore.open(dir)).project.tracks[1].clips).toHaveLength(1);
+      } finally {
+        await close();
+      }
+    });
   });
 });

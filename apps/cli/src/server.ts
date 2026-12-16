@@ -142,8 +142,8 @@ export async function startStudioServer(opts: {
   /** The MCP config the studio's "Claude koppelen" dialog copies; the desktop app passes its own. */
   agentConfig?: () => AgentConfig;
   /**
-   * Where to note the open project for `lynk mcp` without a folder (see current.ts). `lynk studio` and the
-   * desktop app pass it; without it nothing is written.
+   * Where to note the open project, which `lynk mcp` without a folder names when it asks (see
+   * current.ts). `lynk studio` and the desktop app pass it; without it nothing is written.
    */
   currentProjectFile?: string;
   /**

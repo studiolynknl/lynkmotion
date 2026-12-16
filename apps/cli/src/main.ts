@@ -335,7 +335,7 @@ program.command('studio')
 
 program.command('mcp')
   .description('MCP server on stdio (for Claude and other agents)')
-  .argument('[dir]', 'default project folder for tools that take no project (default: the project open in the studio)')
+  .argument('[dir]', 'project folder for tools called without one (default: none; the agent asks which project and passes it)')
   .action(async (dir?: string) => {
     const { runMcpStdio } = await import('./mcp.ts');
     await runMcpStdio(dir);

@@ -15,6 +15,8 @@ import { createProvider, type Provider, type ToolCall, type TurnRequest, type Tu
 import { memoryKeyStore } from '../src/assistant/keys.ts';
 import { runReply, MAX_TOOL_ROUNDS, type ChatEvent } from '../src/assistant/loop.ts';
 import { createChat } from '../src/assistant/chat-store.ts';
+import { inputSchema } from '../src/assistant/wire.ts';
+import { currentProjectFile, writeCurrentProject } from '../src/current.ts';
 import { startStudioServer } from '../src/server.ts';
 import { anthropicError, startFakeApi } from './fake-providers.ts';
 
@@ -116,6 +118,37 @@ describe('assistant loop', () => {
     expect(answer.role).toBe('tool');
     expect(answer.role === 'tool' && answer.results[0].callId).toBe(asked.role === 'assistant' && asked.calls[0].id);
     store.close();
+  });
+
+  it('works on its own project without a project argument: the MCP rule to ask first is not the assistant\'s', async () => {
+    const saved = process.env.LYNK_CONFIG_DIR;
+    process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+    // another project open in the studio, as when `lynk mcp` without a folder would have to ask
+    const other = await project('Ander');
+    writeCurrentProject(currentProjectFile(), other.dir);
+    const store = await project('Eigen');
+    try {
+      const provider = scripted([
+        tools(call('get_context', {}), call('apply_ops', { ops: [textClip(store, 'c_eigen')] }), call('report_progress', { steps: ['Titel'], current: 0, done: true })),
+        end('Klaar.'),
+      ]);
+      const events = await collect(runReply({ store, provider, text: 'Zet er een titel op', signal: new AbortController().signal }));
+      expect(events.filter((e) => e.type === 'tool' && e.status !== 'start').map((e) => e.type === 'tool' && e.status)).toEqual(['done', 'done', 'done']);
+      const results = provider.requests[1].messages.at(-1)!;
+      expect(results.role === 'tool' && results.results.map((r) => !!r.isError)).toEqual([false, false, false]);
+      expect(results.role === 'tool' && results.results[0].text).toContain('# Eigen');
+      expect(JSON.stringify(results)).not.toContain('Ask the person');
+      expect(store.project.tracks[1].clips.map((c) => c.id)).toEqual(['c_eigen']);
+      expect((await ProjectStore.open(other.dir)).project.tracks[1].clips).toHaveLength(0);
+      // the model is never offered a project argument
+      const props = (name: string) => Object.keys((inputSchema(provider.requests[0].tools.find((t) => t.name === name)!).properties ?? {}) as object);
+      expect(props('apply_ops')).toContain('ops');
+      for (const t of provider.requests[0].tools) expect(props(t.name), t.name).not.toContain('project');
+    } finally {
+      if (saved === undefined) delete process.env.LYNK_CONFIG_DIR; else process.env.LYNK_CONFIG_DIR = saved;
+      store.close();
+      other.close();
+    }
   });
 
   it('report_progress from the assistant drives deriveStage through working to handover', async () => {

@@ -1,5 +1,5 @@
 {
-  "instructions": "Lynk Motion edits short social videos as data.\nWorkflow: get_context (ids, times, transcript, silences) → apply_ops (atomic JSON ops; see get_reference section \"ops\") → render_frame or render_contact_sheet to check → export.\nCall report_progress with all your steps before your first edit, again after each step, and with done: true at the end; the person watches these steps in the studio.\nThe context lists \"Notes from the person\" (markers of kind \"note\"): act on each one, then remove it with the marker.remove op.\nTimes are seconds on the timeline (snapped to frames). Track 0 is the bottom layer. A failed batch changes nothing and returns the failing op index, a code and a hint.\nEvery tool takes an optional \"project\" folder; without it the folder `lynk mcp` was started with is used, else the project open in the Lynk Motion studio.",
+  "instructions": "Lynk Motion edits short social videos as data.\nWorkflow: get_context (ids, times, transcript, silences) → apply_ops (atomic JSON ops; see get_reference section \"ops\") → render_frame or render_contact_sheet to check → export.\nCall report_progress with all your steps before your first edit, again after each step, and with done: true at the end; the person watches these steps in the studio.\nThe context lists \"Notes from the person\" (markers of kind \"note\"): act on each one, then remove it with the marker.remove op.\nTimes are seconds on the timeline (snapped to frames). Track 0 is the bottom layer. A failed batch changes nothing and returns the failing op index, a code and a hint.\nEvery tool that works on a project takes a \"project\" folder. Ask the person which project to edit before your first edit, then pass its folder with every call; get_context without a project names the project open in the Lynk Motion studio and the recent ones, so you can ask. A call without a project uses the folder `lynk mcp` was started with, or the project you created; with neither, it refuses and names the open project.",
   "tools": [
     {
       "name": "create_project",
@@ -45,7 +45,7 @@
         "type": "object",
         "properties": {
           "project": {
-            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "description": "Project folder. Ask the person which project to edit, then pass its folder. Default: the folder the server was started with (or the last created project); otherwise required.",
             "type": "string"
           },
           "words": {
@@ -70,7 +70,7 @@
         "type": "object",
         "properties": {
           "project": {
-            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "description": "Project folder. Ask the person which project to edit, then pass its folder. Default: the folder the server was started with (or the last created project); otherwise required.",
             "type": "string"
           }
         },
@@ -109,7 +109,7 @@
         "type": "object",
         "properties": {
           "project": {
-            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "description": "Project folder. Ask the person which project to edit, then pass its folder. Default: the folder the server was started with (or the last created project); otherwise required.",
             "type": "string"
           },
           "ops": {
@@ -141,7 +141,7 @@
         "type": "object",
         "properties": {
           "project": {
-            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "description": "Project folder. Ask the person which project to edit, then pass its folder. Default: the folder the server was started with (or the last created project); otherwise required.",
             "type": "string"
           }
         },
@@ -158,7 +158,7 @@
         "type": "object",
         "properties": {
           "project": {
-            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "description": "Project folder. Ask the person which project to edit, then pass its folder. Default: the folder the server was started with (or the last created project); otherwise required.",
             "type": "string"
           }
         },
@@ -175,7 +175,7 @@
         "type": "object",
         "properties": {
           "project": {
-            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "description": "Project folder. Ask the person which project to edit, then pass its folder. Default: the folder the server was started with (or the last created project); otherwise required.",
             "type": "string"
           },
           "files": {
@@ -207,7 +207,7 @@
         "type": "object",
         "properties": {
           "project": {
-            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "description": "Project folder. Ask the person which project to edit, then pass its folder. Default: the folder the server was started with (or the last created project); otherwise required.",
             "type": "string"
           },
           "mediaId": {
@@ -245,7 +245,7 @@
         "type": "object",
         "properties": {
           "project": {
-            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "description": "Project folder. Ask the person which project to edit, then pass its folder. Default: the folder the server was started with (or the last created project); otherwise required.",
             "type": "string"
           },
           "time": {
@@ -278,7 +278,7 @@
         "type": "object",
         "properties": {
           "project": {
-            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "description": "Project folder. Ask the person which project to edit, then pass its folder. Default: the folder the server was started with (or the last created project); otherwise required.",
             "type": "string"
           },
           "times": {
@@ -320,7 +320,7 @@
         "type": "object",
         "properties": {
           "project": {
-            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "description": "Project folder. Ask the person which project to edit, then pass its folder. Default: the folder the server was started with (or the last created project); otherwise required.",
             "type": "string"
           },
           "preset": {
@@ -375,7 +375,7 @@
         "type": "object",
         "properties": {
           "project": {
-            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "description": "Project folder. Ask the person which project to edit, then pass its folder. Default: the folder the server was started with (or the last created project); otherwise required.",
             "type": "string"
           },
           "steps": {
@@ -434,7 +434,7 @@
         "type": "object",
         "properties": {
           "project": {
-            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "description": "Project folder. Ask the person which project to edit, then pass its folder. Default: the folder the server was started with (or the last created project); otherwise required.",
             "type": "string"
           },
           "mediaId": {

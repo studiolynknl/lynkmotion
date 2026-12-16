@@ -25,7 +25,7 @@ export const WORKFLOW = [
 /** The MCP server's instructions: the workflow, and which project a tool works on. */
 export const INSTRUCTIONS = [
   ...WORKFLOW,
-  'Every tool takes an optional "project" folder; without it the folder `lynk mcp` was started with is used, else the project open in the Lynk Motion studio.',
+  'Every tool that works on a project takes a "project" folder. Ask the person which project to edit before your first edit, then pass its folder with every call; get_context without a project names the project open in the Lynk Motion studio and the recent ones, so you can ask. A call without a project uses the folder `lynk mcp` was started with, or the project you created; with neither, it refuses and names the open project.',
 ].join('\n');
 
 /** What a tool returned: text, PNG images, and whether it failed (the model reads the text and tries again). */
@@ -75,7 +75,7 @@ function tool<S extends z.ZodRawShape>(def: Omit<ToolDef<S>, 'input'> & { input:
 const text = (t: string): ToolResult => ({ text: t });
 const json = (v: unknown) => text(JSON.stringify(v, null, 2));
 
-const project = z.string().optional().describe('Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.');
+const project = z.string().optional().describe('Project folder. Ask the person which project to edit, then pass its folder. Default: the folder the server was started with (or the last created project); otherwise required.');
 const time = z.union([z.number(), z.string()]).describe('Seconds (1.5) or a timecode ("00:00:01:15", "0:01.5").');
 
 /** Report the open plan again every `ms` while `fn` runs, so a long tool does not look like a stop. */

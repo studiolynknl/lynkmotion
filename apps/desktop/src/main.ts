@@ -123,7 +123,7 @@ async function startServer(dir: string, create?: { name: string }): Promise<Serv
     // the tool variables were applied to this process's environment at start-up
     env: { ...process.env } as Record<string, string>,
     agentConfig: agentConfigFor(lynkLaunch()),
-    // `lynk mcp` without a folder (the Connect config) reads this file to edit the open project
+    // `lynk mcp` without a folder (the Connect config) reads this file to name the open project when it asks which one
     currentProjectFile: join(userData, 'current-project.json'),
     create,
     log: (line) => log(`server: ${line}`),

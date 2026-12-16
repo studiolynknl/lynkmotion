@@ -35,7 +35,7 @@ If the person has the studio open, your edits show up there live, and they can u
 | `list_presets` | `lynk presets`, `lynk providers` | see platforms, quality levels and configured providers |
 | `cutout` | `lynk cutout` | cut a person or product out of an image or video |
 
-Tools that work on a project take an optional `project` folder. Without it, the tools use the folder passed to `lynk mcp <dir>`, or the last project you created.
+Tools that work on a project take a `project` folder. **Ask the person which project to edit before you start**, and pass its folder with every call. When `lynk mcp` runs without a folder (the config the studio's Connect dialog copies), a tool called without `project` changes nothing: it refuses and names the project open in the studio, for example "Ask the person which project to edit. Open in the studio: Mijn tuin (/Users/an/Mijn tuin). Then pass project: '/Users/an/Mijn tuin'". `get_context` without `project` lists the project open in the studio and the recent projects, so you can ask "Shall I edit Mijn tuin?". Without `project`, the tools use only the folder passed to `lynk mcp <dir>`, or the last project you created with `create_project`.
 
 ### Rules of the format
 

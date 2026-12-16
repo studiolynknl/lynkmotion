@@ -2,13 +2,19 @@
  * `lynk mcp`: Lynk Motion as MCP tools. An agent reads the project with
  * get_context, edits with apply_ops (atomic JSON ops), looks at the result
  * with render_frame / render_contact_sheet, and exports.
+ *
+ * Started without a folder (the Connect dialog's config), the agent asks the person which project to
+ * work on before it touches one: a tool that takes a project refuses without it and names the project
+ * open in the studio, and get_context without it lists that one and the recent ones. The folder `lynk mcp`
+ * was started with, or a project the agent created, needs no asking. The in-app assistant is not
+ * affected: it always works on its own open project (see assistant/loop.ts).
  */
 import { resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { closeRenderers } from '@lynkmotion/engine';
 import { Workspace } from './actions.ts';
-import { currentProjectFile, readCurrentProject } from './current.ts';
+import { currentProjectFile, projectName, readCurrentProject, readRecentProjects, settingsFile } from './current.ts';
 import { INSTRUCTIONS, runTool, TOOLS, type ToolContext, type ToolResult } from './tools.ts';
 import { VERSION } from './version.ts';
 
@@ -23,18 +29,30 @@ function toMcp(r: ToolResult): { content: Content[]; isError?: boolean } {
   return r.isError ? { content, isError: true } : { content };
 }
 
+/** The refusal of a tool called without a project: ask her first, naming the project open in the studio. */
+export function askWhichProject(open: string | null): string {
+  return open
+    ? `Ask the person which project to edit. Open in the studio: ${projectName(open)} (${open}). Then pass project: '${open}'`
+    : "Ask the person which project to edit. No project is open in the studio. Then pass project: '<folder>' (get_context lists the recent projects)";
+}
+
+/** get_context without a project: what the agent needs to ask her, the open project and the recent ones. */
+export function projectChoice(open: string | null, recent: string[]): string {
+  const others = recent.filter((d) => d !== open);
+  return [
+    "No project chosen. Ask the person which project to edit, then pass project: '<folder>' to every tool.",
+    `Open in the studio: ${open ? `${projectName(open)} (${open})` : 'none'}`,
+    others.length ? `Recent projects:\n${others.map((d) => `- ${projectName(d)} (${d})`).join('\n')}` : 'Recent projects: none',
+  ].join('\n');
+}
+
 export function createMcpServer(opts: { project?: string } = {}) {
   const ws = new Workspace(opts.project ? resolve(opts.project) : undefined);
+  // the folder `lynk mcp` was started with, or the project the agent created: chosen, so no need to ask
   let defaultDir = ws.defaultDir;
-  // read on every call: Claude starts this server long before she opens a project
-  const openInStudio = () => {
-    const dir = readCurrentProject(currentProjectFile());
-    if (!dir) throw new Error('No project is open in Lynk Motion. Ask the person to open a project in Lynk Motion (or run `lynk studio <folder>`), or pass a project folder.');
-    return dir;
-  };
   const ctx: ToolContext = {
     source: 'mcp',
-    open: (dir) => ws.open(dir ?? defaultDir ?? openInStudio()),
+    open: (dir) => ws.open(dir || defaultDir),
     created(s) {
       ws.adopt(s);
       defaultDir = s.dir;
@@ -44,7 +62,16 @@ export function createMcpServer(opts: { project?: string } = {}) {
 
   // every tool of the shared table (the in-app assistant gets the same ones, see tools.ts)
   for (const t of TOOLS) {
-    server.registerTool(t.name, { description: t.description, inputSchema: t.input.shape }, async (a: unknown) => toMcp(await runTool(t, ctx, a, true)));
+    const takesProject = 'project' in t.input.shape;
+    server.registerTool(t.name, { description: t.description, inputSchema: t.input.shape }, async (a: unknown) => {
+      if (takesProject && !defaultDir && !(a as { project?: string }).project) {
+        // read on every call: Claude starts this server long before she opens a project
+        const open = readCurrentProject(currentProjectFile());
+        if (t.name === 'get_context') return toMcp({ text: projectChoice(open, readRecentProjects(settingsFile())) });
+        return toMcp({ text: askWhichProject(open), isError: true });
+      }
+      return toMcp(await runTool(t, ctx, a, true));
+    });
   }
 
   const close = server.close.bind(server);

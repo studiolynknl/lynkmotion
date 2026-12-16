@@ -88,7 +88,7 @@ The preview, filmstrip and waveform of an imported video come first. Face detect
 
 On a Mac the command is `/Applications/Lynk Motion.app/Contents/MacOS/Lynk Motion` and the first argument `/Applications/Lynk Motion.app/Contents/Resources/app/dist/cli.mjs`; the dialog shows the right paths for your installation.
 
-`ELECTRON_RUN_AS_NODE=1` makes the app's executable behave as Node.js, so agents need no separate Node installation. Paste the block into Claude Desktop's configuration, or the equivalent of another MCP client. Without a folder the agent edits the project that is open in the app; add a project folder after `"mcp"` to always open that project, or let the agent pass one per call.
+`ELECTRON_RUN_AS_NODE=1` makes the app's executable behave as Node.js, so agents need no separate Node installation. Paste the block into Claude Desktop's configuration, or the equivalent of another MCP client. Without a folder the agent asks you which project to edit before it changes anything: the tools tell it which project is open in the app, and it passes that folder per call once you agree. Add a project folder after `"mcp"` to always open that project without asking.
 
 For terminals, `resources/bin/lynk.cmd` is the full `lynk` CLI. Add the `bin` folder to your `PATH` to type `lynk` anywhere:
 

@@ -43,18 +43,21 @@ function slug(s: string) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'video';
 }
 
+/** VideoToolbox's target bitrate as a share of the quality level's cap: keeps Mac files close to x264 CRF sizes. */
+const VIDEOTOOLBOX_TARGET_SHARE = 0.65;
+
 /**
  * Video options of the final encode. Both encoders make High profile yuv420p with a keyframe every
  * 2 s and BT.709 limited-range tags. libx264 encodes at the quality level's CRF under its bitrate
- * cap; VideoToolbox has no CRF, so it gets that bitrate as its target and cap, and may use Apple's
- * software encoder where the hardware cannot start (`-allow_sw 1`). Two-pass target-size encodes
- * add their bitrate per pass.
+ * cap; VideoToolbox has no CRF, so it gets a share of that bitrate as its target, the bitrate as its
+ * cap, and may use Apple's software encoder where the hardware cannot start (`-allow_sw 1`).
+ * Two-pass target-size encodes add their bitrate per pass.
  */
 export function videoEncoderArgs(s: EncodeSettings, encoder: H264Encoder): string[] {
   const gop = ['-g', String(Math.round(s.fps * 2))];
   if (encoder === 'h264_videotoolbox') {
     return ['-c:v', 'h264_videotoolbox', '-allow_sw', '1', '-profile:v', 'high', '-pix_fmt', 'yuv420p', ...gop,
-      '-b:v', `${s.maxrateKbps}k`, '-maxrate', `${s.maxrateKbps}k`, '-bufsize', `${s.bufsizeKbps}k`, ...BT709_TAGS];
+      '-b:v', `${Math.round(s.maxrateKbps * VIDEOTOOLBOX_TARGET_SHARE)}k`, '-maxrate', `${s.maxrateKbps}k`, '-bufsize', `${s.bufsizeKbps}k`, ...BT709_TAGS];
   }
   const x264 = ['-c:v', 'libx264', '-preset', s.x264Preset, '-profile:v', 'high', '-pix_fmt', 'yuv420p', ...gop,
     '-keyint_min', String(Math.round(s.fps)), '-bf', '3', ...BT709_TAGS];

@@ -122,7 +122,7 @@ Exports are H.264 High profile, yuv420p, tagged BT.709, AAC-LC 48 kHz, with `+fa
 | `balanced` (default) | 20 | 8 Mb/s |
 | `high` | 18 | 12 Mb/s |
 
-The cap scales with resolution and frame rate. `--target-size 15` runs a two-pass encode that lands under 15 MB, which the `whatsapp` preset does by default. On a Mac the export uses the hardware encoder (VideoToolbox) at the bitrate cap instead, and falls back to x264 when it cannot start; target-size exports always use x264. `--json` reports the `encoder` that ran. Frames are rendered by the same compositor that draws the studio preview, in parallel headless Chromium workers that each encode their part straight away, and the audio is mixed and loudness-normalised by FFmpeg.
+The cap scales with resolution and frame rate. `--target-size 15` runs a two-pass encode that lands under 15 MB, which the `whatsapp` preset does by default. On a Mac the export uses the hardware encoder (VideoToolbox) instead, aiming at 65% of the bitrate cap and staying under the cap, and falls back to x264 when it cannot start; target-size exports always use x264. `--json` reports the `encoder` that ran. Frames are rendered by the same compositor that draws the studio preview, in parallel headless Chromium workers that each encode their part straight away, and the audio is mixed and loudness-normalised by FFmpeg.
 
 ## Providers and keys
 

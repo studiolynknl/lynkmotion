@@ -91,7 +91,7 @@ describe('export encoder', () => {
     const arg = (name: string) => vt[vt.indexOf(name) + 1];
     expect(arg('-c:v')).toBe('h264_videotoolbox');
     expect(arg('-allow_sw')).toBe('1');
-    expect(arg('-b:v')).toBe(`${s.maxrateKbps}k`);
+    expect(arg('-b:v')).toBe(`${Math.round(0.65 * s.maxrateKbps)}k`);
     expect(arg('-maxrate')).toBe(`${s.maxrateKbps}k`);
     expect(arg('-profile:v')).toBe('high');
     expect(arg('-pix_fmt')).toBe('yuv420p');

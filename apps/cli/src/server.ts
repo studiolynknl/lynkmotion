@@ -174,24 +174,49 @@ export async function startStudioServer(opts: {
    * the files in use are watched, and a 'scenes' event goes out).
    */
   let sceneVersions = routes.sceneVersions(store.project);
-  const sceneWatchers = new Map<string, FSWatcher>();
+  /** The watched folders, each with the names of the scene files in it that are in use. */
+  const sceneWatchers = new Map<string, { watcher: FSWatcher; names: Set<string> }>();
   let sceneTimer: NodeJS.Timeout | null = null;
+  let sceneCheck: NodeJS.Immediate | null = null;
   const updateScenes = (announce: boolean) => {
     const next = routes.sceneVersions(store.project);
     const changed = JSON.stringify(next) !== JSON.stringify(sceneVersions);
     sceneVersions = next;
-    const dirs = new Set(Object.keys(next).map((f) => safeJoin(store.dir, f)).filter((f): f is string => !!f).map((f) => dirname(f)));
-    for (const [dir, w] of sceneWatchers) if (!dirs.has(dir)) { w.close(); sceneWatchers.delete(dir); }
-    for (const dir of dirs) {
-      if (sceneWatchers.has(dir)) continue;
+    const folders = new Map<string, Set<string>>();
+    for (const file of Object.keys(next).map((f) => safeJoin(store.dir, f))) {
+      if (!file) continue;
+      const names = folders.get(dirname(file)) ?? new Set<string>();
+      folders.set(dirname(file), names.add(basename(file)));
+    }
+    for (const [dir, w] of sceneWatchers) if (!folders.has(dir)) { w.watcher.close(); sceneWatchers.delete(dir); }
+    for (const [dir, names] of folders) {
+      const known = sceneWatchers.get(dir);
+      if (known) { known.names = names; continue; }
       try {
-        sceneWatchers.set(dir, watch(dir, { persistent: false }, () => {
-          if (sceneTimer) clearTimeout(sceneTimer);
-          sceneTimer = setTimeout(() => { sceneTimer = null; updateScenes(true); }, 100);
-        }));
+        const entry: { watcher: FSWatcher; names: Set<string> } = {
+          names,
+          watcher: watch(dir, { persistent: false }, (_event, file) => {
+            // only the scene files: a scene at the project root must not be re-checked for every
+            // project.json write (a platform that names no file: re-checked, it cannot tell)
+            if (file && !entry.names.has(basename(String(file)))) return;
+            if (sceneTimer) clearTimeout(sceneTimer);
+            sceneTimer = setTimeout(() => { sceneTimer = null; updateScenes(true); }, 100);
+          }),
+        };
+        // Windows reports a watched folder that is deleted as an EPERM 'error'; unheard, it would end the
+        // server. Stop watching it: the next re-check watches it again once it is back.
+        entry.watcher.on('error', () => {
+          entry.watcher.close();
+          if (sceneWatchers.get(dir) === entry) sceneWatchers.delete(dir);
+        });
+        sceneWatchers.set(dir, entry);
       } catch { /* the folder is not there yet: watched from the next edit on */ }
     }
     if (changed && announce) broadcast({ type: 'scenes', sceneVersions });
+  };
+  /** Re-check the scene files after an edit has gone out, not on its way (one check for edits in a row). */
+  const recheckScenes = () => {
+    sceneCheck ??= setImmediate(() => { sceneCheck = null; updateScenes(true); });
   };
   updateScenes(false);
 
@@ -212,8 +237,9 @@ export async function startStudioServer(opts: {
   const onChange = (ev: ChangeEvent) => {
     const transcripts: Record<string, unknown> = {};
     for (const id of ev.transcriptsChanged) transcripts[id] = store.transcripts[id] ?? null;
-    updateScenes(false);
     broadcast({ type: 'change', kind: ev.kind, source: ev.source, revision: ev.revision, project: ev.project, transcripts, sceneVersions, canUndo: store.canUndo, canRedo: store.canRedo });
+    // the edit may use other scene files: a 'scenes' event follows when their versions change
+    recheckScenes();
   };
   const onAnalysis = (ev: { mediaId: string; status: string; error?: string }) => {
     broadcast({ type: 'analysis', ...ev, analysis: ev.status === 'done' || ev.status === 'faces' ? store.analysis[ev.mediaId] : undefined });
@@ -403,7 +429,8 @@ export async function startStudioServer(opts: {
       store.off('analysis', onAnalysis);
       store.off('progress', onProgress);
       if (sceneTimer) clearTimeout(sceneTimer);
-      for (const w of sceneWatchers.values()) w.close();
+      if (sceneCheck) clearImmediate(sceneCheck);
+      for (const w of sceneWatchers.values()) w.watcher.close();
       for (const c of events.clients) c.terminate();
       events.close();
       // the project's render pages, faces page and export browsers close with it

@@ -153,11 +153,14 @@ export async function startStudioServer(opts: {
    * once; only the proxy and the analysis wait their turn (faces follow in the background).
    */
   const queueAnalysis = (mediaId: string) => {
-    store.analyzing.add(mediaId);
-    store.emit('analysis', { mediaId, status: 'running' });
-    return analyses.run(() => store.analyze(mediaId)).catch((e: Error) => {
-      // never started (the project closed): no longer analysing
-      if (store.analyzing.delete(mediaId)) store.emit('analysis', { mediaId, status: 'error', error: e.message });
+    const withdraw = store.analysisQueued(mediaId);
+    let started = false;
+    return analyses.run(() => {
+      started = true;
+      return store.analyze(mediaId);
+    }).catch((e: Error) => {
+      // never started (the project closed): no longer analysing, and no faces are coming
+      if (!started) withdraw();
       throw e;
     });
   };

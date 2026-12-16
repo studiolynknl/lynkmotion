@@ -9,7 +9,7 @@ import {
   type Analysis, type ApplyResult, type Faces, type MediaAsset, type Op, type OpInput, type Progress, type Project, type Transcript,
 } from '@lynkmotion/core';
 import { analyzeMedia } from './analysis.ts';
-import { detectFaces } from './faces.ts';
+import { detectFaces, facesWaitMs } from './faces.ts';
 import { probe } from './probe.ts';
 import { ffmpeg } from './ffmpeg.ts';
 import { mediaAbsPath, projectPaths, type ProjectPaths } from './paths.ts';
@@ -90,8 +90,6 @@ async function sleep(ms: number) {
   await new Promise((r) => setTimeout(r, ms));
 }
 
-/** How long an edit waits for faces another process is still finding, before it goes on without them. */
-const FACES_WAIT_MS = 10 * 60_000;
 /** A pending-faces marker older than this is left over from a process that stopped. */
 const FACES_MARKER_MAX_AGE_MS = 60 * 60_000;
 
@@ -144,6 +142,8 @@ export class ProjectStore extends EventEmitter {
   readonly analyzing = new Set<string>();
   /** Face detection started by this store, per media id. Each resolves with the faces, or undefined when none were found. */
   private faceJobs = new Map<string, Promise<Faces | undefined>>();
+  /** Pending-faces tokens of files waiting in the studio's analysis queue, handed to analyze() when it starts. */
+  private queuedFaces = new Map<string, string>();
   private closed = false;
   /** The studio server's routes, when one runs in this process: face detection uses them rather than a server of its own. */
   renderHost?: { routes: RenderRoutes; baseUrl: string };
@@ -504,7 +504,8 @@ export class ProjectStore extends EventEmitter {
     if (!r.ok) throw new Error(r.error.message);
     if (opts.analyze !== false) {
       await this.analyze(asset.id, { faces: opts.faces });
-      await this.faces(asset.id);
+      // the job has its own limits (per batch); the import reports its faces, as before
+      await this.faces(asset.id, { timeoutMs: Infinity });
     }
     return asset;
   }
@@ -537,12 +538,22 @@ export class ProjectStore extends EventEmitter {
     const asset = this.project.media.find((m) => m.id === mediaId);
     if (!asset) throw new Error(`Media ${mediaId} not found`);
     const wantFaces = facesWanted(opts.faces) && (asset.kind === 'video' || asset.kind === 'image');
+    // From now until the faces job ends, a marker says faces are coming, so an edit that needs them (here
+    // or in another process) waits instead of failing. A file from the studio's queue brings its own.
+    const queued = this.queuedFaces.get(mediaId);
+    this.queuedFaces.delete(mediaId);
+    let faceJob = wantFaces ? queued ?? this.markFacesPending(mediaId) : undefined;
+    if (queued && !faceJob) await this.endFacesPending(mediaId, queued);
     this.analyzing.add(mediaId);
     this.emit('analysis', { mediaId, status: 'running' });
     try {
       const prev = this.analysis[mediaId];
       if (opts.faces === 'only' && prev) {
-        if (wantFaces) await this.startFaces(asset, this.markFacesPending(mediaId));
+        if (faceJob) {
+          const job = faceJob;
+          faceJob = undefined;
+          await this.startFaces(asset, job);
+        }
         this.emit('analysis', { mediaId, status: 'done' });
         return this.analysis[mediaId];
       }
@@ -550,26 +561,45 @@ export class ProjectStore extends EventEmitter {
         proxy: this.paths.proxy(mediaId), waveform: this.paths.waveform(mediaId),
         filmstrip: this.paths.filmstrip(mediaId), filmstripMeta: this.paths.filmstripMeta(mediaId),
       });
-      // before the analysis without faces is out, so another process that reads it knows faces are coming
-      const faceJob = wantFaces ? this.markFacesPending(mediaId) : undefined;
-      try {
-        await mkdir(this.paths.analysisDir, { recursive: true });
-        await writeAtomic(this.paths.analysis(mediaId), JSON.stringify(a, null, 2));
-      } catch (e) {
-        if (faceJob) await this.endFacesPending(mediaId, faceJob);
-        throw e;
-      }
+      await mkdir(this.paths.analysisDir, { recursive: true });
+      await writeAtomic(this.paths.analysis(mediaId), JSON.stringify(a, null, 2));
       this.analysis[mediaId] = a;
       this.analyzing.delete(mediaId);
       this.emit('analysis', { mediaId, status: 'done' });
-      if (faceJob) void this.startFaces(asset, faceJob);
+      if (faceJob) {
+        const job = faceJob;
+        faceJob = undefined;
+        void this.startFaces(asset, job);
+      }
       return a;
     } catch (e) {
+      // the analysis failed before faces could start: nothing is coming
+      if (faceJob) await this.endFacesPending(mediaId, faceJob);
       this.emit('analysis', { mediaId, status: 'error', error: (e as Error).message });
       throw e;
     } finally {
       this.analyzing.delete(mediaId);
     }
+  }
+
+  /**
+   * A file waits in the studio's analysis queue: it shows as analysing, and an edit that needs its faces
+   * waits for them (a marker is written, as when the analysis runs). Returns a function that withdraws
+   * it when it leaves the queue without being analysed (the project closed).
+   */
+  analysisQueued(mediaId: string): () => void {
+    this.analyzing.add(mediaId);
+    this.emit('analysis', { mediaId, status: 'running' });
+    const asset = this.project.media.find((m) => m.id === mediaId);
+    if (asset && facesWanted(undefined) && (asset.kind === 'video' || asset.kind === 'image') && !this.queuedFaces.has(mediaId)) {
+      this.queuedFaces.set(mediaId, this.markFacesPending(mediaId));
+    }
+    return () => {
+      const token = this.queuedFaces.get(mediaId);
+      this.queuedFaces.delete(mediaId);
+      if (token) void this.endFacesPending(mediaId, token);
+      if (this.analyzing.delete(mediaId)) this.emit('analysis', { mediaId, status: 'error', error: 'Not analysed: the project was closed.' });
+    };
   }
 
   /** Note in .cache/faces that this process is finding faces for the media, until the job ends. Returns the job's token. */
@@ -648,18 +678,34 @@ export class ProjectStore extends EventEmitter {
 
   /**
    * The faces of a media asset, once they exist. Resolves with undefined, and never hangs, when there are
-   * none: detection is off, failed, or the media has no picture. Faces this store is finding are awaited;
-   * faces another process is finding (its marker in .cache/faces) are read from disk once it has written
-   * them, waiting at most FACES_WAIT_MS.
+   * none: detection is off, failed, or the media has no picture. It waits for faces this store is finding,
+   * for media still waiting for or in its analysis, and for faces another process is finding (its marker
+   * in .cache/faces), which are read from disk once written. It waits at most `timeoutMs` (default: see
+   * facesWaitMs, minutes and more for long media), then logs a warning and goes on without them.
    */
-  async faces(mediaId: string): Promise<Faces | undefined> {
-    const job = this.faceJobs.get(mediaId);
-    if (job) return job;
-    if (this.analysis[mediaId]?.faces) return this.analysis[mediaId].faces;
-    const deadline = Date.now() + FACES_WAIT_MS;
+  async faces(mediaId: string, opts: { timeoutMs?: number } = {}): Promise<Faces | undefined> {
+    if (!this.faceJobs.has(mediaId) && this.analysis[mediaId]?.faces) return this.analysis[mediaId].faces;
+    const asset = this.project.media.find((m) => m.id === mediaId);
+    const limit = opts.timeoutMs ?? facesWaitMs(asset);
+    const deadline = Date.now() + limit;
+    const giveUp = (why: string) => {
+      console.warn(`[lynk] faces for ${asset?.name ?? mediaId}: ${why} after ${Math.round(limit / 1000)} s; going on without them`);
+      return undefined;
+    };
     for (;;) {
+      const job = this.faceJobs.get(mediaId);
+      if (job) {
+        const left = deadline - Date.now();
+        if (!Number.isFinite(left)) return job;
+        let timer: NodeJS.Timeout | undefined;
+        const timedOut = Symbol('timeout');
+        const r = await Promise.race([job, new Promise<typeof timedOut>((done) => { timer = setTimeout(() => done(timedOut), Math.max(0, left)); })]);
+        clearTimeout(timer);
+        return r === timedOut ? giveUp('detection is still running') : r;
+      }
       // the marker first: a process removes it after it has written the faces
-      const pending = this.facesPendingElsewhere(mediaId);
+      const pending = this.facesPendingElsewhere(mediaId) || (this.analyzing.has(mediaId) && facesWanted(undefined));
+      if (this.analysis[mediaId]?.faces) return this.analysis[mediaId].faces;
       try {
         const a = AnalysisSchema.parse(JSON.parse(await readFile(this.paths.analysis(mediaId), 'utf8')));
         if (a.faces) {
@@ -668,11 +714,8 @@ export class ProjectStore extends EventEmitter {
         }
       } catch { /* not analysed (yet) */ }
       if (!pending || this.closed) return undefined;
-      if (Date.now() > deadline) {
-        console.warn(`[lynk] faces for ${mediaId} are still being found by another process; going on without them`);
-        return undefined;
-      }
-      await sleep(250);
+      if (Date.now() > deadline) return giveUp('they are still being found');
+      await sleep(100);
     }
   }
 

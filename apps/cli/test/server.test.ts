@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
-import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
+import { faceVideo, tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { defaultAgentConfig, fifo, startStudioServer } from '../src/server.ts';
 
 afterAll(async () => { await closeRenderers(); });
@@ -230,6 +230,36 @@ describe('studio server', () => {
       await srv.close();
     }
   });
+
+  it('a reframe on a file still waiting in the analysis queue waits for its faces', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { width: 1080, height: 1920 });
+    const prev = process.env.LYNK_FACES;
+    process.env.LYNK_FACES = '1';
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      // two files ahead of it take both places in the queue
+      const talk = readFileSync(testMedia().talk);
+      for (const name of ['a.mp4', 'b.mp4']) expect((await fetch(`${srv.url}/api/import`, { method: 'POST', headers: { 'x-filename': name }, body: talk })).status).toBe(200);
+      const up = await fetch(`${srv.url}/api/import`, { method: 'POST', headers: { 'x-filename': 'face.mp4' }, body: readFileSync(faceVideo()) });
+      const { asset } = await up.json() as { asset: { id: string } };
+      expect(srv.store.analysis[asset.id]).toBeUndefined();
+      const r = await fetch(`${srv.url}/api/ops`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ops: [
+          { op: 'clip.add', trackId: srv.store.project.tracks[0].id, clip: { id: 'c_face', type: 'video', mediaId: asset.id } },
+          { op: 'clip.reframe', id: 'c_face', follow: 'face' },
+        ] }),
+      });
+      const body = await r.json() as { ok: boolean };
+      expect(r.status, JSON.stringify(body)).toBe(200);
+      expect(body.ok).toBe(true);
+      expect(srv.store.analysis[asset.id].faces?.frames.length).toBeGreaterThan(0);
+    } finally {
+      await srv.close();
+      process.env.LYNK_FACES = prev;
+    }
+  }, 120_000);
 
   it('imports files by path (the desktop app\'s drop) through the same queue, as a copy in media/', async () => {
     const dir = tempDir();

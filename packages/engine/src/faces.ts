@@ -25,6 +25,21 @@ export function faceSampleRate(duration: number): number {
 }
 const BATCH = 32;
 
+/**
+ * Time limits for face detection, so a detector that stops answering can never hold an edit or the
+ * next job for good. A batch of 32 frames takes about 3 s on SwiftShader on a 4-core Linux box; the
+ * batch limit (60 s + 2 s a frame, 124 s for a full batch) leaves a slow machine 40 times that.
+ * `faces()` waits for a job at most 2 minutes + 0.5 s a sampled frame (3 minutes for a 60 s clip,
+ * 32 minutes for an hour at 1 fps), about 5 times a SwiftShader run here. Tests lower them.
+ */
+export const faceLimits = { batchBaseMs: 60_000, batchPerFrameMs: 2_000, waitBaseMs: 120_000, waitPerFrameMs: 500 };
+
+/** How long an edit waits for the faces of `asset` before it goes on without them. */
+export function facesWaitMs(asset: Pick<MediaAsset, 'kind' | 'probe'> | undefined): number {
+  const frames = asset?.kind === 'video' ? Math.ceil((asset.probe.duration ?? 0) * faceSampleRate(asset.probe.duration ?? 0)) : 1;
+  return faceLimits.waitBaseMs + frames * faceLimits.waitPerFrameMs;
+}
+
 type PageFace = { x: number; y: number; w: number; h: number; score: number };
 type FacesWindow = { lynkFaces: { model: string; detect(j: string[]): Promise<PageFace[][]> }; lynkFacesReady?: boolean; lynkFacesError?: string };
 
@@ -67,8 +82,8 @@ async function openFacesPage(store: ProjectStore, host?: { routes: RenderRoutes;
   return page;
 }
 
-/** The project's faces page, opened on first use and reused after. */
-async function facesPage(store: ProjectStore, host?: { routes: RenderRoutes; baseUrl: string }): Promise<Page> {
+/** The project's faces page, opened on first use and reused after (exported for tests). */
+export async function facesPage(store: ProjectStore, host?: { routes: RenderRoutes; baseUrl: string }): Promise<Page> {
   let p = pages.get(store);
   if (p) {
     const page = await p.catch(() => null);
@@ -108,10 +123,20 @@ async function detect(store: ProjectStore, asset: MediaAsset, host?: { routes: R
     for (let i = 0; i < files.length; i += BATCH) {
       const batch = await Promise.all(files.slice(i, i + BATCH).map(async (f) => (await readFile(join(dir, f))).toString('base64')));
       let found: PageFace[][];
+      const limit = faceLimits.batchBaseMs + batch.length * faceLimits.batchPerFrameMs;
+      let timer: NodeJS.Timeout | undefined;
       try {
-        found = await page.evaluate((jpegs) => (window as unknown as FacesWindow).lynkFaces.detect(jpegs), batch);
+        found = await Promise.race([
+          page.evaluate((jpegs) => (window as unknown as FacesWindow).lynkFaces.detect(jpegs), batch).catch((e: unknown) => { throw cleanEvalError(e); }),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`the face detector did not answer within ${Math.round(limit / 1000)} s`)), limit); }),
+        ]);
       } catch (e) {
-        throw cleanEvalError(e);
+        // the page may still be stuck in that call: the next job opens a new one
+        if (pages.get(store)) pages.delete(store);
+        void page.close().catch(() => undefined);
+        throw e;
+      } finally {
+        clearTimeout(timer);
       }
       found.forEach((faces, k) => {
         frames.push({

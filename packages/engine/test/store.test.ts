@@ -47,6 +47,30 @@ describe('ProjectStore', () => {
     expect(s2.project.id).toBe(s.project.id);
   });
 
+  it('faces() waits for media in the analysis queue, and stops waiting when it leaves the queue unanalysed', async () => {
+    const s = await ProjectStore.init(tempDir(), {});
+    const asset = await s.importMedia(testMedia().talk, { analyze: false });
+    const prev = process.env.LYNK_FACES;
+    process.env.LYNK_FACES = '1';
+    try {
+      const withdraw = s.analysisQueued(asset.id);
+      expect(s.analyzing.has(asset.id)).toBe(true);
+      let settled = false;
+      const faces = s.faces(asset.id).finally(() => { settled = true; });
+      await new Promise((r) => setTimeout(r, 400));
+      expect(settled).toBe(false);
+      const t0 = Date.now();
+      withdraw();
+      expect(await faces).toBeUndefined();
+      expect(Date.now() - t0).toBeLessThan(1_000);
+      expect(s.analyzing.has(asset.id)).toBe(false);
+      await expect.poll(() => existsSync(s.paths.facesPending(asset.id))).toBe(false);
+    } finally {
+      process.env.LYNK_FACES = prev;
+      s.close();
+    }
+  });
+
   it('apply persists, bumps revision, logs history, and supports undo/redo', async () => {
     const dir = tempDir();
     const s = await ProjectStore.init(dir, { name: 'Untitled' });

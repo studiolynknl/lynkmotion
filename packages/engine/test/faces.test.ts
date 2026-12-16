@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { generateContext } from '@lynkmotion/core';
-import { closeRenderers, detectFaces, faceChromiumArgs, faceSampleRate, getRenderSession, ProjectStore, withRenderSession } from '../src/index.ts';
+import { closeRenderers, detectFaces, faceChromiumArgs, faceLimits, facesPage, faceSampleRate, getRenderSession, ProjectStore, withRenderSession } from '../src/index.ts';
 import { faceVideo, tempDir, testMedia } from './fixtures.ts';
 
 afterAll(async () => { await closeRenderers(); });
@@ -122,6 +122,73 @@ describe('face detection', () => {
     other.close();
     store.close();
   });
+
+  it('faces never hang on a detector that does not answer: faces() gives up, the job fails, and the next job runs', async () => {
+    const { store, asset } = await storeWithFace();
+    const saved = { ...faceLimits };
+    Object.assign(faceLimits, { batchBaseMs: 3_000, batchPerFrameMs: 0, waitBaseMs: 500, waitPerFrameMs: 0 });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      // a detector that never answers (a GPU that hangs, a stuck page)
+      const page = await facesPage(store);
+      await page.evaluate(() => { (window as unknown as { lynkFaces: { detect: () => Promise<never> } }).lynkFaces.detect = () => new Promise<never>(() => undefined); });
+      await store.analyze(asset.id, { faces: true });
+      const t0 = Date.now();
+      expect(await store.faces(asset.id)).toBeUndefined();
+      expect(Date.now() - t0).toBeLessThan(2_500);
+      expect(warn.mock.calls.flat().join(' ')).toMatch(/going on without them/);
+      // the job itself gives up on the batch, keeps a warning and frees the queue
+      await expect.poll(() => store.analysis[asset.id].warnings?.join(' '), { timeout: 15_000 }).toMatch(/Face detection skipped: the face detector did not answer/);
+      await expect.poll(() => page.isClosed()).toBe(true);
+      Object.assign(faceLimits, saved);
+      await store.analyze(asset.id, { faces: 'only' });
+      expect((await store.faces(asset.id))?.frames.length).toBeGreaterThan(0);
+      expect(store.analysis[asset.id].warnings).toBeUndefined();
+    } finally {
+      Object.assign(faceLimits, saved);
+      warn.mockRestore();
+      store.close();
+    }
+  }, 60_000);
+
+  it('a reframe on media still being analysed waits for its faces', async () => {
+    const { store, asset } = await storeWithFace();
+    const analysed = store.analyze(asset.id, { faces: true });
+    const r = await store.apply([
+      { op: 'clip.add', trackId: store.project.tracks[0].id, clip: { id: 'c_face', type: 'video', mediaId: asset.id } },
+      { op: 'clip.reframe', id: 'c_face', follow: 'face' },
+    ], { source: 'test' });
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    await analysed;
+    expect(store.analysis[asset.id].faces?.frames.length).toBeGreaterThan(0);
+    store.close();
+  }, 60_000);
+
+  it('a reframe on media waiting in the analysis queue waits for its faces, here and in another process', async () => {
+    const { store, asset } = await storeWithFace();
+    const prev = process.env.LYNK_FACES;
+    process.env.LYNK_FACES = '1';
+    try {
+      store.analysisQueued(asset.id);
+      const other = await ProjectStore.open(store.dir);
+      const clip = (s: ProjectStore, id: string) => [
+        { op: 'clip.add' as const, trackId: s.project.tracks[0].id, clip: { id, type: 'video' as const, mediaId: asset.id } },
+        { op: 'clip.reframe' as const, id, follow: 'face' as const },
+      ];
+      const here = store.apply(clip(store, 'c_here'), { source: 'test' });
+      const there = other.apply(clip(other, 'c_there'), { source: 'mcp' });
+      // the queue reaches the file a little later
+      await new Promise((r) => setTimeout(r, 500));
+      await store.analyze(asset.id);
+      const [a, b] = await Promise.all([here, there]);
+      expect(a.ok, JSON.stringify(a)).toBe(true);
+      expect(b.ok, JSON.stringify(b)).toBe(true);
+      other.close();
+    } finally {
+      process.env.LYNK_FACES = prev;
+      store.close();
+    }
+  }, 60_000);
 
   it('faces never hang: off, or failed, they resolve with no faces and reframe says so', async () => {
     const store = await ProjectStore.init(tempDir('lynk-faces-'), { name: 'F', width: 1080, height: 1920, fps: 30 });

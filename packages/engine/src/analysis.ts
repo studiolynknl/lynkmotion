@@ -93,11 +93,77 @@ function ffmpegLines(args: string[], onLine: (line: string) => void) {
   let rest = '';
   return ffmpeg(args, {
     onStderr: (chunk) => {
-      const lines = (rest + chunk).split('\n');
+      const lines = (rest + chunk).split(/\r?\n/);
       rest = lines.pop() ?? '';
       for (const l of lines) onLine(l);
     },
   }).finally(() => { if (rest) onLine(rest); });
+}
+
+/** A log context, `[name @ 0x…]`: the filter instance that wrote what follows it. */
+const CONTEXT = /\[([^\]\s]+) @ (?:0x)?[0-9a-fA-F]+\]/g;
+
+/**
+ * Every match of `re` in a log line, with the filter context printed last before it in that line
+ * (undefined when there is none). Not anchored: a level or a time before or after the context, or a
+ * second record glued to the line by another thread, does not hide a match.
+ */
+function matchesWithContext(line: string, re: RegExp): { context?: string; m: RegExpMatchArray }[] {
+  const contexts = [...line.matchAll(CONTEXT)].map((c) => ({ at: c.index!, name: c[1] }));
+  return [...line.matchAll(re)].map((m) => ({ context: contexts.filter((c) => c.at < m.index!).at(-1)?.name, m }));
+}
+
+/**
+ * Scene changes from the video pass's log. The scene filter also keeps the first frame (`n: 0`), a
+ * heartbeat: without it the log could not be read, and the caller falls back to a separate pass.
+ */
+export function parseSceneLog(lines: Iterable<string>): { heartbeat: boolean; scenes: number[] } {
+  const scenes: number[] = [];
+  let heartbeat = false;
+  for (const line of lines) {
+    for (const { context, m } of matchesWithContext(line, /\bn:\s*(\d+)\s+pts:\s*-?\d+\s+pts_time:\s*(-?[\d.]+)/g)) {
+      // the only filter in that pass that prints frames this way; when a context is there it must be it
+      if (context !== undefined && !/showinfo|scenes/.test(context)) continue;
+      if (Number(m[1]) === 0) heartbeat = true;
+      else scenes.push(round3(Number(m[2])));
+    }
+  }
+  return { heartbeat, scenes };
+}
+
+export type SilenceEvents = Map<number | 'canary', { key: 'start' | 'end'; value: number }[]>;
+
+/**
+ * Silence starts and ends from the audio pass's log, per threshold. `names` maps a filter context to
+ * its threshold: the instance name (`ametadata@sil43`), and FFmpeg's default name for the same
+ * filter (`Parsed_ametadata_12`) in case a build prints that instead. Lines it cannot place are ignored.
+ */
+export function parseSilenceLog(lines: Iterable<string>, names: Map<string, number | 'canary'>): SilenceEvents {
+  const events: SilenceEvents = new Map();
+  for (const line of lines) {
+    for (const { context, m } of matchesWithContext(line, /lavfi\.silence_(start|end)=(-?[\d.]+)/g)) {
+      const at = context === undefined ? undefined : names.get(context) ?? names.get(context.replace(/^[^@]*@/, ''));
+      if (at === undefined) continue;
+      const list = events.get(at) ?? [];
+      list.push({ key: m[1] as 'start' | 'end', value: Number(m[2]) });
+      events.set(at, list);
+    }
+  }
+  return events;
+}
+
+/** A filter graph built from chains of filters, with each filter's FFmpeg default name (`Parsed_<filter>_<index>`). */
+function graphOf(chains: { in?: string; filters: string[]; out?: string }[]) {
+  const defaults = new Map<string, string>();
+  let index = 0;
+  const text = chains.map((c) => {
+    for (const f of c.filters) {
+      const name = /^[\w]+(?:@[\w]+)?/.exec(f)![0];
+      defaults.set(name, `Parsed_${name.split('@')[0]}_${index++}`);
+    }
+    return `${c.in ?? ''}${c.filters.join(',')}${c.out ?? ''}`;
+  }).join(';');
+  return { text, defaults };
 }
 
 type CachePaths = { proxy: string; waveform: string; filmstrip: string; filmstripMeta: string };
@@ -112,20 +178,23 @@ async function videoPass(asset: MediaAsset, absPath: string, paths: CachePaths):
   const graph = [
     '[0:v:0]split=3[pv][sv][fv]',
     '[pv]scale=w=960:h=960:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[proxyv]',
-    // named, so its lines can be told from FFmpeg's other output
-    "[sv]scale=320:-2,select='gt(scene,0.35)',showinfo@scenes,nullsink",
+    // the scene filter of detectScenes, which also keeps the first frame as a heartbeat (scene scores are
+    // computed on every frame, so the scenes found are the same); named, so its lines can be told apart
+    "[sv]scale=320:-2,select='eq(n,0)+gt(scene,0.35)',showinfo@scenes,nullsink",
     `[fv]fps=1/${interval.toFixed(4)},scale=-2:${tileHeight},tile=${count}x1[stripv]`,
   ];
-  const scenes: number[] = [];
+  const log: string[] = [];
   await ffmpegLines(['-nostats', '-y', '-i', absPath, '-filter_complex', graph.join(';'),
     '-map', '[proxyv]', '-map', '0:a:0?',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-g', '15', '-keyint_min', '15', '-sc_threshold', '0',
     '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-movflags', '+faststart', paths.proxy,
     '-map', '[stripv]', '-frames:v', '1', '-q:v', '5', paths.filmstrip,
-  ], (line) => {
-    const m = /^\[showinfo@scenes @ [^\]]+\].*pts_time:([\d.]+)/.exec(line);
-    if (m) scenes.push(round3(Number(m[1])));
-  });
+  ], (line) => { if (line.includes('pts_time:')) log.push(line); });
+  let { heartbeat, scenes } = parseSceneLog(log);
+  if (!heartbeat) {
+    console.warn(`[lynk] ${asset.name}: scene detection gave no readable output in the combined pass; running it separately`);
+    scenes = await detectScenes(absPath);
+  }
   const { probe } = await import('./probe.ts');
   const p = await probe(paths.filmstrip);
   const meta: FilmstripMeta = { interval, count, tileWidth: Math.round((p.width ?? count) / count), tileHeight };
@@ -136,48 +205,69 @@ async function videoPass(asset: MediaAsset, absPath: string, paths: CachePaths):
 /**
  * One decode of the audio, split into loudness, silences and the waveform. The silence threshold
  * follows the loudness, which is only known at the end, so silences are detected at every threshold
- * it can be (26 cheap filters) and the right one is kept.
+ * it can be (26 cheap filters) and the right one is kept. A canary branch (the same detector on the
+ * audio turned down to nothing) always finds a silence: without it the log could not be read, and the
+ * caller falls back to the separate pass. The same goes for a missing loudness summary.
  */
-async function audioPass(absPath: string, waveform: string): Promise<Pick<Analysis, 'loudness' | 'silences'>> {
-  const thresholds: number[] = [];
-  for (let n = NOISE_MAX; n >= NOISE_MIN; n--) thresholds.push(n);
-  // silencedetect straight after the decoder, as with -af: the frames it sees are the same
-  const branches = ['[loud]', '[wave]', ...thresholds.map((n) => `[sil${-n}]`)];
-  const graph = [
-    `[0:a:0]asplit=${branches.length}${branches.join('')}`,
-    '[loud]ebur128=peak=true:framelog=quiet,anullsink',
-    '[wave]aresample=8000,aformat=sample_fmts=s16:channel_layouts=mono[wavea]',
-    // ametadata prints each start and end under its own name; silencedetect's log lines do not say which filter wrote them
-    ...thresholds.map((n) => `[sil${-n}]silencedetect=noise=${n}dB:d=0.25,ametadata@sil${-n}=mode=print,anullsink`),
-  ];
-  const events = new Map<number, { key: 'start' | 'end'; value: number }[]>();
+async function audioPass(asset: MediaAsset, absPath: string, waveform: string): Promise<Pick<Analysis, 'loudness' | 'silences'>> {
+  const { text, names } = audioGraph();
+  const log: string[] = [];
   let summary = '';
-  let inSummary = false;
-  const r = await ffmpegLines(['-nostats', '-y', '-i', absPath, '-filter_complex', graph.join(';'), '-map', '[wavea]', '-f', 's16le', 'pipe:1'], (line) => {
-    const sil = /^\[ametadata@sil(\d+) @ [^\]]+\] lavfi\.silence_(start|end)=(-?[\d.]+)/.exec(line);
-    if (sil) {
-      const list = events.get(-Number(sil[1])) ?? [];
-      list.push({ key: sil[2] as 'start' | 'end', value: Number(sil[3]) });
-      events.set(-Number(sil[1]), list);
-    }
-    if (/\] Summary:/.test(line)) { inSummary = true; summary = ''; }
-    if (inSummary) summary += `${line}\n`;
+  const r = await ffmpegLines(['-nostats', '-y', '-i', absPath, '-filter_complex', text, '-map', '[wavea]', '-f', 's16le', 'pipe:1'], (line) => {
+    if (line.includes('lavfi.silence_')) log.push(line);
+    // ebur128's summary is its last output: everything from "Summary:" on
+    if (line.includes('Summary:')) summary = '';
+    if (summary || line.includes('Summary:')) summary += `${line}\n`;
   });
-  const loudness = parseLoudness(summary);
-  const silences: { start: number; end: number }[] = [];
-  let start: number | undefined;
-  for (const e of events.get(noiseFor(loudness?.integrated ?? -23)) ?? []) {
-    if (e.key === 'start') start = Math.max(0, e.value);
-    else if (start !== undefined) {
-      silences.push({ start: round3(start), end: round3(e.value) });
-      start = undefined;
-    }
+  let loudness = parseLoudness(summary);
+  if (!summary) {
+    console.warn(`[lynk] ${asset.name}: loudness gave no readable summary in the combined pass; measuring it separately`);
+    loudness = await measureLoudness(absPath);
   }
-  // a silence still running at the end lasts until the last decoded sample
-  if (start !== undefined) silences.push({ start: round3(start), end: round3(r.stdout.length / 2 / 8000) });
+  const noise = noiseFor(loudness?.integrated ?? -23);
+  const events = parseSilenceLog(log, names);
+  let silences: { start: number; end: number }[] = [];
+  if (!events.has('canary')) {
+    console.warn(`[lynk] ${asset.name}: silence detection gave no readable output in the combined pass; running it separately`);
+    silences = await detectSilences(absPath, noise, 0.25, asset.probe.duration);
+  } else {
+    let start: number | undefined;
+    for (const e of events.get(noise) ?? []) {
+      if (e.key === 'start') start = Math.max(0, e.value);
+      else if (start !== undefined) {
+        silences.push({ start: round3(start), end: round3(e.value) });
+        start = undefined;
+      }
+    }
+    // a silence still running at the end lasts until the last decoded sample
+    if (start !== undefined) silences.push({ start: round3(start), end: round3(r.stdout.length / 2 / 8000) });
+  }
   await mkdir(dirname(waveform), { recursive: true });
   await writeFile(waveform, JSON.stringify({ perSecond: 100, peaks: peaksOf(r.stdout, 8000, 100) }));
   return { loudness, silences };
+}
+
+/** The audio pass's filter graph (input [0:a:0], output [wavea]), and the log contexts that name each threshold. */
+export function audioGraph(): { text: string; names: Map<string, number | 'canary'> } {
+  const thresholds: number[] = [];
+  for (let n = NOISE_MAX; n >= NOISE_MIN; n--) thresholds.push(n);
+  // silencedetect straight after the decoder, as with -af: the frames it sees are the same
+  const branches = ['[loud]', '[wave]', '[canary]', ...thresholds.map((n) => `[sil${-n}]`)];
+  const { text, defaults } = graphOf([
+    { in: '[0:a:0]', filters: [`asplit=${branches.length}`], out: branches.join('') },
+    { in: '[loud]', filters: ['ebur128=peak=true:framelog=quiet', 'anullsink'] },
+    { in: '[wave]', filters: ['aresample=8000', 'aformat=sample_fmts=s16:channel_layouts=mono'], out: '[wavea]' },
+    // ametadata prints each start and end under its own name; silencedetect's log lines do not say which filter wrote them
+    { in: '[canary]', filters: ['volume=0', 'silencedetect=noise=-50dB:d=0.25', 'ametadata@silcanary=mode=print', 'anullsink'] },
+    ...thresholds.map((n) => ({ in: `[sil${-n}]`, filters: [`silencedetect=noise=${n}dB:d=0.25`, `ametadata@sil${-n}=mode=print`, 'anullsink'] })),
+  ]);
+  const names = new Map<string, number | 'canary'>();
+  for (const [name, at] of [['ametadata@silcanary', 'canary'] as const, ...thresholds.map((n) => [`ametadata@sil${-n}`, n] as const)]) {
+    names.set(name, at);
+    names.set(name.split('@')[1], at);
+    names.set(defaults.get(name)!, at);
+  }
+  return { text, names };
 }
 
 /**
@@ -189,7 +279,7 @@ async function audioPass(absPath: string, waveform: string): Promise<Pick<Analys
 export async function analyzeMedia(asset: MediaAsset, absPath: string, paths: CachePaths): Promise<Analysis> {
   const analysis: Analysis = { format: 'lynkmotion.analysis', version: 1, mediaId: asset.id, probe: asset.probe, silences: [], scenes: [] };
   const jobs: Promise<unknown>[] = [];
-  if (asset.probe.hasAudio && asset.kind !== 'image') jobs.push(audioPass(absPath, paths.waveform).then((a) => Object.assign(analysis, a)));
+  if (asset.probe.hasAudio && asset.kind !== 'image') jobs.push(audioPass(asset, absPath, paths.waveform).then((a) => Object.assign(analysis, a)));
   if (asset.kind === 'video') jobs.push(videoPass(asset, absPath, paths).then((s) => { analysis.scenes = s; }));
   await Promise.all(jobs);
   return analysis;

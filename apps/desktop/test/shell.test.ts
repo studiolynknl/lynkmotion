@@ -52,6 +52,22 @@ describe('user data folder', () => {
       expect(userConfigDir(env, platform, home)).toBe(userDataDir(platform, env, home));
     }
   });
+
+  it('is spelled with the separators of the platform asked for, whatever system the code runs on', async () => {
+    const { userDataDir } = await import('../src/paths.ts');
+    const { userConfigDir } = await import('@lynkmotion/cli/current');
+    const cases = [
+      ['win32', { APPDATA: 'C:\\Users\\a\\AppData\\Roaming' }, 'C:\\Users\\a', 'C:\\Users\\a\\AppData\\Roaming\\Lynk Motion'],
+      ['win32', {}, 'C:\\Users\\a', 'C:\\Users\\a\\AppData\\Roaming\\Lynk Motion'],
+      ['darwin', {}, '/Users/a', '/Users/a/Library/Application Support/Lynk Motion'],
+      ['linux', {}, '/home/a', '/home/a/.config/Lynk Motion'],
+      ['linux', { XDG_CONFIG_HOME: '/cfg' }, '/home/a', '/cfg/Lynk Motion'],
+    ] as const;
+    for (const [platform, env, home, want] of cases) {
+      expect(userDataDir(platform, env, home), platform).toBe(want);
+      expect(userConfigDir(env, platform, home), platform).toBe(want);
+    }
+  });
 });
 
 describe('test hooks', () => {

@@ -166,7 +166,21 @@ describe('MCP server', () => {
       const [a, b] = InMemoryTransport.createLinkedPair();
       const client = new Client({ name: 'test', version: '0' });
       await Promise.all([server.connect(a), client.connect(b)]);
-      return { dir: resolve(dir), client, close: async () => { clearCurrentProject(currentProjectFile(), dir); await client.close(); } };
+      return {
+        dir: resolve(dir), client,
+        // the client, the server and the stores it opened
+        close: async () => { clearCurrentProject(currentProjectFile(), dir); await client.close(); await server.close(); },
+      };
+    }
+
+    /** project.json as the store reads it; the store is closed again, so no watcher outlives the test. */
+    async function readProject(dir: string) {
+      const store = await ProjectStore.open(dir);
+      try {
+        return store.project;
+      } finally {
+        store.close();
+      }
     }
 
     it('the instructions tell the agent to ask which project first', async () => {
@@ -185,12 +199,12 @@ describe('MCP server', () => {
     it('apply_ops without a project refuses and names the open project', async () => {
       const { dir, client, close } = await openInStudio('Mijn tuin');
       try {
-        const before = (await ProjectStore.open(dir)).project;
+        const before = await readProject(dir);
         const ask = `Ask the person which project to edit. Open in the studio: Mijn tuin (${dir}). Then pass project: '${dir}'`;
         const r = await client.callTool({ name: 'apply_ops', arguments: { ops: [{ op: 'clip.add', trackId: before.tracks[1].id, clip: { type: 'text', text: 'Niet gevraagd', start: 0, duration: 2 } }] } });
         expect(r.isError).toBe(true);
         expect((r.content as TextContent[])[0].text).toBe(ask);
-        expect((await ProjectStore.open(dir)).project.revision).toBe(before.revision);
+        expect((await readProject(dir)).revision).toBe(before.revision);
         // tools that only read ask too; get_context is how the agent finds out what to ask
         for (const [name, args] of [['get_project', {}], ['render_frame', { time: 0 }], ['undo', {}], ['report_progress', { steps: ['Knippen'], current: 0 }]] as const) {
           const refused = await client.callTool({ name, arguments: args });
@@ -207,10 +221,10 @@ describe('MCP server', () => {
     it('with project set it edits that project', async () => {
       const { dir, client, close } = await openInStudio('Mijn tuin');
       try {
-        const project = (await ProjectStore.open(dir)).project;
+        const project = await readProject(dir);
         const r = await client.callTool({ name: 'apply_ops', arguments: { project: dir, ops: [{ op: 'clip.add', trackId: project.tracks[1].id, clip: { type: 'text', text: 'Gevraagd', start: 0, duration: 2 } }] } });
         expect(r.isError).toBeFalsy();
-        expect((await ProjectStore.open(dir)).project.tracks[1].clips.map((c) => (c as { text?: string }).text)).toEqual(['Gevraagd']);
+        expect((await readProject(dir)).tracks[1].clips.map((c) => (c as { text?: string }).text)).toEqual(['Gevraagd']);
         // one call with the folder does not choose it for the next: each call names its project
         const again = await client.callTool({ name: 'get_project', arguments: {} });
         expect(again.isError).toBe(true);
@@ -221,8 +235,8 @@ describe('MCP server', () => {
         const trackId = o.project.tracks[1].id;
         o.close();
         expect((await client.callTool({ name: 'apply_ops', arguments: { project: other, ops: [{ op: 'clip.add', trackId, clip: { type: 'text', text: 'Elders', start: 0, duration: 2 } }] } })).isError).toBeFalsy();
-        expect((await ProjectStore.open(other)).project.tracks[1].clips).toHaveLength(1);
-        expect((await ProjectStore.open(dir)).project.tracks[1].clips).toHaveLength(1);
+        expect((await readProject(other)).tracks[1].clips).toHaveLength(1);
+        expect((await readProject(dir)).tracks[1].clips).toHaveLength(1);
       } finally {
         await close();
       }

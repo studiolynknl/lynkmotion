@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { renameRetry, renameRetrySync } from './fs-retry.ts';
+import { renameRetry, renameRetrySync, renameStats } from './fs-retry.ts';
 import { constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs';
 import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join, relative, resolve } from 'node:path';
@@ -170,6 +170,15 @@ export class ProjectStore extends EventEmitter {
   /** Places in the studio's analysis queue per media id, oldest first; analyze() takes the oldest when it starts. */
   private queuedAnalyses = new Map<string, { taken: boolean }[]>();
   private closed = false;
+  /**
+   * How long each part of the last edit, undo or redo took, in ms (and the rename retries it needed), so
+   * a slow machine's speed test can say where the time went: lock, read (another process's changes),
+   * ops, lastEdit, project, transcripts, steps (step files), undoJson, cleanup (old step files),
+   * history, unlock, total; and the counts renameRetries, stepFilesRemoved and stepFilesLeft (old step
+   * files that could not be removed yet).
+   */
+  lastTimings: Record<string, number> = {};
+  private timing: { at: number; out: Record<string, number>; retries: number } | null = null;
   /** The studio server's routes, when one runs in this process: face detection uses them rather than a server of its own. */
   renderHost?: { routes: RenderRoutes; baseUrl: string };
 
@@ -259,7 +268,18 @@ export class ProjectStore extends EventEmitter {
     return p;
   }
 
+  /** Add the time since the last mark to `phase` of the running edit, undo or redo. */
+  private mark(phase: string) {
+    const t = this.timing;
+    if (!t) return;
+    const now = performance.now();
+    t.out[phase] = (t.out[phase] ?? 0) + now - t.at;
+    t.at = now;
+  }
+
   private async withLock<T>(fn: () => Promise<T>): Promise<T> {
+    const started = performance.now();
+    this.timing = { at: started, out: {}, retries: renameStats.retries };
     const deadline = Date.now() + 10_000;
     for (;;) {
       try {
@@ -277,10 +297,16 @@ export class ProjectStore extends EventEmitter {
         await sleep(25);
       }
     }
+    this.mark('lock');
     try {
       return await fn();
     } finally {
+      this.mark('history');
       await rm(this.paths.lock, { force: true });
+      this.mark('unlock');
+      const t = this.timing!;
+      this.lastTimings = { ...t.out, total: performance.now() - started, renameRetries: renameStats.retries - t.retries };
+      this.timing = null;
     }
   }
 
@@ -376,9 +402,11 @@ export class ProjectStore extends EventEmitter {
         // written before undo.json names it, so a reader never finds a half-written step
         await writeFile(this.stepPath(s.id), snapshotText(s.snap));
       }
+      this.mark('steps');
       const file: UndoFile = { version: UNDO_VERSION, at: this.undoAt, undo: this.undoStack.map((s) => s.id), redo: this.redoStack.map((s) => s.id) };
       this.undoSig = await writeAtomic(this.paths.undo, JSON.stringify(file));
       this.stepsOnDisk = ids;
+      this.mark('undoJson');
     } catch (e) {
       console.warn(`[lynk] could not save the undo history: ${(e as Error).message}`);
       return;
@@ -389,12 +417,17 @@ export class ProjectStore extends EventEmitter {
     try {
       files = await readdir(this.stepsDir);
     } catch { /* nothing to clean */ }
+    let removed = 0;
+    let left = 0;
     for (const f of files) {
       if (ids.has(f.replace(/\.json$/, ''))) continue;
       try {
         await rm(join(this.stepsDir, f), { force: true });
-      } catch { /* left for the next edit */ }
+        removed++;
+      } catch { left++; /* left for the next edit */ }
     }
+    this.mark('cleanup');
+    if (this.timing) Object.assign(this.timing.out, { stepFilesRemoved: removed, stepFilesLeft: left });
   }
 
   /** The state now, with only the given transcripts (null for one that does not exist). */
@@ -415,13 +448,16 @@ export class ProjectStore extends EventEmitter {
     // first the writer, then the file: a watcher that sees the new file finds who wrote it
     await mkdir(this.paths.cache, { recursive: true });
     await writeAtomic(this.paths.lastEdit, JSON.stringify({ source, revision: this.project.revision, hash: hashOf(text), at: Date.now() }));
+    this.mark('lastEdit');
     this.projectSig = await writeAtomic(this.paths.project, text);
     this.lastWrittenRevision = this.project.revision;
+    this.mark('project');
     for (const id of changedTranscripts) {
       const t = this.transcripts[id];
       if (t) await writeAtomic(this.paths.transcript(id), transcriptText(t));
       else await rm(this.paths.transcript(id), { force: true });
     }
+    this.mark('transcripts');
   }
 
   /** Apply an atomic batch of ops, persist it and record it for undo. */
@@ -435,9 +471,11 @@ export class ProjectStore extends EventEmitter {
     return this.serial(() => this.withLock(async () => {
       await this.syncFromDiskIfNewer();
       await this.loadUndoState();
+      this.mark('read');
       const r = applyOps(this.project, ops, { transcripts: this.transcripts, analysis: this.analysis });
       if (!r.ok) return r;
       const before = this.snapshot(r.changedTranscripts);
+      this.mark('ops');
       this.project = r.project;
       this.transcripts = r.transcripts;
       await this.persist(r.changedTranscripts, meta.source);
@@ -463,6 +501,7 @@ export class ProjectStore extends EventEmitter {
     return this.serial(() => this.withLock(async () => {
       await this.syncFromDiskIfNewer();
       await this.loadUndoState();
+      this.mark('read');
       const from = kind === 'undo' ? this.undoStack : this.redoStack;
       const to = kind === 'undo' ? this.redoStack : this.undoStack;
       const snap = from.at(-1)?.snap;
@@ -478,6 +517,7 @@ export class ProjectStore extends EventEmitter {
         else delete transcripts[id];
       }
       this.transcripts = transcripts;
+      this.mark('ops');
       await this.persist(ids, source);
       from.pop();
       to.push({ id: newStepId(), snap: now });

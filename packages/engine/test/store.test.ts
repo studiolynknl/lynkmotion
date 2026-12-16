@@ -39,6 +39,15 @@ ${stay ? 'setInterval(() => {}, 1000);' : 'lines.close();'}`;
   return { ready: out('ready'), out, printed: () => printed, exited, send: (line: string) => child.stdin.write(`${line}\n`), kill: (sig?: NodeJS.Signals) => child.kill(sig) };
 }
 
+/** Per phase, the median over `runs` of ProjectStore.lastTimings. */
+function medians(runs: Record<string, number>[]): Record<string, number> {
+  const keys = [...new Set(runs.flatMap((r) => Object.keys(r)))];
+  return Object.fromEntries(keys.map((k) => [k, median(runs.map((r) => r[k] ?? 0))]));
+}
+
+const COUNTS = new Set(['renameRetries', 'stepFilesRemoved', 'stepFilesLeft']);
+const phaseLine = (t: Record<string, number>) => Object.entries(t).map(([k, v]) => `${k} ${COUNTS.has(k) ? v : v.toFixed(1)}`).join(', ');
+
 describe('ProjectStore', () => {
   it('init creates a project folder that open reads back', async () => {
     const dir = join(tempDir(), 'reel');
@@ -159,20 +168,29 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`;
     const agent = inChild(dir, `lines.on('line', async (n) => {
   const t0 = performance.now();
   await store.apply([{ op: 'project.update', name: 'A' + n + 'a' }], { source: 'mcp' });
+  const first = store.lastTimings;
   await store.apply([{ op: 'project.update', name: 'A' + n + 'b' }], { source: 'mcp' });
-  console.log('done ' + n + ' ' + Math.round(performance.now() - t0));
+  console.log('done ' + n + ' ' + Math.round(performance.now() - t0) + ' ' + JSON.stringify([first, store.lastTimings]));
 });`, true);
     await agent.ready;
     const times: number[] = [];
+    const studioPhases: Record<string, number>[] = [];
     for (let i = 0; i < 5; i++) {
       agent.send(String(i));
       await agent.out(`done ${i} `);
       const t0 = performance.now();
       await studio.apply([{ op: 'project.update', name: `S${i}` }], { source: 'studio' });
       times.push(performance.now() - t0);
+      studioPhases.push(studio.lastTimings);
     }
     agent.kill();
     await agent.exited;
+    // where the time went, per turn: the studio's edit, and the agent's two (see ProjectStore.lastTimings)
+    console.log(`alternating edits, studio: ${studioPhases.map(phaseLine).join(' | ')}`);
+    for (const line of agent.printed().split('\n').filter((l) => l.startsWith('done '))) {
+      const [, n, ms, json] = /^done (\d+) (\d+) (.*)$/.exec(line)!;
+      console.log(`alternating edits, agent turn ${n} (${ms} ms): ${(JSON.parse(json) as Record<string, number>[]).map(phaseLine).join(' | ')}`);
+    }
     // waiting for the other process's history would take hundreds of milliseconds; an edit takes a few
     expect(Math.max(...times)).toBeLessThan(250);
     const agentTimes = [...agent.printed().matchAll(/done \d+ (\d+)/g)].map((m) => Number(m[1]));
@@ -339,7 +357,7 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     expect(events.at(-1)).toEqual([a]);
     s.close();
 
-    // another process reads the steps from their files: the same transcripts come back
+    // a second store (as another process would) reads the steps from their files: the same transcripts come back
     const other = await ProjectStore.open(dir);
     expect(await other.undo('test')).toBe(true);
     expect(other.transcripts[a]).toEqual({ ...s.transcripts[a], words: s.transcripts[a].words.map((w, i) => (i === 0 ? { ...w, text: 'so' } : w)) });
@@ -485,10 +503,12 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     it('an edit with three 6,000-word transcripts takes under 50 ms', async () => {
       const { store: s, mediaIds } = await fill(tempDir());
       const times: number[] = [];
+      const phases: Record<string, number>[] = [];
       for (let i = 0; i < 20; i++) {
         times.push(await timed(() => s.apply([{ op: 'transcript.editWord', mediaId: mediaIds[i % 3], wordId: `w_${200 + i}`, text: `edit${i}` }], { source: 'test' })));
+        phases.push(s.lastTimings);
       }
-      console.log(`edit with three 6,000-word transcripts: median ${median(times).toFixed(1)} ms over ${times.length} edits`);
+      console.log(`edit with three 6,000-word transcripts: median ${median(times).toFixed(1)} ms over ${times.length} edits; median per phase: ${phaseLine(medians(phases))}`);
       expect(median(times)).toBeLessThan(50);
       s.close();
     }, 600_000);
@@ -497,9 +517,14 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
       const { store: s } = await fill(tempDir());
       const undos: number[] = [];
       const redos: number[] = [];
-      for (let i = 0; i < 20; i++) undos.push(await timed(() => s.undo('test')));
-      for (let i = 0; i < 20; i++) redos.push(await timed(() => s.redo('test')));
+      const undoPhases: Record<string, number>[] = [];
+      const redoPhases: Record<string, number>[] = [];
+      for (let i = 0; i < 20; i++) { undos.push(await timed(() => s.undo('test'))); undoPhases.push(s.lastTimings); }
+      for (let i = 0; i < 20; i++) { redos.push(await timed(() => s.redo('test'))); redoPhases.push(s.lastTimings); }
       console.log(`undo and redo with three 6,000-word transcripts: median ${median(undos).toFixed(1)} ms and ${median(redos).toFixed(1)} ms`);
+      console.log(`  undo, median per phase: ${phaseLine(medians(undoPhases))}`);
+      console.log(`  redo, median per phase: ${phaseLine(medians(redoPhases))}`);
+      console.log(`  redo, each: ${redos.map((t) => t.toFixed(0)).join(' ')}`);
       expect(median(undos)).toBeLessThan(50);
       expect(median(redos)).toBeLessThan(50);
       s.close();

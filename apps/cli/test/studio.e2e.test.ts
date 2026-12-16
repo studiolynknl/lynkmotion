@@ -2265,8 +2265,8 @@ describe('chat panel (e2e)', () => {
     }
   });
 
-  it('at 1280x800 with the inspector open the chat floats and video, rail, inspector and timeline do not clip', async () => {
-    for (const [w, h, aspect, project] of [[1280, 800, 9 / 16, { width: 1080, height: 1920 }], [1280, 800, 4 / 5, { width: 1080, height: 1350 }], [1440, 900, 4 / 5, { width: 1080, height: 1350 }], [1440, 900, 9 / 16, { width: 1080, height: 1920 }]] as const) {
+  it('at 1280x800 and 1100x700 with the inspector open the chat floats and video, rail, inspector, stage tools and timeline do not clip', async () => {
+    for (const [w, h, aspect, project] of [[1280, 800, 9 / 16, { width: 1080, height: 1920 }], [1280, 800, 4 / 5, { width: 1080, height: 1350 }], [1440, 900, 4 / 5, { width: 1080, height: 1350 }], [1440, 900, 9 / 16, { width: 1080, height: 1920 }], [1100, 700, 9 / 16, { width: 1080, height: 1920 }]] as const) {
       const cp = await chatProject(`Smal ${w} ${aspect}`, project);
       const p = await openEditor(cp.srv.url, w, h);
       const where = `${w}x${h} ${aspect.toFixed(2)}`;
@@ -2281,8 +2281,14 @@ describe('chat panel (e2e)', () => {
         const c = { x: chat.x, y: chat.y, w: chat.width, h: chat.height };
         expect(inside(c, { x: 0, y: 0, w, h }), where).toBe(true);
         for (const k of ['rail', 'inspector', 'timeline', 'topbar'] as const) expect(overlaps(c, b[k]!), `${where}: chat overlaps ${k}`).toBe(false);
+        // the stage's own tools stay clear of the chat, so none is hidden under it (WCAG 2.4.11)
+        for (const tool of await p.locator('[data-testid=stage-tools] > *').all()) {
+          const t = (await tool.boundingBox())!;
+          expect(overlaps(c, { x: t.x, y: t.y, w: t.width, h: t.height }), `${where}: chat covers ${await tool.textContent()}`).toBe(false);
+          expect(inside({ x: t.x, y: t.y, w: t.width, h: t.height }, { x: 0, y: 0, w, h }), `${where}: ${await tool.textContent()} off screen`).toBe(true);
+        }
         const floating = await p.getAttribute('.workspace [data-testid=chat-panel]', 'data-floating');
-        if (w === 1280) {
+        if (w < 1440) {
           // too narrow next to the inspector: 320 px, floating over the stage, which keeps its size
           expect(floating, where).toBe('true');
           expect(chat.width, where).toBe(320);

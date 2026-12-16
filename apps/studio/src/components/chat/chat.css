@@ -102,3 +102,8 @@
   left: calc(var(--space-3) + var(--rail-width) + var(--space-3)); width: var(--chat-w);
   box-shadow: var(--shadow-dialog);
 }
+/* The floating chat covers the stage's left part: the stage's own tools sit centred in the part it leaves free
+   (wrapping where it is narrow), so none is hidden under the chat (WCAG 2.4.11). */
+.workspace.has-chat.chat-floating .stage-tools {
+  margin-left: calc(var(--chat-w) + var(--space-3)); max-width: calc(100% - var(--chat-w) - var(--space-3));
+}

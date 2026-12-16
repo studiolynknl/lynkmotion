@@ -7,8 +7,8 @@ import { ProjectStore } from '@lynkmotion/engine';
 import { chromiumUnder, faceVideo, running, tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { importPaths, startServerProcess, type Fork } from '../src/server-host.ts';
 import { addRecent, loadSettings, removeRecent } from '../src/settings.ts';
-import { lynkCommand, toolEnv } from '../src/paths.ts';
-import { platformMenu } from '../src/menu.ts';
+import { installedAt, lynkCommand, resolveResources, testHook, toolEnv, userDataDir } from '../src/paths.ts';
+import { editMenu, platformMenu } from '../src/menu.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent } from '../src/updates.ts';
 
 function project(name: string) {
@@ -47,9 +47,75 @@ describe('recent projects', () => {
 describe('user data folder', () => {
   it('is the folder where `lynk mcp` looks for the project open in the app', async () => {
     const { userDataDir } = await import('../src/paths.ts');
-    const { userConfigDir } = await import('../../cli/src/current.ts');
+    const { userConfigDir } = await import('@lynkmotion/cli/current');
     for (const [platform, env, home] of [['win32', { APPDATA: 'C:\\Users\\a\\AppData\\Roaming' }, 'C:\\Users\\a'], ['darwin', {}, '/Users/a'], ['linux', {}, '/home/a'], ['linux', { XDG_CONFIG_HOME: '/cfg' }, '/home/a']] as const) {
       expect(userConfigDir(env, platform, home)).toBe(userDataDir(platform, env, home));
+    }
+  });
+});
+
+describe('test hooks', () => {
+  it('reads LYNK_DESKTOP_USER_DATA and LYNK_DESKTOP_TEST_PICK only in the app\'s own tests (LYNK_DESKTOP_TEST=1)', () => {
+    const env = { LYNK_DESKTOP_USER_DATA: '/tmp/u', LYNK_DESKTOP_TEST_PICK: '/tmp/p' };
+    expect(testHook(env, 'LYNK_DESKTOP_USER_DATA')).toBeNull();
+    expect(testHook(env, 'LYNK_DESKTOP_TEST_PICK')).toBeNull();
+    expect(userDataDir('linux', env, '/home/a')).toBe('/home/a/.config/Lynk Motion');
+    const testing = { ...env, LYNK_DESKTOP_TEST: '1' };
+    expect(testHook(testing, 'LYNK_DESKTOP_USER_DATA')).toBe('/tmp/u');
+    expect(testHook(testing, 'LYNK_DESKTOP_TEST_PICK')).toBe('/tmp/p');
+    // the bundled lynk finds the same data folder as the app under test
+    for (const platform of ['win32', 'darwin', 'linux'] as const) expect(userDataDir(platform, testing, '/home/a')).toBe('/tmp/u');
+    // main reads them through the hook only
+    const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
+    expect(main).not.toMatch(/process\.env\.LYNK_DESKTOP_(USER_DATA|TEST_PICK)/);
+  });
+});
+
+describe('resources', () => {
+  /** A resources folder with tools and the studio, as electron-builder lays it out. */
+  function resourcesAt(res: string, exe: string) {
+    for (const f of [`tools/ffmpeg/ffmpeg${exe}`, `tools/ffmpeg/ffprobe${exe}`, `tools/chromium/chrome-headless-shell${exe}`, `tools/whisper/whisper-cli${exe}`, 'studio/render.html', 'app/dist/cli.mjs']) {
+      mkdirSync(join(res, f, '..'), { recursive: true });
+      writeFileSync(join(res, f), '');
+    }
+    return res;
+  }
+
+  it('main and the bundled lynk find the same resources', () => {
+    const home = tempDir();
+    const env = { XDG_CONFIG_HOME: join(home, 'cfg'), APPDATA: join(home, 'AppData') };
+    const layouts = [
+      { platform: 'win32' as const, res: resourcesAt(join(tempDir(), 'Lynk Motion', 'resources'), '.exe'), exe: '.exe' },
+      { platform: 'darwin' as const, res: resourcesAt(join(tempDir(), 'Lynk Motion.app', 'Contents', 'Resources'), ''), exe: '' },
+    ];
+    for (const { platform, res, exe } of layouts) {
+      const appPath = join(res, 'app');
+      // main: Electron's app.getAppPath() and app.isPackaged; the bundled lynk: the folder above its dist/
+      const main = resolveResources(appPath, true, env, platform, home);
+      const lynk = resolveResources(appPath, installedAt(appPath), env, platform, home);
+      expect(lynk, platform).toEqual(main);
+      expect(main.dir).toBe(res);
+      expect(main.env).toEqual({
+        LYNK_FFMPEG: join(res, 'tools', 'ffmpeg', `ffmpeg${exe}`),
+        LYNK_FFPROBE: join(res, 'tools', 'ffmpeg', `ffprobe${exe}`),
+        LYNK_CHROMIUM_PATH: join(res, 'tools', 'chromium', `chrome-headless-shell${exe}`),
+        LYNK_WHISPER_BIN: join(res, 'tools', 'whisper', `whisper-cli${exe}`),
+        LYNK_WHISPER_MODELS: join(userDataDir(platform, env, home), 'whisper-models'),
+        LYNK_STUDIO_DIST: join(res, 'studio'),
+      });
+    }
+    // development: apps/desktop, tools fetched into vendor/ if any, and the studio of this checkout
+    const desktop = resolve(import.meta.dirname, '..');
+    expect(installedAt(desktop)).toBe(false);
+    const dev = resolveResources(desktop, false, env, 'linux', home);
+    expect(resolveResources(desktop, installedAt(desktop), env, 'linux', home)).toEqual(dev);
+    expect(dev.dir).toBe(join(desktop, 'vendor'));
+    expect(dev.env.LYNK_STUDIO_DIST).toBe(existsSync(join(desktop, 'vendor', 'studio', 'render.html')) ? join(desktop, 'vendor', 'studio') : resolve(desktop, '..', 'studio', 'dist'));
+    // both use this one lookup, and no other
+    for (const file of ['main.ts', 'cli.ts']) {
+      const src = readFileSync(join(desktop, 'src', file), 'utf8');
+      expect(src, file).toMatch(/resolveResources\(/);
+      expect(src, file).not.toMatch(/toolEnv\(|LYNK_STUDIO_DIST|'vendor'/);
     }
   });
 });
@@ -182,6 +248,15 @@ describe('macOS', () => {
     expect(mac[0]).toEqual({ role: 'appMenu' });
     expect(mac[1]).toEqual({ label: 'File', submenu: [{ label: 'New project…' }] });
     expect(mac[2]).toBe(template[1]);
+  });
+
+  it('the macOS Edit menu has undo, redo and select all', () => {
+    const roles = (m: ReturnType<typeof editMenu>) => (m.submenu as { role?: string; type?: string }[]).map((i) => i.role ?? i.type);
+    // text fields on macOS only undo, redo and select all through these roles
+    expect(roles(editMenu('darwin'))).toEqual(['undo', 'redo', 'separator', 'cut', 'copy', 'paste', 'selectAll']);
+    // elsewhere the studio's own Ctrl+Z, Ctrl+Y and Ctrl+A do it
+    expect(roles(editMenu('win32'))).toEqual(['cut', 'copy', 'paste']);
+    expect(editMenu('darwin').label).toBe('Edit');
   });
 
   it('leaves the menu as it is on Windows', () => {

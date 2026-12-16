@@ -6,7 +6,7 @@
  * Node's fork, so it also talks over Node's IPC channel.
  */
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
-import { startStudioServer, type StudioServer } from '../../cli/src/server.ts';
+import { startStudioServer, type StudioServer } from '@lynkmotion/cli/server';
 import { CONFIG_ENV, type FromServer, type ServerConfig, type ToServer } from './server-host.ts';
 
 /** Electron's parentPort in a utility process; Node's IPC channel under `fork`. */

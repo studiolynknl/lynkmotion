@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 
 /**
  * Environment variables that point the engine at the tools bundled with the app
@@ -22,13 +23,54 @@ export function toolEnv(resourcesDir: string, platform: NodeJS.Platform, userDat
 }
 
 /**
+ * A test hook of the app's own end-to-end tests: LYNK_DESKTOP_USER_DATA (a data folder of the test's own)
+ * or LYNK_DESKTOP_TEST_PICK (the folder a native dialog would pick). Read only when the app runs for those
+ * tests (LYNK_DESKTOP_TEST=1), so a variable left over in her environment can never move her settings or
+ * pick a folder for her.
+ */
+export function testHook(env: NodeJS.ProcessEnv, name: 'LYNK_DESKTOP_USER_DATA' | 'LYNK_DESKTOP_TEST_PICK'): string | null {
+  return env.LYNK_DESKTOP_TEST === '1' ? env[name] || null : null;
+}
+
+/**
  * The app's data folder (Electron's `userData`) without Electron, for the bundled `lynk` command:
- * %APPDATA%\Lynk Motion on Windows.
+ * %APPDATA%\Lynk Motion on Windows. Under test, the folder the app was given (see testHook).
  */
 export function userDataDir(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, home: string): string {
+  const test = testHook(env, 'LYNK_DESKTOP_USER_DATA');
+  if (test) return test;
   if (platform === 'win32') return join(env.APPDATA ?? join(home, 'AppData', 'Roaming'), 'Lynk Motion');
   if (platform === 'darwin') return join(home, 'Library', 'Application Support', 'Lynk Motion');
   return join(env.XDG_CONFIG_HOME ?? join(home, '.config'), 'Lynk Motion');
+}
+
+export interface Resources {
+  /** The resources folder (tools/, studio/, bin/): apps/desktop/vendor in development. */
+  dir: string;
+  /** LYNK_* variables for the bundled tools and the built studio (apply them with applyToolEnv). */
+  env: Record<string, string>;
+}
+
+/**
+ * The app's resources, one lookup for the app (main) and the `lynk` command bundled with it, so both use
+ * the same tools. `appPath` is the folder that holds dist/ (Electron's `app.getAppPath()`): <resources>/app
+ * when installed, apps/desktop in development, where tools fetched for packaging sit in vendor/ and the
+ * studio is this checkout's build.
+ */
+export function resolveResources(appPath: string, isPackaged: boolean, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, home = homedir()): Resources {
+  const dir = isPackaged ? dirname(appPath) : join(appPath, 'vendor');
+  const vars = toolEnv(dir, platform, userDataDir(platform, env, home));
+  const dev = resolve(appPath, '..', 'studio', 'dist');
+  if (!vars.LYNK_STUDIO_DIST && existsSync(join(dev, 'render.html'))) vars.LYNK_STUDIO_DIST = dev;
+  return { dir, env: vars };
+}
+
+/**
+ * Whether `appPath` is an installed app's: its parent is the resources folder (Resources in a macOS app
+ * bundle). The bundled `lynk` runs without Electron's `app`, so it tells by the folder.
+ */
+export function installedAt(appPath: string): boolean {
+  return basename(dirname(appPath)).toLowerCase() === 'resources';
 }
 
 /** Bundled tools first, but a variable the user set themselves still wins. */

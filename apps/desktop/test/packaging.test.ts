@@ -115,7 +115,7 @@ describe('macOS signing', () => {
 
 describe('version', () => {
   it('lynk --version and the MCP server report the version of the app they ship in', async () => {
-    const { VERSION } = await import('../../cli/src/version.ts');
+    const { VERSION } = await import('@lynkmotion/cli/version');
     expect(VERSION).toBe(pkg.version);
     expect(read('../cli/src/mcp.ts')).toMatch(/version: VERSION/);
   });

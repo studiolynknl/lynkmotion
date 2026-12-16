@@ -9,8 +9,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, utilityProcess, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
-import { platformMenu } from './menu.ts';
-import { applyToolEnv, lynkCommand, toolEnv } from './paths.ts';
+import { editMenu, platformMenu } from './menu.ts';
+import { applyToolEnv, lynkCommand, resolveResources, testHook } from './paths.ts';
 import { agentConfigFor, insideFolder } from './agent.ts';
 import { addRecent, loadSettings, removeRecent, setAutoUpdate, setStudioPrefs } from './settings.ts';
 import { windowOptions } from './window.ts';
@@ -22,15 +22,12 @@ import { importPaths, startServerProcess, type ServerProcess } from './server-ho
 const HERE = import.meta.dirname;
 const GITHUB = 'https://github.com/studiolynknl/lynkmotion';
 
-if (process.env.LYNK_DESKTOP_USER_DATA) app.setPath('userData', process.env.LYNK_DESKTOP_USER_DATA);
+// the app's own tests give it a data folder of their own (only with LYNK_DESKTOP_TEST=1, see testHook)
+const testUserData = testHook(process.env, 'LYNK_DESKTOP_USER_DATA');
+if (testUserData) app.setPath('userData', testUserData);
 const userData = app.getPath('userData');
-// installed: the app's resources folder; development: tools fetched into apps/desktop/vendor, if any
-const resources = app.isPackaged ? process.resourcesPath : resolve(HERE, '..', 'vendor');
-applyToolEnv(process.env, toolEnv(resources, process.platform, userData));
-if (!process.env.LYNK_STUDIO_DIST) {
-  const dev = resolve(HERE, '..', '..', 'studio', 'dist');
-  if (existsSync(join(dev, 'render.html'))) process.env.LYNK_STUDIO_DIST = dev;
-}
+// the bundled tools and studio, found as the bundled lynk finds them; the server process inherits them
+applyToolEnv(process.env, resolveResources(app.getAppPath(), app.isPackaged, process.env).env);
 
 /** Whether this build installs updates itself; the packaging script records it (false for an unsigned macOS build). */
 function autoUpdates(): boolean {
@@ -60,8 +57,8 @@ const WELCOME = join(HERE, 'welcome.html');
 /** The app's own end-to-end tests set this; it adds the test-only calls and nothing else. */
 const TESTING = process.env.LYNK_DESKTOP_TEST === '1';
 
-/** Folder chosen by a test instead of a native dialog. */
-const testPick = () => process.env.LYNK_DESKTOP_TEST_PICK || null;
+/** Folder chosen by a test instead of a native dialog (only with LYNK_DESKTOP_TEST=1, see testHook). */
+const testPick = () => testHook(process.env, 'LYNK_DESKTOP_TEST_PICK');
 
 /** The welcome screen's language: the one chosen in Instellingen, else the system's (Dutch unless it is English). */
 const lang = () => loadSettings(userData).prefs.lang ?? welcomeLang(app.getLocale());
@@ -289,8 +286,8 @@ function buildMenu() {
         { role: 'quit' },
       ],
     },
-    // no undo/redo/select-all accelerators here: the studio uses Ctrl+Z, Ctrl+Y and Ctrl+A itself
-    { label: 'Edit', submenu: [{ role: 'cut' }, { role: 'copy' }, { role: 'paste' }] },
+    // undo, redo and select all: menu roles on macOS (⌘Z, ⇧⌘Z, ⌘A), the studio's own Ctrl+Z, Ctrl+Y and Ctrl+A elsewhere
+    editMenu(process.platform),
     {
       label: 'View',
       submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }],
@@ -298,7 +295,7 @@ function buildMenu() {
     {
       label: 'Help',
       submenu: [
-        { label: 'Connect Claude…', click: () => void fromMenu(connectAgent) },
+        { label: 'Connect an AI agent…', click: () => void fromMenu(connectAgent) },
         { label: 'Check for updates…', click: () => void fromMenu(checkForUpdates) },
         { type: 'separator' },
         { label: 'Documentation', click: () => void shell.openExternal(`${GITHUB}#readme`) },

@@ -35,7 +35,8 @@ async function launch(userData: string, extra: Record<string, string> = {}, lang
   const app = await _electron.launch({
     executablePath: ELECTRON,
     args: [ROOT, ...(process.platform === 'linux' ? ['--no-sandbox'] : []), ...(lang ? [`--lang=${lang}`] : [])],
-    env: { ...process.env, ...env, LYNK_DESKTOP_USER_DATA: userData, ...extra } as Record<string, string>,
+    // LYNK_DESKTOP_TEST=1: the app reads its test hooks (the data folder, the picked folder) only then
+    env: { ...process.env, ...env, LYNK_DESKTOP_TEST: '1', LYNK_DESKTOP_USER_DATA: userData, ...extra } as Record<string, string>,
     timeout: 60_000,
   });
   const page = await app.firstWindow();
@@ -113,10 +114,10 @@ describe('desktop app', () => {
       await page.keyboard.press('Escape');
       await page.locator('[data-testid=export-dialog]').waitFor({ state: 'detached' });
 
-      // Help › Connect Claude opens the dialog in the page
+      // Help › Connect an AI agent opens the dialog in the page
       await app.evaluate(({ Menu }) => {
         const help = Menu.getApplicationMenu()!.items.find((i) => i.label === 'Help')!;
-        const item = help.submenu!.items.find((i) => i.label === 'Connect Claude…')!;
+        const item = help.submenu!.items.find((i) => i.label === 'Connect an AI agent…')!;
         (item.click as () => void)();
       });
       const connect = page.locator('[data-testid=connect-dialog]');
@@ -418,11 +419,16 @@ describe('studio server process', () => {
     }
   });
 
-  it('offers no event-loop probe outside tests', async () => {
-    const { app, page } = await launch(tempDir('lynk-desktop-'));
+  it('offers no test hooks outside tests', async () => {
+    // not under test: LYNK_DESKTOP_USER_DATA is ignored, so the data folder moves the way Electron allows
+    const home = tempDir('lynk-desktop-');
+    const userData = tempDir('lynk-desktop-');
+    const { app, page } = await launch(userData, { LYNK_DESKTOP_TEST: '', XDG_CONFIG_HOME: home, APPDATA: home });
     try {
       await page.waitForSelector('[data-testid=welcome]');
       expect(await page.evaluate(() => typeof (window as unknown as { lynkDesktopTest?: unknown }).lynkDesktopTest)).toBe('undefined');
+      // and LYNK_DESKTOP_USER_DATA was not taken: the data folder is Electron's own
+      expect(await app.evaluate(({ app: a }) => a.getPath('userData'))).not.toBe(userData);
     } finally {
       await app.close();
     }

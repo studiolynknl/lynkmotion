@@ -5,6 +5,7 @@
 import '../fonts.ts';
 import { toTimecode, type Project } from '@lynkmotion/core';
 import { i420ToRgba, rgbaToI420 } from '@lynkmotion/renderer/yuv';
+import { VideoStreams } from '@lynkmotion/renderer/streams';
 import { Compositor, ensureFonts, evaluateFrame, ThreeHost, type FrameSources, type RenderNode } from '@lynkmotion/renderer';
 
 interface ProjectPayload { project: Project; fonts: { family: string; url: string }[]; sceneVersions?: Record<string, number> }
@@ -121,14 +122,21 @@ class RenderSocket {
     return this.request<{ width: number; height: number; i420: Uint8Array }>({ type: 'frame', mediaId, t, fps, key, max });
   }
 
+  /** Bind this socket to export job `job`; an upload error of an earlier job no longer counts. */
   begin(job: string) {
+    this.failure = null;
     return this.request<{ ok: boolean }>({ type: 'begin', job });
   }
 
-  /** Send one export frame (u32 frame number + I420 planes); resolves when the engine has written it. */
-  async upload(n: number, msg: Uint8Array): Promise<void> {
-    if (this.failure) throw this.failure;
-    const ws = await this.open();
+  /**
+   * Send one export frame (u32 frame number + I420 planes); resolves when the engine has written it.
+   * The message is sent before this returns, so the caller may fill `msg` with the next frame.
+   * Needs the socket that `begin` opened: the export job is bound to it.
+   */
+  upload(n: number, msg: Uint8Array): Promise<void> {
+    if (this.failure) return Promise.reject(this.failure);
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('render socket closed'));
     new DataView(msg.buffer, msg.byteOffset).setUint32(0, n, true);
     const done = new Promise<void>((resolve, reject) => this.acks.set(n, { resolve, reject }));
     ws.send(msg);
@@ -138,12 +146,24 @@ class RenderSocket {
 
 const socket = new RenderSocket();
 
-/** Exact video frames from the engine's FFmpeg frame server. */
-async function fetchVideoFrames(nodes: RenderNode[], maxSide: number): Promise<Map<RenderNode, ImageBitmap>> {
+let renders = 0;
+/** Decoder streams for one export, still or sheet; their keys are not reused by later renders. */
+function newStreams() {
+  return new VideoStreams(`r${++renders}.`, project.settings.fps);
+}
+
+/**
+ * Exact video frames from the engine's FFmpeg frame server. Each clip reads from a decoder
+ * stream; cuts that continue forward in a source share one (see VideoStreams). Solid overlays
+ * of a transition draw no video, so they ask for none.
+ */
+async function fetchVideoFrames(nodes: RenderNode[], maxSide: number, streams: VideoStreams): Promise<Map<RenderNode, ImageBitmap>> {
   const out = new Map<RenderNode, ImageBitmap>();
-  await Promise.all(nodes.filter((n) => n.clip.type === 'video').map(async (n) => {
+  const video = nodes.filter((n) => n.clip.type === 'video' && !n.solid);
+  const keys = streams.assign(video.map((n) => ({ mediaId: (n.clip as { mediaId: string }).mediaId, clipId: n.clip.id, t: n.sourceTime ?? 0 })));
+  await Promise.all(video.map(async (n, i) => {
     const clip = n.clip as { mediaId: string; id: string };
-    const f = await socket.frame(clip.mediaId, n.sourceTime ?? 0, project.settings.fps, clip.id, maxSide);
+    const f = await socket.frame(clip.mediaId, n.sourceTime ?? 0, project.settings.fps, keys[i], maxSide);
     const rgba = new Uint8ClampedArray(f.width * f.height * 4);
     i420ToRgba(f.i420, f.width, f.height, rgba);
     out.set(n, await createImageBitmap(new ImageData(rgba, f.width, f.height)));
@@ -161,10 +181,10 @@ function makeCanvas(w: number, h: number) {
 interface PreparedFrame { nodes: RenderNode[]; frames: Map<RenderNode, ImageBitmap> }
 
 /** Evaluate the timeline at `t` and fetch its video frames (can run ahead of drawing). */
-function prepareFrame(t: number): Promise<PreparedFrame> {
+function prepareFrame(t: number, streams: VideoStreams): Promise<PreparedFrame> {
   const nodes = evaluateFrame(project, t);
   const maxSide = Math.min(3840, Math.round(Math.max(project.settings.width, project.settings.height) * 1.5));
-  return fetchVideoFrames(nodes, maxSide).then((frames) => ({ nodes, frames }));
+  return fetchVideoFrames(nodes, maxSide, streams).then((frames) => ({ nodes, frames }));
 }
 
 async function drawPrepared(comp: Compositor, f: PreparedFrame) {
@@ -178,15 +198,16 @@ async function drawPrepared(comp: Compositor, f: PreparedFrame) {
   for (const b of f.frames.values()) b.close();
 }
 
-async function drawAt(comp: Compositor, t: number) {
-  await drawPrepared(comp, await prepareFrame(t));
+async function drawAt(comp: Compositor, t: number, streams: VideoStreams) {
+  await drawPrepared(comp, await prepareFrame(t, streams));
 }
 
 const api = {
   /**
    * Render frames [first, first+count) at `start + n/fps` and stream them to
    * export job `job`. Up to two uploads stay in flight so drawing the next
-   * frame overlaps sending the previous one.
+   * frame overlaps sending the previous one. One I420 buffer serves every
+   * frame: the socket copies a message when it is sent.
    */
   async exportFrames(job: string, width: number, height: number, fps: number, start: number, first: number, count: number) {
     await load(job);
@@ -194,18 +215,20 @@ const api = {
     const canvas = makeCanvas(width, height);
     const ctx = canvas.getContext('2d', { willReadFrequently: true, alpha: false })!;
     const comp = strictCompositor(ctx, width / project.settings.width);
+    const streams = newStreams();
+    const msg = new Uint8Array(4 + width * height * 1.5);
+    const i420 = msg.subarray(4);
     const inFlight: Promise<void>[] = [];
     // Video frames for frame n+1 are fetched while frame n is drawn and sent.
-    let next: Promise<PreparedFrame> | null = count > 0 ? prepareFrame(start + first / fps) : null;
+    let next: Promise<PreparedFrame> | null = count > 0 ? prepareFrame(start + first / fps, streams) : null;
     for (let i = 0; i < count; i++) {
       const n = first + i;
       const prepared = await next!;
-      next = i + 1 < count ? prepareFrame(start + (n + 1) / fps) : null;
+      next = i + 1 < count ? prepareFrame(start + (n + 1) / fps, streams) : null;
       next?.catch(() => undefined);
       await drawPrepared(comp, prepared);
       const px = ctx.getImageData(0, 0, width, height).data;
-      const msg = new Uint8Array(4 + width * height * 1.5);
-      rgbaToI420(px, width, height, msg.subarray(4));
+      rgbaToI420(px, width, height, i420);
       const sent = socket.upload(n, msg);
       sent.catch(() => undefined); // awaited below; avoid an unhandled-rejection log meanwhile
       inFlight.push(sent);
@@ -220,7 +243,7 @@ const api = {
     const scale = width / project.settings.width;
     const canvas = makeCanvas(width, Math.round(project.settings.height * scale));
     const ctx = canvas.getContext('2d', { alpha: false })!;
-    await drawAt(strictCompositor(ctx, scale), t);
+    await drawAt(strictCompositor(ctx, scale), t, newStreams());
     return canvas.toDataURL('image/png');
   },
 
@@ -237,8 +260,9 @@ const api = {
     const cell = makeCanvas(cellWidth, cellH);
     const cctx = cell.getContext('2d', { alpha: false })!;
     const comp = strictCompositor(cctx, scale);
+    const streams = newStreams();
     for (let i = 0; i < times.length; i++) {
-      await drawAt(comp, times[i]);
+      await drawAt(comp, times[i], streams);
       const x = 8 + (i % columns) * (cellWidth + 8);
       const y = 8 + Math.floor(i / columns) * (cellH + label + 8);
       sctx.drawImage(cell, x, y + label);

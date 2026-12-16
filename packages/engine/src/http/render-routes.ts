@@ -102,7 +102,7 @@ export class RenderRoutes {
         const fps = Number(url.searchParams.get('fps') ?? this.store.project.settings.fps);
         const key = url.searchParams.get('key') ?? 'default';
         const max = Number(url.searchParams.get('max') ?? 1920);
-        const f = await this.frames.frame(asset, this.store.mediaPath(asset), t, fps, key, max);
+        const f = await this.frames.frame(asset, this.store.mediaPath(asset), t, fps, key, max, 'http');
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': f.data.length, 'X-Width': f.width, 'X-Height': f.height, 'Access-Control-Expose-Headers': 'X-Width, X-Height', 'Cache-Control': 'no-store' });
         res.end(f.data);
       } catch (e) {
@@ -163,7 +163,7 @@ export class RenderRoutes {
           try {
             const asset = (job?.project ?? this.store.project).media.find((m) => m.id === msg.mediaId);
             if (!asset) throw new Error(`media ${msg.mediaId} not found`);
-            const f = await this.frames.frame(asset, this.store.mediaPath(asset), msg.t ?? 0, msg.fps ?? this.store.project.settings.fps, `${conn}:${msg.key ?? 'default'}`, msg.max ?? 1920);
+            const f = await this.frames.frame(asset, this.store.mediaPath(asset), msg.t ?? 0, msg.fps ?? this.store.project.settings.fps, msg.key ?? 'default', msg.max ?? 1920, `socket${conn}`);
             const head = Buffer.alloc(FRAME_HEADER);
             head.writeUInt32LE(id, 0);
             head.writeUInt32LE(f.width, 4);

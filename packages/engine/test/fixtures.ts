@@ -135,3 +135,18 @@ export function longTalkVideo() {
   return cached('long-talk.mp4', (out) => ff(['-f', 'lavfi', '-i', 'testsrc2=size=1080x1920:rate=30:duration=64', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=64',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', out]));
 }
+
+/**
+ * 128x128 at 30 fps, 40 s, no audio, where every frame shows its own number N: the left half has
+ * luma 16 + 4·(N mod 50), the right half 16 + 8·floor(N / 50) (limited range). Lossless, a keyframe
+ * every second. Read it back with `codedFrame`.
+ */
+export function frameCodedVideo() {
+  return cached('frame-coded.mp4', (out) => ff(['-f', 'lavfi', '-i', 'nullsrc=size=128x128:rate=30:duration=40',
+    '-vf', "geq=lum='if(lt(X,W/2),16+4*mod(N,50),16+8*floor(N/50))':cb=128:cr=128,format=yuv420p", '-c:v', 'libx264', '-qp', '0', '-g', '30', out]));
+}
+
+/** The frame number `frameCodedVideo` shows, from limited-range luma sampled in its left and right halves. */
+export function codedFrame(left: number, right: number): number {
+  return Math.round((right - 16) / 8) * 50 + Math.round((left - 16) / 4);
+}

@@ -42,3 +42,31 @@ export function parseFfmpegTime(line: string): number | undefined {
   const m = /time=(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(line);
   return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : undefined;
 }
+
+/** The H.264 encoders an export can use. */
+export type H264Encoder = 'libx264' | 'h264_videotoolbox';
+
+let encoderList: Promise<string> | null = null;
+
+/** `ffmpeg -encoders`, read once per process. */
+export function listEncoders(): Promise<string> {
+  encoderList ??= run(FFMPEG, ['-hide_banner', '-encoders']).then((r) => {
+    if (r.code !== 0) throw new Error(`ffmpeg -encoders failed (exit ${r.code})`);
+    return r.stdout.toString();
+  });
+  encoderList.catch(() => { encoderList = null; });
+  return encoderList;
+}
+
+/**
+ * The H.264 encoder for exports on `platform`: the Mac's hardware encoder (VideoToolbox) on macOS
+ * when this FFmpeg has it, libx264 everywhere else and when the list cannot be read.
+ */
+export async function encoderFor(platform: NodeJS.Platform = process.platform, encoders: () => Promise<string> = listEncoders): Promise<H264Encoder> {
+  if (platform !== 'darwin') return 'libx264';
+  try {
+    return /^\s*V\S*\s+h264_videotoolbox\s/m.test(await encoders()) ? 'h264_videotoolbox' : 'libx264';
+  } catch {
+    return 'libx264';
+  }
+}

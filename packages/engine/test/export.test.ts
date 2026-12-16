@@ -3,14 +3,17 @@ import { readFileSync, statSync, writeFileSync, mkdirSync, rmSync } from 'node:f
 import { isAbsolute, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  closeRenderers, exportProject, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderStill, resolveExportSettings,
+  closeRenderers, decoderStats, encoderFor, exportProject, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderStill, resolveExportSettings, videoEncoderArgs,
 } from '../src/index.ts';
-import { rotatedVfrVideo, tempDir, testMedia } from './fixtures.ts';
+import { codedFrame, frameCodedVideo, rotatedVfrVideo, tempDir, testMedia } from './fixtures.ts';
 
 function ffprobe(file: string) {
   return JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]).toString()) as {
     format: { duration: string; size: string; bit_rate: string };
-    streams: { codec_type: string; codec_name: string; profile?: string; pix_fmt?: string; width?: number; height?: number; color_space?: string; color_primaries?: string; sample_rate?: string; avg_frame_rate?: string }[];
+    streams: {
+      codec_type: string; codec_name: string; profile?: string; pix_fmt?: string; width?: number; height?: number; sample_rate?: string; avg_frame_rate?: string; r_frame_rate?: string;
+      color_space?: string; color_primaries?: string; color_transfer?: string; color_range?: string;
+    }[];
   };
 }
 
@@ -24,6 +27,21 @@ function pixelAt(file: string, t: number, x: number, y: number, w: number) {
   const raw = execFileSync('ffmpeg', ['-v', 'error', '-ss', String(t), '-i', file, '-frames:v', '1', '-vf', 'scale=in_color_matrix=bt709:in_range=tv', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { maxBuffer: 256 * 1024 * 1024 });
   const i = (y * w + x) * 3;
   return [raw[i], raw[i + 1], raw[i + 2]];
+}
+
+/** Limited-range luma of every frame of an mp4 at the given points, as rows of samples. */
+function lumaSamples(file: string, w: number, h: number, points: [number, number][]) {
+  const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'], { maxBuffer: 512 * 1024 * 1024 });
+  const size = w * h * 1.5;
+  const out: number[][] = [];
+  for (let f = 0; f * size < raw.length; f++) out.push(points.map(([x, y]) => raw[f * size + y * w + x]));
+  return out;
+}
+
+/** The `frameCodedVideo` frame a timeline frame should show: the nearest source frame, the earlier one on a tie. */
+function sourceFrame(clip: { start: number; in: number; speed?: number }, f: number) {
+  const src = clip.in + (f / 30 - clip.start) * (clip.speed ?? 1);
+  return Math.ceil(src * 30 - 0.5 - 1e-6) + 0; // + 0 turns -0 into 0
 }
 
 afterAll(async () => { await closeRenderers(); });
@@ -49,6 +67,113 @@ describe('export settings', () => {
     expect(w.targetVideoKbps).toBeGreaterThan(1000);
     expect(w.targetVideoKbps! * 60 / 8 / 1024).toBeLessThan(15);
     expect(Object.keys(PLATFORM_PRESETS)).toContain('youtube');
+  });
+});
+
+describe('export encoder', () => {
+  it('defaults to the medium x264 preset', () => {
+    const s = resolveExportSettings({ settings: { width: 1080, height: 1920, fps: 30 } } as never, { preset: 'tiktok' }, 10);
+    expect(s.x264Preset).toBe('medium');
+    expect(videoEncoderArgs(s, 'libx264')).toEqual(expect.arrayContaining(['-c:v', 'libx264', '-preset', 'medium', '-crf', '20']));
+  });
+
+  it('uses VideoToolbox on macOS when ffmpeg has it', async () => {
+    const list = (...names: string[]) => async () => [' V..... = Video', ' ------', ...names.map((n) => ` V....D ${n.padEnd(20)} ${n} encoder (codec h264)`)].join('\n');
+    expect(await encoderFor('darwin', list('libx264', 'h264_videotoolbox', 'hevc_videotoolbox'))).toBe('h264_videotoolbox');
+    expect(await encoderFor('darwin', list('libx264', 'hevc_videotoolbox'))).toBe('libx264');
+    expect(await encoderFor('darwin', async () => { throw new Error('ffmpeg not found'); })).toBe('libx264');
+    expect(await encoderFor('win32', list('libx264', 'h264_videotoolbox'))).toBe('libx264');
+    expect(await encoderFor('linux', list('libx264', 'h264_videotoolbox'))).toBe('libx264');
+
+    // VideoToolbox gets the preset's bitrate, may fall back to Apple's software encoder, and keeps the bt709 tags and pixel format
+    const s = resolveExportSettings({ settings: { width: 1080, height: 1920, fps: 30 } } as never, { preset: 'tiktok', quality: 'balanced' }, 10);
+    const vt = videoEncoderArgs(s, 'h264_videotoolbox');
+    const arg = (name: string) => vt[vt.indexOf(name) + 1];
+    expect(arg('-c:v')).toBe('h264_videotoolbox');
+    expect(arg('-allow_sw')).toBe('1');
+    expect(arg('-b:v')).toBe(`${s.maxrateKbps}k`);
+    expect(arg('-maxrate')).toBe(`${s.maxrateKbps}k`);
+    expect(arg('-profile:v')).toBe('high');
+    expect(arg('-pix_fmt')).toBe('yuv420p');
+    for (const [k, v] of [['-colorspace', 'bt709'], ['-color_primaries', 'bt709'], ['-color_trc', 'bt709'], ['-color_range', 'tv']]) expect(arg(k)).toBe(v);
+    expect(vt).not.toContain('-crf');
+    expect(vt).not.toContain('-preset');
+  });
+
+  it('falls back to libx264 when the hardware encoder fails, and says so', async () => {
+    // FFmpeg on Linux has no VideoToolbox: the encoder fails the way a VideoToolbox session that cannot start does
+    const s = await ProjectStore.init(tempDir(), { width: 320, height: 240 });
+    await s.apply([{ op: 'clip.add', trackId: s.project.tracks[1].id, clip: { type: 'text', text: 'Fallback', start: 0, duration: 2 } }], { source: 'test' });
+    const r = await exportProject(s, { preset: 'custom', encoder: 'h264_videotoolbox', workers: 2 });
+    expect(r.encoder).toBe('libx264');
+    expect(r.encoderFallback).toMatch(/h264_videotoolbox/);
+    const info = ffprobe(r.file);
+    expect(info.streams.find((x) => x.codec_type === 'video')!.codec_name).toBe('h264');
+    expect(Number(execFileSync('ffprobe', ['-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', r.file]).toString().trim())).toBe(60);
+    s.close();
+  });
+
+  it('keeps target-size exports on libx264 two-pass, also where VideoToolbox is chosen', async () => {
+    const s = await ProjectStore.init(tempDir(), { width: 320, height: 240 });
+    await s.apply([{ op: 'clip.add', trackId: s.project.tracks[1].id, clip: { type: 'text', text: 'Size', start: 0, duration: 2 } }], { source: 'test' });
+    const r = await exportProject(s, { preset: 'custom', targetSizeMB: 0.2, encoder: 'h264_videotoolbox' });
+    expect(r.encoder).toBe('libx264');
+    expect(r.encoderFallback).toBeUndefined();
+    expect(r.settings.targetVideoKbps).toBeGreaterThan(0);
+    s.close();
+  });
+});
+
+describe('export decoders', () => {
+  it('a 200-cut export of one source starts one decoder', async () => {
+    const s = await ProjectStore.init(tempDir(), { width: 128, height: 128 });
+    const m = await s.importMedia(frameCodedVideo(), { analyze: false });
+    const clips: { start: number; in: number }[] = [];
+    let src = 0;
+    for (let k = 0; k < 200; k++) {
+      src += (k % 4) / 30; // 0 to 3 frames left out between cuts
+      clips.push({ start: (3 * k) / 30, in: src });
+      src += 3 / 30;
+    }
+    const r = await s.apply(clips.map((c) => ({ op: 'clip.add', trackId: s.project.tracks[0].id, clip: { type: 'video', mediaId: m.id, start: c.start, in: c.in, duration: 0.1 } })) as never, { source: 'test' });
+    expect(r.ok).toBe(true);
+    const before = decoderStats.started;
+    const out = await exportProject(s, { preset: 'custom', quality: 'high', workers: 1 });
+    expect(decoderStats.started - before).toBe(1);
+    const frames = lumaSamples(out.file, 128, 128, [[32, 64], [96, 64]]);
+    expect(frames.length).toBe(600);
+    const got = frames.map(([l, r]) => codedFrame(l, r));
+    const want = frames.map((_, f) => sourceFrame(clips[Math.floor(f / 3)], f));
+    expect(got).toEqual(want);
+    s.close();
+  });
+
+  it('shows the right source frame at every cut: jumps back, gaps, speed, and one source on two tracks', async () => {
+    const s = await ProjectStore.init(tempDir(), { width: 128, height: 128 });
+    const m = await s.importMedia(frameCodedVideo(), { analyze: false });
+    const main = [
+      { start: 0, duration: 0.5, in: 2 },
+      { start: 0.5, duration: 0.5, in: 1 }, // back in the source
+      // 1.0 to 1.3: nothing on the main track
+      { start: 1.3, duration: 0.5, in: 1.6 }, // forward after the gap; the two workers meet at 1.5
+      { start: 1.8, duration: 0.6, in: 3, speed: 2 },
+      { start: 2.4, duration: 0.6, in: 4.3, speed: 0.5 },
+    ];
+    const pip = { start: 0, duration: 3, in: 10 };
+    const r = await s.apply([
+      ...main.map((c) => ({ op: 'clip.add', trackId: s.project.tracks[0].id, clip: { type: 'video', mediaId: m.id, ...c } })),
+      { op: 'clip.add', trackId: s.project.tracks[1].id, clip: { type: 'video', mediaId: m.id, ...pip, fit: 'fill', viewport: { x: 0, y: 64, width: 128, height: 64 } } },
+    ] as never, { source: 'test' });
+    expect(r.ok).toBe(true);
+    const out = await exportProject(s, { preset: 'custom', quality: 'high', workers: 2 });
+    const frames = lumaSamples(out.file, 128, 128, [[32, 24], [96, 24], [32, 104], [96, 104]]);
+    expect(frames.length).toBe(90);
+    frames.forEach(([tl, tr, bl, br], f) => {
+      const clip = main.find((c) => f >= Math.round(c.start * 30) && f < Math.round((c.start + c.duration) * 30));
+      expect(codedFrame(tl, tr), `main track, frame ${f}`).toBe(clip ? sourceFrame(clip, f) : 0);
+      expect(codedFrame(bl, br), `top track, frame ${f}`).toBe(sourceFrame(pip, f));
+    });
+    s.close();
   });
 });
 
@@ -110,6 +235,12 @@ describe('export pipeline', () => {
     expect(v.pix_fmt).toBe('yuv420p');
     expect([v.width, v.height]).toEqual([1080, 1920]);
     expect(v.color_primaries).toBe('bt709');
+    expect(v.color_space).toBe('bt709');
+    expect(v.color_transfer).toBe('bt709');
+    expect(v.color_range).toBe('tv');
+    expect(v.r_frame_rate).toBe('30/1');
+    expect(v.avg_frame_rate).toBe('30/1');
+    expect(result.encoder).toBe('libx264');
     expect(a.codec_name).toBe('aac');
     expect(a.sample_rate).toBe('48000');
     expect(Number(info.format.duration)).toBeGreaterThan(3.4);

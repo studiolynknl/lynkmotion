@@ -219,6 +219,42 @@ describe('updates', () => {
     expect(events).toEqual([{ type: 'download', version: '0.3.0' }]);
   });
 
+  it('does not install an update on quit that was downloaded before auto-update was switched off', async () => {
+    // as electron-updater does: a download adds a quit handler (when autoInstallOnAppQuit is on), and at
+    // quit the handler installs only if autoInstallOnAppQuit is still on
+    class QuittingUpdater extends FakeUpdater {
+      private onQuit: (() => boolean) | null = null;
+      constructor() {
+        super();
+        this.on('update-downloaded', () => { if (this.autoInstallOnAppQuit) this.onQuit = () => this.autoInstallOnAppQuit; });
+      }
+      quit() { return this.onQuit?.() ?? false; }
+    }
+    let on = true;
+    const updater = new QuittingUpdater();
+    const u = startUpdates({ updater, isPackaged: true, notify: () => {}, enabled: () => on });
+    await new Promise((r) => setImmediate(r));
+    updater.emit('update-available', { version: '0.4.0' });
+    updater.emit('update-downloaded', { version: '0.4.0' });
+    // she switches automatic updates off in Instellingen (main tells the updater)
+    on = false;
+    u.setEnabled(false);
+    expect(updater.quit()).toBe(false);
+    // switched on again: the downloaded update is installed on quit after all
+    on = true;
+    u.setEnabled(true);
+    expect(updater.quit()).toBe(true);
+
+    // while switched off, an update she asks for herself (Help › Check for updates) is installed on quit
+    const asked = new QuittingUpdater();
+    const v = startUpdates({ updater: asked, isPackaged: true, notify: () => {}, enabled: () => false });
+    await new Promise((r) => setImmediate(r));
+    expect(asked.autoInstallOnAppQuit).toBe(false);
+    await v.check({ manual: true });
+    asked.emit('update-downloaded', { version: '0.4.0' });
+    expect(asked.quit()).toBe(true);
+  });
+
   it('reports a failed check instead of throwing', async () => {
     const updater = new FakeUpdater();
     updater.fail = true;

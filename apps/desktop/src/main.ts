@@ -240,7 +240,7 @@ async function connectAgent() {
   if (r.response === 1) clipboard.writeText(cmd);
 }
 
-let updates: { check(o?: { manual?: boolean }): Promise<void> } | null = null;
+let updates: ReturnType<typeof startUpdates> | null = null;
 
 async function onUpdate(e: UpdateEvent) {
   log(`update: ${JSON.stringify(e)}`);
@@ -401,6 +401,8 @@ function registerIpc() {
   ipcMain.handle('lynk:set-auto-update', (e, on: unknown) => {
     if (!trusted(e) || typeof on !== 'boolean') return null;
     const s = setAutoUpdate(userData, on);
+    // an update downloaded before she switched it off is not installed on quit (and is again once on)
+    updates?.setEnabled(on);
     if (on) void updates?.check();
     return s.autoUpdate;
   });

@@ -21,7 +21,9 @@ export type UpdateEvent =
  * With `autoInstall: false` (a macOS build without a Developer ID, which Squirrel.Mac refuses to
  * update) a new version is only announced, for the user to download.
  * With `enabled()` returning false (auto-update switched off in Instellingen) there is no check on
- * start; Help › Check for updates still works.
+ * start, and nothing is installed when the app quits, also not an update downloaded before she switched
+ * it off (main calls `setEnabled` when she does). Help › Check for updates still works, and the update
+ * she asked for that way is installed on quit.
  */
 export function startUpdates(opts: {
   updater: Updater;
@@ -38,6 +40,8 @@ export function startUpdates(opts: {
     if (!isPackaged) return;
     manual = !!o.manual;
     errorReported = false;
+    // she asked for this one herself: it is installed on quit, also while automatic updates are off
+    if (manual) updater.autoInstallOnAppQuit = autoInstall;
     try {
       await updater.checkForUpdates();
     } catch (e) {
@@ -46,7 +50,8 @@ export function startUpdates(opts: {
   };
   if (isPackaged) {
     updater.autoDownload = autoInstall;
-    updater.autoInstallOnAppQuit = autoInstall;
+    // electron-updater reads this when the app quits: switched off, a downloaded update waits
+    updater.autoInstallOnAppQuit = autoInstall && opts.enabled?.() !== false;
     updater.on('update-available', (info) => notify({ type: autoInstall ? 'available' : 'download', version: info.version }));
     updater.on('update-not-available', () => notify({ type: 'none', manual }));
     updater.on('update-downloaded', (info) => notify({ type: 'ready', version: info.version }));
@@ -57,7 +62,11 @@ export function startUpdates(opts: {
     // switched off in Instellingen: no check on start; Help › Check for updates still works
     setImmediate(() => { if (opts.enabled?.() !== false) void check(); });
   }
-  return { check };
+  /** Automatic updates switched on or off in Instellingen: an update already downloaded follows it at quit. */
+  const setEnabled = (on: boolean) => {
+    if (isPackaged) updater.autoInstallOnAppQuit = autoInstall && on;
+  };
+  return { check, setEnabled };
 }
 
 /**

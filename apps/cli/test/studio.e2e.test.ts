@@ -2523,8 +2523,8 @@ describe('chat panel (e2e)', () => {
       const error = p.locator('.workspace [data-testid=chat-reply] [data-testid=chat-error]');
       await error.waitFor({ timeout: 60_000 });
       expect(await error.textContent()).toContain('Claude heeft de grens van één antwoord bereikt. Vraag Claude om verder te gaan.');
-      // 30 rounds ran; the 31st asked for more and was not run
-      expect(cp.fake.seen.filter((x) => x.path.startsWith('/v1/messages')).length).toBe(31);
+      // 30 rounds ran; the limit stops the reply before a 31st request is sent
+      expect(cp.fake.seen.filter((x) => x.path.startsWith('/v1/messages')).length).toBe(30);
       expect(titleSize(cp.srv)).toBe(72 + 30);
       expect((await chatLog(cp.srv.url)).messages.at(-1)).toMatchObject({ role: 'assistant', error: 'limit', changed: true });
       expect(await p.locator('.workspace [data-testid=chat-reply]').getByRole('button', { name: 'Ongedaan maken' }).isEnabled()).toBe(true);
@@ -2539,7 +2539,8 @@ describe('chat panel (e2e)', () => {
       ['invalid', anthropicError(401, 'authentication_error', 'invalid x-api-key sk-ant-raw'), 'Je sleutel werkt niet. Kijk in Instellingen of je hem helemaal hebt gekopieerd, of maak een nieuwe.'],
       ['no-credit', anthropicError(402, 'billing_error', 'Your credit balance is too low to access the Anthropic API.'), 'Je tegoed bij de aanbieder is op. Vul het aan op hun site en probeer het dan opnieuw.'],
       ['rate-limited', anthropicError(429, 'rate_limit_error', 'Number of requests has exceeded your rate limit.'), 'De aanbieder krijgt nu te veel verzoeken. Wacht even en probeer het dan opnieuw.'],
-      ['offline', anthropicError(500, 'api_error', 'Internal server error'), 'Geen verbinding met de aanbieder. Kijk of je internet werkt en probeer het opnieuw.'],
+      ['overloaded', anthropicError(500, 'api_error', 'Internal server error'), 'Claude is even overbelast. Probeer het zo nog eens.'],
+      ['offline', anthropicError(408, 'timeout_error', 'Request timed out'), 'Geen verbinding met de aanbieder. Kijk of je internet werkt en probeer het opnieuw.'],
       ['limit', said('msg_limit', 'Ik was bezig met', 'max_tokens'), 'Claude heeft de grens van één antwoord bereikt. Vraag Claude om verder te gaan.'],
       ['refusal', said('msg_refusal', '', 'refusal'), 'Claude wil hier niet aan meewerken. Probeer het anders te vragen.'],
       ['failed', anthropicError(400, 'invalid_request_error', 'model: claude-x not found'), 'Claude kon dit verzoek niet aannemen. Probeer het nog eens.'],
@@ -2562,7 +2563,7 @@ describe('chat panel (e2e)', () => {
       }
       // never the provider's own words
       const all = await chat.textContent();
-      for (const raw of ['invalid x-api-key', 'credit balance', 'rate limit', 'Internal server error', 'not found', 'sk-ant']) expect(all).not.toContain(raw);
+      for (const raw of ['invalid x-api-key', 'credit balance', 'rate limit', 'Internal server error', 'timed out', 'not found', 'sk-ant']) expect(all).not.toContain(raw);
       // a wrong key links to Settings
       expect(await chat.locator('[data-testid=chat-reply]').nth(0).getByRole('button', { name: 'Naar Instellingen' }).count()).toBe(1);
     } finally {

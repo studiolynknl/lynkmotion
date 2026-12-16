@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
-import { faceVideo, tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
+import { chromiumUnder, faceVideo, running, tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { defaultAgentConfig, fifo, startStudioServer } from '../src/server.ts';
 
 afterAll(async () => { await closeRenderers(); });
@@ -62,6 +62,35 @@ describe('studio server', () => {
       const html = await fetch(`${srv.url}/`);
       expect(html.status).toBe(200);
       expect(await html.text()).toContain('<div id="root"');
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('ops reply carries the revision, not the project', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Once' });
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      await nextMessage(ws, (m) => m.type === 'hello');
+      const changes: { revision: number; project: { revision: number; name: string } }[] = [];
+      ws.on('message', (d) => { const m = JSON.parse(String(d)); if (m.type === 'change') changes.push(m); });
+      const r = await fetch(`${srv.url}/api/ops`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ source: 'studio', ops: [{ op: 'clip.add', trackId: srv.store.project.tracks[1].id, clip: { id: 'c_once', type: 'text', text: 'Een keer', start: 0, duration: 1 } }] }),
+      });
+      const body = await r.json() as Record<string, unknown>;
+      expect(r.status).toBe(200);
+      expect(body).toMatchObject({ ok: true, revision: 1, created: ['c_once'] });
+      expect(body).not.toHaveProperty('project');
+      // the project itself reaches the studio once: in the broadcast
+      await expect.poll(() => changes.length).toBe(1);
+      expect(changes[0].revision).toBe(1);
+      expect(changes[0].project.revision).toBe(1);
+      await new Promise((res) => setTimeout(res, 200));
+      expect(changes).toHaveLength(1);
+      ws.close();
     } finally {
       await srv.close();
     }
@@ -231,6 +260,51 @@ describe('studio server', () => {
     }
   });
 
+  it('media removed while it waits for analysis no longer shows as analysing', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, {});
+    const prev = process.env.LYNK_FACES;
+    process.env.LYNK_FACES = '1';
+    const srv = await startStudioServer({ dir, port: 0 });
+    const store = srv.store;
+    // the two files ahead of it hold both places in the queue until released; no faces for them
+    const gates: (() => void)[] = [];
+    const analyze = store.analyze.bind(store);
+    store.analyze = async (id, opts) => {
+      if (gates.length < 2) await new Promise<void>((r) => gates.push(r));
+      return analyze(id, { ...opts, faces: false });
+    };
+    try {
+      const talk = readFileSync(testMedia().talk);
+      const ids: string[] = [];
+      for (const name of ['a.mp4', 'b.mp4', 'c.mp4']) {
+        const r = await fetch(`${srv.url}/api/import`, { method: 'POST', headers: { 'x-filename': name }, body: talk });
+        ids.push((await r.json() as { asset: { id: string } }).asset.id);
+      }
+      const waiting = ids[2];
+      await expect.poll(() => gates.length).toBe(2);
+      expect(store.analyzing.has(waiting)).toBe(true);
+      expect(existsSync(store.paths.facesPending(waiting))).toBe(true);
+      // she removes it before its turn
+      await store.apply([{ op: 'media.remove', id: waiting }], { source: 'studio' });
+      for (const go of gates) go();
+      await expect.poll(() => ids.slice(0, 2).every((id) => store.analysis[id]), { timeout: 30_000 }).toBe(true);
+      await expect.poll(() => store.analyzing.has(waiting), { timeout: 5_000 }).toBe(false);
+      expect(existsSync(store.paths.facesPending(waiting))).toBe(false);
+      const state = await (await fetch(`${srv.url}/api/state`)).json() as { analyzing: string[] };
+      expect(state.analyzing).toEqual([]);
+      // undo brings it back: no "Analysing…" forever, and a reframe does not wait for faces that never come
+      await store.undo('studio');
+      expect(store.project.media.some((m) => m.id === waiting)).toBe(true);
+      const t0 = Date.now();
+      expect(await store.faces(waiting)).toBeUndefined();
+      expect(Date.now() - t0).toBeLessThan(2_000);
+    } finally {
+      await srv.close();
+      process.env.LYNK_FACES = prev;
+    }
+  }, 120_000);
+
   it('a reframe on a file still waiting in the analysis queue waits for its faces', async () => {
     const dir = tempDir();
     await ProjectStore.init(dir, { width: 1080, height: 1920 });
@@ -281,6 +355,35 @@ describe('studio server', () => {
       await srv.close();
     }
   });
+
+  it.runIf(process.platform === 'linux')('closing the server closes the render browsers and the faces page of its project', async () => {
+    // a clean start: no browser left by an earlier test in this process
+    await closeRenderers();
+    const dir = tempDir();
+    const st = await ProjectStore.init(dir, { width: 360, height: 640 });
+    await st.apply([{ op: 'clip.add', trackId: st.project.tracks[1].id, clip: { type: 'text', text: 'Dag', start: 0, duration: 3 } }]);
+    st.close();
+    const prev = process.env.LYNK_FACES;
+    process.env.LYNK_FACES = '1';
+    const srv = await startStudioServer({ dir, port: 0 });
+    const seen = new Set<number>();
+    const note = () => { for (const pid of chromiumUnder().keys()) seen.add(pid); };
+    try {
+      const up = await fetch(`${srv.url}/api/import`, { method: 'POST', headers: { 'x-filename': 'face.mp4' }, body: readFileSync(faceVideo()) });
+      const { asset } = await up.json() as { asset: { id: string } };
+      expect(await srv.store.faces(asset.id)).toBeTruthy();
+      note();
+      expect((await fetch(`${srv.url}/api/still?t=0.5&width=180`)).status).toBe(200);
+      const job = await (await fetch(`${srv.url}/api/export`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ preset: 'tiktok', quality: 'small' }) })).json() as { id: string };
+      await expect.poll(async () => { note(); return ((await (await fetch(`${srv.url}/api/export/${job.id}`)).json()) as { status: string }).status; }, { timeout: 60_000, interval: 100 }).toBe('done');
+      expect(seen.size).toBeGreaterThan(0);
+    } finally {
+      await srv.close();
+      process.env.LYNK_FACES = prev;
+    }
+    // `lynk studio` keeps running Node after its server closes: nothing of the project is left running
+    await expect.poll(() => [...seen].filter(running), { timeout: 5_000 }).toEqual([]);
+  }, 180_000);
 
   it('runs an export job and streams its progress', async () => {
     const dir = tempDir();

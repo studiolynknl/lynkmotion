@@ -2,7 +2,8 @@
  * Face detection as an analysis step: frames sampled from the proxy (or the image), detected by
  * MediaPipe in faces.html. It runs after the rest of the analysis is out (the store starts it), on a
  * page of its own that stays open for the project, served by the studio's routes when the studio runs.
- * It does not take a turn in the project's render queue, so exports and stills never wait for it.
+ * It does not take a turn in the project's render queue, so exports and stills never wait for it, and
+ * it closes with the project's render session.
  * On macOS and Windows the page runs on the GPU (see faceChromiumArgs), elsewhere on SwiftShader.
  * It only writes analysis data; reframing happens through ops (`clip.reframe`, `layout.apply`).
  */
@@ -12,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from 'playwright-core';
 import { sourceDisplaySize, type Analysis, type MediaAsset } from '@lynkmotion/core';
-import { cleanEvalError, faceGpuFailedNow, getFaceBrowser, getRenderSession } from './browser.ts';
+import { cleanEvalError, closeWithSession, faceGpuFailedNow, getFaceBrowser, getRenderSession } from './browser.ts';
 import { ffmpeg } from './ffmpeg.ts';
 import type { RenderRoutes } from './http/render-routes.ts';
 import type { ProjectStore } from './store.ts';
@@ -59,6 +60,8 @@ async function openFacesPage(store: ProjectStore, host?: { routes: RenderRoutes;
   const { browser, gpu } = await getFaceBrowser();
   if (gpu) {
     const context = await browser.newContext();
+    // a context of its own in the GPU browser: closed with the project
+    closeWithSession(store, () => context.close());
     const page = await context.newPage();
     try {
       // MediaPipe needs WebGL; without it the GPU is no use here
@@ -73,6 +76,7 @@ async function openFacesPage(store: ProjectStore, host?: { routes: RenderRoutes;
     }
   }
   const page = await s.page.context().newPage();
+  closeWithSession(store, () => page.close());
   try {
     await loadFacesPage(page, s.baseUrl);
   } catch (e) {

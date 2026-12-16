@@ -9,6 +9,7 @@ import {
   type Analysis, type ApplyResult, type Faces, type MediaAsset, type Op, type OpInput, type Progress, type Project, type Transcript,
 } from '@lynkmotion/core';
 import { analyzeMedia } from './analysis.ts';
+import { closeRenderSession } from './browser.ts';
 import { detectFaces, facesWaitMs } from './faces.ts';
 import { probe } from './probe.ts';
 import { ffmpeg } from './ffmpeg.ts';
@@ -144,6 +145,8 @@ export class ProjectStore extends EventEmitter {
   private faceJobs = new Map<string, Promise<Faces | undefined>>();
   /** Pending-faces tokens of files waiting in the studio's analysis queue, handed to analyze() when it starts. */
   private queuedFaces = new Map<string, string>();
+  /** Places in the studio's analysis queue per media id, oldest first; analyze() takes the oldest when it starts. */
+  private queuedAnalyses = new Map<string, { taken: boolean }[]>();
   private closed = false;
   /** The studio server's routes, when one runs in this process: face detection uses them rather than a server of its own. */
   renderHost?: { routes: RenderRoutes; baseUrl: string };
@@ -536,7 +539,11 @@ export class ProjectStore extends EventEmitter {
    */
   async analyze(mediaId: string, opts: { faces?: boolean | 'only' } = {}): Promise<Analysis> {
     const asset = this.project.media.find((m) => m.id === mediaId);
+    // a place in the queue whose media was removed meanwhile stays the queue's to withdraw
     if (!asset) throw new Error(`Media ${mediaId} not found`);
+    const place = this.queuedAnalyses.get(mediaId)?.shift();
+    if (place) place.taken = true;
+    if (!this.queuedAnalyses.get(mediaId)?.length) this.queuedAnalyses.delete(mediaId);
     const wantFaces = facesWanted(opts.faces) && (asset.kind === 'video' || asset.kind === 'image');
     // From now until the faces job ends, a marker says faces are coming, so an edit that needs them (here
     // or in another process) waits instead of failing. A file from the studio's queue brings its own.
@@ -585,7 +592,8 @@ export class ProjectStore extends EventEmitter {
   /**
    * A file waits in the studio's analysis queue: it shows as analysing, and an edit that needs its faces
    * waits for them (a marker is written, as when the analysis runs). Returns a function that withdraws
-   * it when it leaves the queue without being analysed (the project closed).
+   * it when it leaves the queue without being analysed: the project closed, or the media was removed
+   * before its turn. Once analyze() has taken its place, analyze() reports the end and withdrawing does nothing.
    */
   analysisQueued(mediaId: string): () => void {
     this.analyzing.add(mediaId);
@@ -594,11 +602,23 @@ export class ProjectStore extends EventEmitter {
     if (asset && facesWanted(undefined) && (asset.kind === 'video' || asset.kind === 'image') && !this.queuedFaces.has(mediaId)) {
       this.queuedFaces.set(mediaId, this.markFacesPending(mediaId));
     }
+    const place = { taken: false };
+    this.queuedAnalyses.set(mediaId, [...(this.queuedAnalyses.get(mediaId) ?? []), place]);
     return () => {
+      if (place.taken) return;
+      place.taken = true;
+      const left = (this.queuedAnalyses.get(mediaId) ?? []).filter((p) => p !== place);
+      if (left.length) {
+        // another place in the queue still brings this media's analysis
+        this.queuedAnalyses.set(mediaId, left);
+        return;
+      }
+      this.queuedAnalyses.delete(mediaId);
       const token = this.queuedFaces.get(mediaId);
       this.queuedFaces.delete(mediaId);
       if (token) void this.endFacesPending(mediaId, token);
-      if (this.analyzing.delete(mediaId)) this.emit('analysis', { mediaId, status: 'error', error: 'Not analysed: the project was closed.' });
+      const why = this.project.media.some((m) => m.id === mediaId) ? 'the project was closed' : 'it was removed from the project';
+      if (this.analyzing.delete(mediaId)) this.emit('analysis', { mediaId, status: 'error', error: `Not analysed: ${why}.` });
     };
   }
 
@@ -862,8 +882,10 @@ export class ProjectStore extends EventEmitter {
       .map((f) => ({ family: basename(f, extname(f)), file: f }));
   }
 
+  /** Stop watching, and close the project's render pages and faces page (and the browsers once no project uses them). */
   close() {
     this.closed = true;
+    void closeRenderSession(this);
     this.watcher?.close();
     this.watcher = null;
     this.cacheWatcher?.close();

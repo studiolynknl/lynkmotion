@@ -13,7 +13,7 @@ import { basename, join, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { MediaAsset } from '@lynkmotion/core';
 import {
-  ProjectStore, readBody, RenderRoutes, safeJoin, sendFile, sendJson, studioDist,
+  closeRenderSession, ProjectStore, readBody, RenderRoutes, safeJoin, sendFile, sendJson, studioDist,
   type ChangeEvent, type ExportOptions, type ExportResult,
 } from '@lynkmotion/engine';
 import {
@@ -154,13 +154,10 @@ export async function startStudioServer(opts: {
    */
   const queueAnalysis = (mediaId: string) => {
     const withdraw = store.analysisQueued(mediaId);
-    let started = false;
-    return analyses.run(() => {
-      started = true;
-      return store.analyze(mediaId);
-    }).catch((e: Error) => {
-      // never started (the project closed): no longer analysing, and no faces are coming
-      if (!started) withdraw();
+    return analyses.run(() => store.analyze(mediaId)).catch((e: Error) => {
+      // its analysis never began (the project closed, or the media was removed before its turn): no
+      // longer analysing, and no faces are coming. Once begun, analyze() reported the end itself.
+      withdraw();
       throw e;
     });
   };
@@ -236,7 +233,8 @@ export async function startStudioServer(opts: {
     if (post && path === '/api/ops') {
       const body = await jsonBody<{ ops?: unknown; source?: string }>(req);
       const r = await applyOpsAction(store, body.ops ?? body, body.source ?? 'studio');
-      sendJson(res, r.ok ? 200 : 422, r.ok ? { ...r, project: store.project } : r);
+      // the revision only: the project reaches every client once, in the 'change' broadcast
+      sendJson(res, r.ok ? 200 : 422, r);
       return true;
     }
     if (post && (path === '/api/undo' || path === '/api/redo')) {
@@ -400,6 +398,8 @@ export async function startStudioServer(opts: {
       store.off('progress', onProgress);
       for (const c of events.clients) c.terminate();
       events.close();
+      // the project's render pages, faces page and export browsers close with it
+      await closeRenderSession(store);
       routes.dispose();
       store.close();
       const closed = new Promise<void>((r) => server.close(() => r()));

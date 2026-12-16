@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Progress, Project } from '@lynkmotion/core';
 import { evaluateStage, onEvent, resetJourney, useStudio } from '../src/lib/store.ts';
 
@@ -86,5 +86,59 @@ describe('store: Claude connected and export jobs', () => {
     useStudio.setState({ jobs: { a: job('a', 'done') as never }, exportOpen: true });
     useStudio.getState().closeExport();
     expect(useStudio.getState()).toMatchObject({ exportOpen: false, exportJob: null });
+  });
+});
+
+describe('store: edits arrive once', () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  /** The server's answer to /api/ops: the revision, not the project. */
+  const reply = (body: unknown) => vi.fn(async () => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }));
+
+  it('applies each revision once', async () => {
+    hello(1);
+    const seen: number[] = [];
+    const stop = useStudio.subscribe((s, prev) => { if (s.project !== prev.project) seen.push(s.project!.revision); });
+    try {
+      globalThis.fetch = reply({ ok: true, revision: 2, created: ['c_new'], warnings: [] }) as never;
+      let settled = false;
+      const applied = useStudio.getState().apply([{ op: 'clip.add' }]).then((r) => { settled = true; return r; });
+      await new Promise((r) => setTimeout(r, 20));
+      // the reply came first: the edit is not done until its project has arrived
+      expect(settled).toBe(false);
+      change('studio', 2);
+      expect(await applied).toEqual({ ok: true, created: ['c_new'] });
+      // the same revision again (a second broadcast) changes nothing
+      change('studio', 2);
+      change('studio', 1);
+      expect(seen).toEqual([2]);
+      expect(useStudio.getState().project?.revision).toBe(2);
+      // undo and redo come as new revisions, so they still apply
+      change('studio', 3);
+      expect(seen).toEqual([2, 3]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('fetches the project when its broadcast does not come', async () => {
+    hello(1);
+    const fetch = vi.fn(async (url: string) => {
+      const body = url === '/api/ops' ? { ok: true, revision: 2, created: [], warnings: [] } : { project: { ...project(2), revision: 2 }, fonts: [] };
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    globalThis.fetch = fetch as never;
+    vi.useFakeTimers();
+    try {
+      const applied = useStudio.getState().apply([{ op: 'clip.add' }]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await applied).toEqual({ ok: true, created: [] });
+      expect(fetch.mock.calls.map((c) => c[0])).toEqual(['/api/ops', '/api/project']);
+      expect(useStudio.getState().project?.revision).toBe(2);
+      expect(useStudio.getState().project?.tracks[0].clips).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

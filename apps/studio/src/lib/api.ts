@@ -24,7 +24,8 @@ export interface StudioState {
 }
 
 export interface OpError { opIndex: number; op?: string; code: string; path?: string; message: string; hint?: string }
-export type OpsResult = { ok: true; revision: number; created: string[]; warnings: string[]; project: Project } | { ok: false; error: OpError };
+/** The project is not in the reply: it reaches every client once, in the 'change' broadcast. */
+export type OpsResult = { ok: true; revision: number; created: string[]; warnings: string[] } | { ok: false; error: OpError };
 
 export type ServerEvent =
   | ({ type: 'hello' } & StudioState)
@@ -43,6 +44,11 @@ async function post<T>(path: string, body?: unknown): Promise<T> {
 
 export const api = {
   state: async (): Promise<StudioState> => (await fetch('/api/state')).json(),
+  project: async (): Promise<{ project: Project }> => {
+    const r = await fetch('/api/project');
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  },
   ops: (ops: unknown[]) => post<OpsResult>('/api/ops', { ops, source: 'studio' }),
   undo: () => post<{ ok: boolean }>('/api/undo'),
   redo: () => post<{ ok: boolean }>('/api/redo'),

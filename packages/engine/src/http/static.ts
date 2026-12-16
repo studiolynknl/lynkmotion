@@ -18,16 +18,50 @@ export function safeJoin(root: string, rel: string): string | null {
   return p === r || p.startsWith(r + sep) ? p : null;
 }
 
-/** Serve a file with HTTP Range support (needed for video seeking). */
+/** The validator of a file version: size and modification time. A re-encoded proxy gets a new one. */
+function etagOf(st: { size: number; mtimeMs: number }): string {
+  return `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+}
+
+/** Whether the browser's copy is still this version (If-None-Match, else If-Modified-Since). */
+function notModified(req: IncomingMessage, etag: string, mtimeMs: number): boolean {
+  const match = req.headers['if-none-match'];
+  if (match !== undefined) return match.split(',').some((t) => { const v = t.trim(); return v === '*' || v.replace(/^W\//, '') === etag; });
+  const since = Date.parse(req.headers['if-modified-since'] ?? '');
+  // HTTP dates have whole seconds
+  return Number.isFinite(since) && Math.floor(mtimeMs / 1000) * 1000 <= since;
+}
+
+/** A range of another version of the file must not be mixed in: an If-Range that does not match gets the whole file. */
+function rangeStillValid(req: IncomingMessage, etag: string, mtimeMs: number): boolean {
+  const v = req.headers['if-range'];
+  if (v === undefined) return true;
+  const ifRange = Array.isArray(v) ? v[0] : v;
+  if (ifRange.startsWith('"') || ifRange.startsWith('W/')) return ifRange === etag;
+  return Date.parse(ifRange) >= Math.floor(mtimeMs / 1000) * 1000;
+}
+
+/**
+ * Serve a file with HTTP Range support (needed for video seeking). It carries an ETag and Last-Modified,
+ * so a browser revalidating its copy (no-cache) gets a 304 without the body.
+ */
 export function sendFile(req: IncomingMessage, res: ServerResponse, file: string, cache = 'no-cache'): boolean {
   if (!existsSync(file)) return false;
   const st = statSync(file);
   if (!st.isFile()) return false;
   const type = MIME[extname(file).toLowerCase()] ?? 'application/octet-stream';
-  const range = req.headers.range;
+  const etag = etagOf(st);
   res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Content-Type', type);
   res.setHeader('Cache-Control', cache);
+  res.setHeader('ETag', etag);
+  res.setHeader('Last-Modified', new Date(st.mtimeMs).toUTCString());
+  if (notModified(req, etag, st.mtimeMs)) {
+    res.writeHead(304);
+    res.end();
+    return true;
+  }
+  res.setHeader('Content-Type', type);
+  const range = rangeStillValid(req, etag, st.mtimeMs) ? req.headers.range : undefined;
   if (range) {
     const m = /bytes=(\d*)-(\d*)/.exec(range);
     let start = m && m[1] ? Number(m[1]) : 0;

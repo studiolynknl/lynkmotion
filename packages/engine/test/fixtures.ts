@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -149,4 +149,34 @@ export function frameCodedVideo() {
 /** The frame number `frameCodedVideo` shows, from limited-range luma sampled in its left and right halves. */
 export function codedFrame(left: number, right: number): number {
   return Math.round((right - 16) / 8) * 50 + Math.round((left - 16) / 4);
+}
+
+/** Chromium processes started under process `root`, by pid: browsers and their helpers (Linux, from /proc). */
+export function chromiumUnder(root = process.pid): Map<number, string> {
+  const parent = new Map<number, number>();
+  const comm = new Map<number, string>();
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const stat = readFileSync(`/proc/${name}/stat`, 'utf8');
+      const close = stat.lastIndexOf(')');
+      parent.set(Number(name), Number(stat.slice(close + 2).split(' ')[1]));
+      comm.set(Number(name), stat.slice(stat.indexOf('(') + 1, close));
+    } catch { /* gone meanwhile */ }
+  }
+  const under = (pid: number): boolean => {
+    for (let p = parent.get(pid); p && p > 1; p = parent.get(p)) if (p === root) return true;
+    return false;
+  };
+  return new Map([...comm].filter(([pid, c]) => /chrom/i.test(c) && under(pid)));
+}
+
+/** Whether process `pid` still runs (Linux; a zombie waiting to be reaped has ended). */
+export function running(pid: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat[stat.lastIndexOf(')') + 2] !== 'Z';
+  } catch {
+    return false;
+  }
 }

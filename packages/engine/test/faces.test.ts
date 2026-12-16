@@ -7,8 +7,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { generateContext } from '@lynkmotion/core';
-import { closeRenderers, detectFaces, faceChromiumArgs, faceLimits, facesPage, faceSampleRate, getRenderSession, ProjectStore, withRenderSession } from '../src/index.ts';
-import { faceVideo, tempDir, testMedia } from './fixtures.ts';
+import { closeRenderers, detectFaces, faceChromiumArgs, faceLimits, facesPage, faceSampleRate, getRenderSession, ProjectStore, renderStill, withRenderSession } from '../src/index.ts';
+import { chromiumUnder, faceVideo, running, tempDir, testMedia } from './fixtures.ts';
 
 afterAll(async () => { await closeRenderers(); });
 
@@ -260,6 +260,27 @@ describe('face detection', () => {
     expect(faces.frames.every((f) => f.faces.length === 1)).toBe(true);
     store.close();
   });
+
+  it.runIf(process.platform === 'linux')('closing the project closes its render session, its faces page and the browsers', async () => {
+    // a clean start: no browser left by an earlier test in this process
+    await closeRenderers();
+    const { store, asset } = await storeWithFace();
+    await store.analyze(asset.id, { faces: false });
+    const faces = await facesPage(store);
+    const session = await getRenderSession(store);
+    await renderStill(store, 0.5, { width: 180 });
+    const browsers = [...chromiumUnder().keys()];
+    expect(browsers.length).toBeGreaterThan(0);
+    store.close();
+    await expect.poll(() => faces.isClosed() && session.page.isClosed()).toBe(true);
+    // the session's own server stops too
+    await expect.poll(() => fetch(`${session.baseUrl}/render.html`).then(() => 'open', () => 'closed')).toBe('closed');
+    await expect.poll(() => browsers.filter(running), { timeout: 5_000 }).toEqual([]);
+    // nothing opens a new one for the closed project (a face job that was still queued)
+    await expect(getRenderSession(store)).rejects.toThrow(/closed/);
+    await expect(detectFaces(store, asset)).rejects.toThrow(/closed/);
+    expect(chromiumUnder().size).toBe(0);
+  }, 60_000);
 
   it('a missing Chromium path skips detection with a warning and keeps the analysis', async () => {
     const dir = tempDir('lynk-faces-nochrome-');

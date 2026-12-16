@@ -71,6 +71,8 @@ export interface RenderSession {
   /** All render pages opened so far; grown on demand by `renderPages`. */
   pages: Page[];
   queue: Promise<unknown>;
+  /** The project closed: the session's pages are closed and no new ones open. */
+  closed?: boolean;
 }
 
 function launch(): Promise<Browser> {
@@ -94,14 +96,43 @@ async function openRenderPage(baseUrl: string, index = 0): Promise<Page> {
 
 /** At least `n` render pages for parallel export workers. */
 export async function renderPages(s: RenderSession, n: number): Promise<Page[]> {
-  while (s.pages.length < n) s.pages.push(await openRenderPage(s.baseUrl, s.pages.length));
+  while (s.pages.length < n) {
+    if (s.closed) throw projectClosed();
+    const page = await openRenderPage(s.baseUrl, s.pages.length);
+    if (s.closed) {
+      await page.context().close().catch(() => undefined);
+      throw projectClosed();
+    }
+    s.pages.push(page);
+  }
   return s.pages.slice(0, n);
 }
 
 const sessions = new Map<ProjectStore, Promise<RenderSession>>();
+/** Pages of a project outside its render session (the faces page), closed with it. */
+const extraPages = new Map<ProjectStore, Set<() => Promise<void>>>();
+/** Projects that were closed: nothing opens a render page for them again. */
+const closedStores = new WeakSet<ProjectStore>();
+
+const projectClosed = () => new Error('The project was closed.');
+
+/**
+ * Close `close` with the project's render session (a page that is not one of the session's own, such as
+ * the faces page). For a project already closed it runs at once and throws.
+ */
+export function closeWithSession(store: ProjectStore, close: () => Promise<void>) {
+  if (closedStores.has(store)) {
+    void close().catch(() => undefined);
+    throw projectClosed();
+  }
+  let set = extraPages.get(store);
+  if (!set) extraPages.set(store, (set = new Set()));
+  set.add(close);
+}
 
 /** A headless render page bound to one project (reused for stills, sheets and exports). */
 export function getRenderSession(store: ProjectStore, existing?: { routes: RenderRoutes; baseUrl: string }): Promise<RenderSession> {
+  if (closedStores.has(store)) return Promise.reject(projectClosed());
   let s = sessions.get(store);
   if (!s) {
     s = (async () => {
@@ -153,28 +184,49 @@ export async function withRenderSession<T>(store: ProjectStore, fn: (s: RenderSe
   return run;
 }
 
+/** Close one project's render pages (its session's and the faces page) and the server the session started. */
+async function endSession(store: ProjectStore) {
+  const p = sessions.get(store);
+  sessions.delete(store);
+  const extras = [...(extraPages.get(store) ?? [])];
+  extraPages.delete(store);
+  for (const close of extras) await close().catch(() => undefined);
+  if (!p) return;
+  try {
+    const s = await p;
+    s.closed = true;
+    for (const pg of s.pages) await pg.context().close().catch(() => undefined);
+    s.server?.close();
+    if (s.server) s.routes.dispose();
+  } catch { /* it never opened */ }
+}
+
+/** Close the browsers. Taken off the shared slots first, so a project that opens a page meanwhile launches new ones. */
+async function closeBrowsers() {
+  const all = [faceBrowserPromise, ...workerBrowsers.splice(0), browserPromise].filter((b): b is Promise<Browser> => !!b);
+  faceBrowserPromise = null;
+  browserPromise = null;
+  for (const b of all) {
+    try { await (await b).close(); } catch { /* not started, or already gone */ }
+  }
+}
+
+/**
+ * The project closed: close its render session (pages, and the server it started), its faces page, and
+ * the browsers once no open project has pages in them. Export workers render in pages of this session,
+ * so their browsers close with it too. Nothing opens a page for this project after this.
+ */
+export async function closeRenderSession(store: ProjectStore) {
+  if (closedStores.has(store)) return;
+  closedStores.add(store);
+  await endSession(store);
+  if (!sessions.size && !extraPages.size) await closeBrowsers();
+}
+
+/** Close every render session and browser of this process (it is about to exit). */
 export async function closeRenderers() {
-  for (const p of sessions.values()) {
-    try {
-      const s = await p;
-      for (const pg of s.pages) await pg.context().close();
-      s.server?.close();
-      if (s.server) s.routes.dispose();
-    } catch { /* ignore */ }
-  }
-  sessions.clear();
-  if (faceBrowserPromise) {
-    const b = faceBrowserPromise;
-    faceBrowserPromise = null;
-    try { await (await b).close(); } catch { /* ignore */ }
-  }
-  for (const b of workerBrowsers.splice(0)) {
-    try { await (await b).close(); } catch { /* ignore */ }
-  }
-  if (browserPromise) {
-    try { await (await browserPromise).close(); } catch { /* ignore */ }
-    browserPromise = null;
-  }
+  for (const store of new Set([...sessions.keys(), ...extraPages.keys()])) await endSession(store);
+  await closeBrowsers();
 }
 
 /** Throw the page-side error message instead of Playwright's wrapper text. */

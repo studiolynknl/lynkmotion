@@ -170,7 +170,8 @@ export const useStudio = create<Studio>((set, get) => ({
         set({ error: { ...r.error, at: Date.now() } });
         return { ok: false };
       }
-      acceptProject(r.project);
+      // the reply has the revision only; the project comes in the broadcast (callers select what they created)
+      await untilRevision(r.revision);
       set({ error: null });
       return { ok: true, created: r.created };
     } catch (e) {
@@ -228,14 +229,46 @@ export function resetJourney() {
   useStudio.setState({ openedAt: null, skipped: false, stage: 'waiting', stoppedAt: null, progress: null, progressAt: null });
 }
 
-/** Keep the newest project only (HTTP replies and WS events can cross). */
+/**
+ * Take a project from the broadcast (or a fetch) once per revision: every edit, undo and redo makes a new
+ * revision, so an equal one is the same project and an older one has been overtaken.
+ */
 function acceptProject(project: Project) {
   const cur = useStudio.getState().project;
-  if (cur && project.revision < cur.revision) return;
+  if (cur && project.revision <= cur.revision) return;
   const selection = useStudio.getState().selection.filter((id) => findClip(project, id));
   useStudio.setState({ project, selection });
   const dur = projectDuration(project);
   if (useStudio.getState().time > dur) useStudio.setState({ time: dur });
+  settleRevisions();
+}
+
+/** How long an edit waits for its project in the broadcast before it fetches it (the socket may be reconnecting). */
+const BROADCAST_WAIT_MS = 2_000;
+const revisionWaiters = new Set<{ revision: number; done(): void }>();
+
+function settleRevisions() {
+  const have = useStudio.getState().project?.revision ?? -1;
+  for (const w of [...revisionWaiters]) if (w.revision <= have) w.done();
+}
+
+/** Resolves once the store holds `revision` or a newer one. */
+function untilRevision(revision: number): Promise<void> {
+  if ((useStudio.getState().project?.revision ?? -1) >= revision) return Promise.resolve();
+  return new Promise((resolve) => {
+    const w = {
+      revision,
+      done() {
+        clearTimeout(timer);
+        revisionWaiters.delete(w);
+        resolve();
+      },
+    };
+    const timer = setTimeout(() => {
+      api.project().then((p) => acceptProject(p.project), () => undefined).finally(() => w.done());
+    }, BROADCAST_WAIT_MS);
+    revisionWaiters.add(w);
+  });
 }
 
 export function onEvent(e: ServerEvent) {
@@ -250,6 +283,7 @@ export function onEvent(e: ServerEvent) {
         canUndo: e.canUndo, canRedo: e.canRedo, fonts: e.fonts, jobs: Object.fromEntries(e.jobs.map((j) => [j.id, j])),
         ...(e.progress?.source === 'mcp' ? { claudeSeen: true } : {}),
       });
+      settleRevisions();
       // after a reload, follow an export that is still running (so a second one is not started by mistake)
       const running = e.jobs.find((j) => j.status === 'running');
       if (running && !useStudio.getState().exportJob) useStudio.setState({ exportJob: running.id });

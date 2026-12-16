@@ -15,7 +15,7 @@ import { agentConfigFor, insideFolder } from './agent.ts';
 import { addRecent, loadSettings, removeRecent, setAutoUpdate, setStudioPrefs } from './settings.ts';
 import { windowOptions } from './window.ts';
 import { TEST_FLAG } from './bridge.ts';
-import { projectName, recentCards, startStrings, welcomeLang, welcomeStrings, type FirstFrame } from './welcome.ts';
+import { projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
 import { importPaths, startServerProcess, type ServerProcess } from './server-host.ts';
 
@@ -66,14 +66,24 @@ const testPick = () => process.env.LYNK_DESKTOP_TEST_PICK || null;
 /** The welcome screen's language: the one chosen in Instellingen, else the system's (Dutch unless it is English). */
 const lang = () => loadSettings(userData).prefs.lang ?? welcomeLang(app.getLocale());
 
-/** A card's first frame as an image the page can show: one tile cut from the cached filmstrip. */
-function firstFrameImage(f: FirstFrame | null): string | null {
-  if (!f) return null;
-  const strip = nativeImage.createFromPath(f.file);
+/** A card's first frame as an image the page can show: one tile cut from the cached filmstrip, read without blocking and cut once. */
+const firstFrameImage = thumbnails((bytes, f) => {
+  const strip = nativeImage.createFromBuffer(bytes);
   if (strip.isEmpty()) return null;
   const size = strip.getSize();
   if (f.x >= size.width) return null;
   return strip.crop({ x: f.x, y: 0, width: Math.min(f.width, size.width - f.x), height: Math.min(f.height, size.height) }).toDataURL();
+});
+
+/** Names of recent projects for File › Open recent, read in the background; the folder name until then. */
+const menuNames = new Map<string, string>();
+
+function refreshMenuNames(recent: string[]) {
+  void projectNames(recent).then((names) => {
+    const changed = [...names].some(([dir, name]) => menuNames.get(dir) !== name);
+    for (const [dir, name] of names) menuNames.set(dir, name);
+    if (changed) buildMenu();
+  }, (e: Error) => log(`recent names: ${e.message}`));
 }
 
 /** One project change at a time: a double click must not start two servers. */
@@ -258,6 +268,8 @@ async function checkForUpdates() {
 
 function buildMenu() {
   const recent = loadSettings(userData).recent;
+  // a rename shows up once read; a file whose mtime did not change is not read again
+  if (recent.length) refreshMenuNames(recent);
   const template: MenuItemConstructorOptions[] = [
     {
       label: 'File',
@@ -267,7 +279,7 @@ function buildMenu() {
         {
           label: 'Open recent',
           submenu: recent.length
-            ? recent.map((dir) => ({ label: `${projectName(dir)}  ·  ${dir}`, click: () => void fromMenu(() => openProject(dir)) }))
+            ? recent.map((dir) => ({ label: `${menuNames.get(dir) ?? basename(dir)}  ·  ${dir}`, click: () => void fromMenu(() => openProject(dir)) }))
             : [{ label: 'No recent projects', enabled: false }],
         },
         { label: 'Close project', enabled: !!server, click: () => void fromMenu(showWelcome) },
@@ -325,14 +337,14 @@ async function answer(e: IpcMainInvokeEvent, fn: () => Promise<boolean | void>):
 }
 
 function registerIpc() {
-  ipcMain.handle('lynk:info', (e) => {
+  ipcMain.handle('lynk:info', async (e) => {
     if (!trusted(e)) return null;
     const l = lang();
     return {
       version: app.getVersion(),
       lang: l,
       strings: welcomeStrings(l),
-      recent: recentCards(loadSettings(userData).recent, l, Date.now(), (card) => firstFrameImage(card.thumb)),
+      recent: await recentCards(loadSettings(userData).recent, l, Date.now(), (card) => firstFrameImage(card.thumb)),
     };
   });
   ipcMain.handle('lynk:new', (e) => answer(e, newProject));

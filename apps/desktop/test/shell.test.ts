@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSy
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ProjectStore } from '@lynkmotion/engine';
-import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
+import { chromiumUnder, faceVideo, running, tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { importPaths, startServerProcess, type Fork } from '../src/server-host.ts';
 import { addRecent, loadSettings, removeRecent } from '../src/settings.ts';
 import { lynkCommand, toolEnv } from '../src/paths.ts';
@@ -271,32 +271,32 @@ describe('welcome screen', () => {
     filmstrip(dir, 'm_a');
     filmstrip(dir, 'm_b');
     utimesSync(join(dir, 'project.json'), new Date(NOW - 86_400_000), new Date(NOW - 86_400_000));
-    const card = recentCard(dir, 'nl', NOW);
+    const card = await recentCard(dir, 'nl', NOW);
     expect(card).toMatchObject({ dir, name: 'Mijn tuin', meta: '9:16 · 0:38', when: 'Gisteren' });
     expect(card.forget).toContain('Mijn tuin');
     // the earliest video clip, at its in point: tile 3 of the strip
     expect(card.thumb).toEqual({ file: join(dir, '.cache', 'filmstrips', 'm_a.jpg'), x: 162, width: 54, height: 96 });
-    expect(recentCard(dir, 'en', NOW).when).toBe('Yesterday');
+    expect((await recentCard(dir, 'en', NOW)).when).toBe('Yesterday');
   });
 
   it('shows the ratio alone for an empty project and gives it no first frame', async () => {
     const { recentCard } = await import('../src/welcome.ts');
     const dir = projectWith('Leeg', { settings: { width: 1080, height: 1350, fps: 30 } });
     utimesSync(join(dir, 'project.json'), new Date(NOW - 60_000), new Date(NOW - 60_000));
-    expect(recentCard(dir, 'nl', NOW)).toMatchObject({ meta: '4:5', when: 'Vandaag', thumb: null });
+    expect(await recentCard(dir, 'nl', NOW)).toMatchObject({ meta: '4:5', when: 'Vandaag', thumb: null });
   });
 
   it('gives no first frame when the filmstrip is missing or would sit outside the project', async () => {
     const { recentCard } = await import('../src/welcome.ts');
     const dir = projectWith('Zonder strook', { media: [{ id: 'm_a', kind: 'video' }], tracks: [{ id: 't', clips: [video('c', 'm_a', 0, 2)] }] });
-    expect(recentCard(dir, 'nl', NOW).thumb).toBeNull();
+    expect((await recentCard(dir, 'nl', NOW)).thumb).toBeNull();
     // a hand-edited media id must not point the page at a file next to the project
     const escape = '../../../outside';
     const evil = projectWith('Kwaad', { media: [{ id: escape, kind: 'video' }], tracks: [{ id: 't', clips: [video('c', escape, 0, 2)] }] });
     mkdirSync(join(evil, '.cache', 'filmstrips'), { recursive: true });
     writeFileSync(join(evil, '..', 'outside.jpg'), 'jpg');
     writeFileSync(join(evil, '..', 'outside.json'), JSON.stringify({ interval: 1, count: 1, tileWidth: 54, tileHeight: 96 }));
-    expect(recentCard(evil, 'nl', NOW).thumb).toBeNull();
+    expect((await recentCard(evil, 'nl', NOW)).thumb).toBeNull();
   });
 
   it('falls back to the folder name and survives a broken project file', async () => {
@@ -304,25 +304,69 @@ describe('welcome screen', () => {
     const dir = join(tempDir(), 'Kapot');
     mkdirSync(dir);
     writeFileSync(join(dir, 'project.json'), '{ not json');
-    expect(recentCard(dir, 'nl', NOW)).toMatchObject({ name: 'Kapot', meta: '', thumb: null });
+    expect(await recentCard(dir, 'nl', NOW)).toMatchObject({ name: 'Kapot', meta: '', thumb: null });
   });
 
   it('survives a null clip or track in a hand-edited project', async () => {
     const { recentCard } = await import('../src/welcome.ts');
     const dir = projectWith('Gaten', { tracks: [null, { id: 't', clips: [null, video('c', 'm_a', 0, 12)] }] });
-    expect(recentCard(dir, 'nl', NOW)).toMatchObject({ name: 'Gaten', meta: '9:16 · 0:12', thumb: null });
+    expect(await recentCard(dir, 'nl', NOW)).toMatchObject({ name: 'Gaten', meta: '9:16 · 0:12', thumb: null });
   });
 
   it('one recent project that cannot be read does not take the others off the list', async () => {
     const { recentCards } = await import('../src/welcome.ts');
     const good = projectWith('Goed');
     const bad = projectWith('Slecht');
-    const cards = recentCards([bad, good], 'nl', NOW, (card) => {
+    const cards = await recentCards([bad, good], 'nl', NOW, (card) => {
       if (card.dir === bad) throw new Error('broken filmstrip');
       return 'data:image/png;base64,';
     });
     expect(cards.map((c) => [c.name, c.thumb])).toEqual([['Slecht', null], ['Goed', 'data:image/png;base64,']]);
     expect(cards[0].forget).toContain('Slecht');
+  });
+
+  it('lynk:info reads thumbnails without blocking', async () => {
+    const { recentCards, thumbnails } = await import('../src/welcome.ts');
+    const dirs = ['Een', 'Twee', 'Drie'].map((n) => {
+      const dir = projectWith(n, { media: [{ id: 'm_a', kind: 'video' }], tracks: [{ id: 't', clips: [video('c', 'm_a', 0, 4)] }] });
+      filmstrip(dir, 'm_a');
+      return dir;
+    });
+    const cut: string[] = [];
+    const thumbOf = thumbnails((strip, f) => { cut.push(f.file); return `data:image/jpeg;base64,${strip.toString('base64')}`; });
+    const info = () => recentCards(dirs, 'nl', NOW, (card) => thumbOf(card.thumb));
+    // the cards are read in the background: main's event loop goes on before they are all in
+    let settled = false;
+    const pending = info().then((c) => { settled = true; return c; });
+    await new Promise((r) => setImmediate(r));
+    expect(settled).toBe(false);
+    const cards = await pending;
+    const url = (text: string) => `data:image/jpeg;base64,${Buffer.from(text).toString('base64')}`;
+    expect(cards.map((c) => [c.name, c.thumb])).toEqual([['Een', url('jpg')], ['Twee', url('jpg')], ['Drie', url('jpg')]]);
+    expect(cut).toHaveLength(3);
+    // back on the start screen: unchanged filmstrips are not read and cut again
+    expect(await info()).toEqual(cards);
+    expect(cut).toHaveLength(3);
+    // a filmstrip written again (the media was analysed again) is
+    const strip = join(dirs[1], '.cache', 'filmstrips', 'm_a.jpg');
+    writeFileSync(strip, 'jpg2');
+    utimesSync(strip, new Date(NOW + 5_000), new Date(NOW + 5_000));
+    const again = await info();
+    expect(cut.slice(3)).toEqual([strip]);
+    expect(again.map((c) => c.thumb)).toEqual([url('jpg'), url('jpg2'), url('jpg')]);
+  });
+
+  it('names recent projects for the menu without reading them on the main thread', async () => {
+    const { projectNames } = await import('../src/welcome.ts');
+    const a = projectWith('Eerste');
+    const b = projectWith('Tweede');
+    const names = projectNames([a, b]);
+    expect(names).toBeInstanceOf(Promise);
+    expect(await names).toEqual(new Map([[a, 'Eerste'], [b, 'Tweede']]));
+    // renamed in the studio: the new name, read again because the file changed
+    writeFileSync(join(a, 'project.json'), JSON.stringify({ name: 'Hernoemd', settings: { width: 1080, height: 1920, fps: 30 }, media: [], tracks: [] }));
+    utimesSync(join(a, 'project.json'), new Date(NOW + 5_000), new Date(NOW + 5_000));
+    expect((await projectNames([a, b])).get(a)).toBe('Hernoemd');
   });
 
   it('dates older projects by day and month, adding the year when it is not this year', async () => {
@@ -438,6 +482,42 @@ describe('studio server process', () => {
       await server.stop();
     }
   });
+
+  it.runIf(process.platform === 'linux')('closing a project closes its render browsers', async () => {
+    const dir = join(tempDir(), 'Sluiten');
+    mkdirSync(dir);
+    const st = await ProjectStore.init(dir, { name: 'Sluiten', width: 360, height: 640 });
+    await st.apply([{ op: 'clip.add', trackId: st.project.tracks[1].id, clip: { type: 'text', text: 'Tot ziens', start: 0, duration: 10 } }]);
+    st.close();
+    const env = { ...process.env, LYNK_FACES: '1' } as Record<string, string>;
+    const server = await startServerProcess(dir, { fork: nodeFork, entry: join(SRC, 'server-process.ts'), env, agentConfig, currentProjectFile: join(tempDir(), 'c.json') });
+    const seen = new Map<number, string>();
+    const note = () => { for (const [pid, c] of chromiumUnder(server.pid!)) seen.set(pid, c); };
+    try {
+      // faces: found in the background after the import
+      const imp = await fetch(`${server.url}/api/import`, { method: 'POST', headers: { 'x-filename': 'face.mp4' }, body: readFileSync(faceVideo()) });
+      const { asset } = await imp.json() as { asset: { id: string } };
+      const faces = async () => ((await (await fetch(`${server.url}/api/state`)).json()) as { analysis: Record<string, { faces?: unknown }> }).analysis[asset.id]?.faces;
+      await expect.poll(faces, { timeout: 90_000, interval: 250 }).toBeTruthy();
+      note();
+      // a render session: a still
+      expect((await fetch(`${server.url}/api/still?t=0.5&width=180`)).status).toBe(200);
+      note();
+      // an export, in parallel render pages: she closes the project while it renders
+      const job = await (await fetch(`${server.url}/api/export`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ preset: 'tiktok', quality: 'small' }) })).json() as { id: string };
+      const rendering = async () => {
+        note();
+        const j = (await (await fetch(`${server.url}/api/export/${job.id}`)).json()) as { status: string; stage: string; progress: number };
+        return j.status === 'running' && j.stage === 'render' && j.progress > 0;
+      };
+      await expect.poll(rendering, { timeout: 90_000, interval: 50 }).toBe(true);
+      expect(seen.size).toBeGreaterThan(0);
+    } finally {
+      await server.stop();
+    }
+    // every Chromium process the project started has ended with it: none is left behind as an orphan
+    await expect.poll(() => [...seen].filter(([pid]) => running(pid)), { timeout: 5_000 }).toEqual([]);
+  }, 240_000);
 
   it('accepts only a short list of absolute paths to import', () => {
     const abs = process.platform === 'win32' ? 'C:\\Users\\lars\\clip.mp4' : '/Users/lars/clip.mp4';

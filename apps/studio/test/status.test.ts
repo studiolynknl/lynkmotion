@@ -19,6 +19,15 @@ describe('status line', () => {
     expect(statusOf({ ...base, lastAgentEditAt: base.now - 31_000 })).toEqual({ kind: 'doneAt', at: base.now - 31_000 });
   });
 
+  it('follows the in-app assistant\'s reply: live while it runs, not live once it has ended', () => {
+    // her message is on its way: live before the first plan or edit
+    expect(statusOf({ ...base, replying: true })).toEqual({ kind: 'live' });
+    // the reply ended (an error, a stop, or done): its last edit does not keep the line live for 30 s
+    expect(statusOf({ ...base, lastAgentEditAt: base.now - 2000, lastEditByAssistant: true, replying: false })).toEqual({ kind: 'doneAt', at: base.now - 2000 });
+    // another agent's edit still does
+    expect(statusOf({ ...base, lastAgentEditAt: base.now - 2000, lastEditByAssistant: false, replying: false })).toEqual({ kind: 'live' });
+  });
+
   it('says where Claude stopped', () => {
     expect(statusOf({ ...base, progress: plan(), progressAt: base.now - 200_000, stoppedAt: { step: 2, total: 3 } }))
       .toEqual({ kind: 'stopped', step: 2, total: 3 });

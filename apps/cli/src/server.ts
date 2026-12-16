@@ -6,7 +6,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createWriteStream, watch, type FSWatcher } from 'node:fs';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -257,6 +257,31 @@ export async function startStudioServer(opts: {
   };
   updateScenes(false);
 
+  /**
+   * The studio's own state of this project, in `.cache/studio.json`: whether the chat panel is open. Kept
+   * here rather than in the page, because the desktop app opens each project on a new port, where the
+   * page's storage starts empty. Never a key or chat text.
+   */
+  const uiFile = join(store.paths.cache, 'studio.json');
+  const readUi = async (): Promise<{ chatOpen?: boolean }> => {
+    try {
+      const v = JSON.parse(await readFile(uiFile, 'utf8')) as { chatOpen?: unknown };
+      return typeof v.chatOpen === 'boolean' ? { chatOpen: v.chatOpen } : {};
+    } catch {
+      return {};
+    }
+  };
+  let uiWrites = Promise.resolve();
+  const writeUi = (ui: { chatOpen: boolean }) => {
+    uiWrites = uiWrites.then(async () => {
+      await mkdir(store.paths.cache, { recursive: true });
+      const tmp = `${uiFile}.${process.pid}.tmp`;
+      await writeFile(tmp, JSON.stringify(ui));
+      await rename(tmp, uiFile);
+    }).catch((e) => console.warn(`[lynk] could not keep the studio's state: ${(e as Error).message}`));
+    return uiWrites;
+  };
+
   const state = async () => ({
     project: store.project,
     sceneVersions,
@@ -271,6 +296,7 @@ export async function startStudioServer(opts: {
     progressAt: store.progressAt,
     // a reply of the in-app assistant runs: the studio shows the working stage (also after a reload)
     chatRunning: chat.running(),
+    ui: await readUi(),
   });
 
   const onChange = (ev: ChangeEvent) => {
@@ -453,6 +479,16 @@ export async function startStudioServer(opts: {
       const r = await chat.undo(typeof body.replyId === 'string' ? body.replyId : '');
       if (r.ok) sendJson(res, 200, r);
       else sendJson(res, r.code === 'not-found' ? 404 : 409, { ok: false, error: { code: r.code } });
+      return true;
+    }
+    if (post && path === '/api/ui') {
+      const body = await jsonBody<{ chatOpen?: unknown }>(req);
+      if (typeof body.chatOpen !== 'boolean') {
+        sendJson(res, 400, { ok: false, error: { code: 'BAD_UI', message: 'Send { "chatOpen": true } or { "chatOpen": false }.' } });
+        return true;
+      }
+      await writeUi({ chatOpen: body.chatOpen });
+      sendJson(res, 200, { ok: true });
       return true;
     }
     if (req.method === 'GET' && path === '/api/agent-config') {

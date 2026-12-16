@@ -16,7 +16,7 @@ import { BUILTIN_SCENES, CAPTION_STYLE_PRESETS, clipBox, clipViewport, coverage,
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { fileKeyStore, memoryKeyStore } from '../src/assistant/keys.ts';
 import { startStudioServer } from '../src/server.ts';
-import { anthropicError, headerText, startFakeApi, type FakeApi } from './fake-providers.ts';
+import { anthropicError, headerText, startFakeApi, type FakeApi, type Reply } from './fake-providers.ts';
 import { cutsProject } from './playback-bench.ts';
 
 // The studio servers below run for tests: their pages may take the ?lynk-test hook (window.__lynk).
@@ -1821,6 +1821,484 @@ describe('start screen: Wat wil je maken? (e2e)', () => {
       await lp.srv.close();
     }
   });
+});
+
+describe('chat panel (e2e)', () => {
+  // test-only keys: never real ones; every provider is a fake API of the test's own
+  const KEYS = { claude: `sk-ant-api03-${'chatkey0'.repeat(6)}`, chatgpt: `sk-proj-${'chatkey0'.repeat(6)}` };
+  const SIX = ['Beelden bekeken', 'Stiltes weggeknipt', 'Ondertitels toevoegen', 'Titel maken', 'Muziek eronder zetten', 'Laatste controle'];
+
+  const message = (id: string, content: unknown[], stop = 'tool_use') => ({
+    sse: { id, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 5 } },
+  });
+  const said = (id: string, text: string, stop = 'end_turn') => message(id, [{ type: 'text', text }], stop);
+
+  /**
+   * A project, a fake provider and a studio server whose assistant it answers. With `clips` (the default)
+   * her video and a title are on the timeline, so the editor opens; without, her video is only imported
+   * and the project opens on Wat wil je maken?.
+   */
+  async function chatProject(name: string, o: { clips?: boolean; width?: number; height?: number; provider?: 'claude' | 'chatgpt'; key?: boolean } = {}) {
+    const fake = await startFakeApi();
+    const d = tempDir('lynk-e2e-chat-');
+    const store = await ProjectStore.init(d, { name, width: o.width ?? 1080, height: o.height ?? 1920 });
+    const talk = await store.importMedia(testMedia().talk, { id: 'm_talk' });
+    if (o.clips !== false) {
+      const [main, overlay] = store.project.tracks;
+      const r = await store.apply([
+        { op: 'clip.add', trackId: main.id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } },
+        { op: 'clip.add', trackId: overlay.id, clip: { id: 'c_title', type: 'text', text: 'Welkom in mijn tuin', start: 0, duration: 3, style: { fontSize: 72 } } },
+      ]);
+      if (!r.ok) throw new Error(JSON.stringify(r.error));
+    }
+    store.close();
+    const provider = o.provider ?? 'claude';
+    const keys = memoryKeyStore();
+    keys.load(o.key === false ? {} : { [provider]: KEYS[provider] }, provider);
+    const srv = await startStudioServer({ dir: d, port: 0, assistant: { keys, endpoints: { claude: fake.url, chatgpt: fake.url } } });
+    return {
+      dir: d, srv, fake,
+      async close() {
+        await fetch(`${srv.url}/api/chat/stop`, { method: 'POST' }).catch(() => undefined);
+        await srv.close();
+        await fake.close();
+      },
+    };
+  }
+
+  type ChatLog = { running: boolean; messages: { role: string; text: string; stopped?: boolean; changed?: boolean; error?: string }[] };
+  const chatLog = async (url: string) => (await (await fetch(`${url}/api/chat`)).json()) as ChatLog;
+  const titleSize = (srv: Server) => (srv.store.project.tracks.flatMap((t) => t.clips).find((c) => c.id === 'c_title') as { style?: { fontSize?: number } } | undefined)?.style?.fontSize;
+
+  async function openEditor(url: string, w = 1440, h = 900, lang: 'nl' | 'en' = 'nl') {
+    const p = await (await getBrowser()).newPage({ viewport: { width: w, height: h } });
+    await p.addInitScript((l) => { localStorage.setItem('lynk.lang', l); }, lang);
+    await p.goto(url);
+    await p.waitForSelector('[data-testid=viewer-canvas]');
+    await p.locator('[data-testid=tool-rail]').waitFor({ state: 'visible' });
+    return p;
+  }
+
+  async function openChat(p: Page) {
+    if (await p.locator('.workspace [data-testid=chat-panel]').count() === 0) await p.click('[data-testid=rail-chat]');
+    await p.locator('.workspace [data-testid=chat-panel]').waitFor();
+  }
+
+  async function send(p: Page, text: string, name = 'Claude') {
+    const field = p.getByRole('textbox', { name: `Bericht aan ${name}` });
+    await field.fill(text);
+    await p.getByRole('button', { name: 'Versturen' }).click();
+  }
+
+  const box = (p: Page, sel: string) => p.locator(sel).first().boundingBox();
+
+  it('the working stage shows the plan inside the reply and the status Claude is bezig', async () => {
+    const cp = await chatProject('Mijn tuin', { clips: false });
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(cp.srv.url);
+      await p.locator('[data-testid=start-screen]').waitFor();
+      await expect.poll(() => cp.fake.seen.some((x) => x.path.startsWith('/v1/models'))).toBe(true);
+      const main = cp.srv.store.project.tracks[0].id;
+      cp.fake.queue(
+        message('msg_1', [
+          { type: 'text', text: 'Leuk! Ik maak er een Reel van ongeveer 40 seconden van. Dit ga ik doen:' },
+          { type: 'tool_use', id: 'toolu_1', name: 'report_progress', input: { steps: SIX, current: 2 } },
+          { type: 'tool_use', id: 'toolu_2', name: 'apply_ops', input: { ops: [{ op: 'clip.add', trackId: main, clip: { id: 'c_video', type: 'video', mediaId: 'm_talk', start: 0 } }] } },
+        ]),
+        { hold: true },
+      );
+      const text = 'Maak hier een Reel van voor Instagram, met ondertitels en rustige muziek.';
+      await p.getByRole('textbox', { name: 'Bericht aan Claude' }).fill(text);
+      await p.getByRole('button', { name: 'Beginnen', exact: true }).click();
+      const chat = p.locator('[data-testid=working-screen] [data-testid=chat-panel]');
+      await chat.waitFor({ timeout: 5_000 });
+      expect(await stageOf(p)).toBe('working');
+      // the header names the provider and what it does
+      expect(await chat.locator('[data-testid=chat-title]').textContent()).toBe('Claude');
+      expect(await chat.locator('[data-testid=chat-subtitle]').textContent()).toBe('Bewerkt je video');
+      // her message on the right, the reply under the provider's name
+      expect(await chat.locator('[data-testid=chat-message-user]').textContent()).toBe(text);
+      const reply = chat.locator('[data-testid=chat-reply]').last();
+      await expect.poll(() => reply.textContent(), { timeout: 10_000 }).toContain('Leuk! Ik maak er een Reel');
+      expect(await reply.locator('[data-testid=chat-speaker]').textContent()).toBe('Claude');
+      // the plan inside the reply: bar, step, percentage and the six steps
+      const card = reply.locator('[data-testid=progress-card]');
+      await expect.poll(() => card.textContent(), { timeout: 10_000 }).toContain('Stap 3 van 6');
+      expect(await card.textContent()).toContain('33%');
+      expect(await card.locator('[role=progressbar]').getAttribute('aria-valuenow')).toBe('33');
+      expect(await card.locator('li').count()).toBe(6);
+      expect(await card.locator('li.is-done').count()).toBe(2);
+      expect(await card.locator('li[aria-current=step]').textContent()).toContain('Ondertitels toevoegen');
+      // that is the only progress card: not the round 2 one next to the video
+      expect(await p.locator('[data-testid=progress-card]').count()).toBe(1);
+      // the status line and the quiet way out
+      expect(await p.textContent('[data-testid=activity]')).toContain('Claude is bezig');
+      expect(await p.textContent('[data-testid=working-screen] [data-handover=footer]')).toContain('De editor verschijnt als Claude klaar is.');
+      expect(await p.getByRole('button', { name: 'Toch zelf bewerken' }).isVisible()).toBe(true);
+      // the composer waits, with the stop button
+      const field = chat.getByRole('textbox', { name: 'Bericht aan Claude' });
+      expect(await field.isDisabled()).toBe(true);
+      expect(await chat.locator('[data-testid=chat-composer]').textContent()).toContain('Claude is bezig. Je kunt ondertussen meekijken.');
+      const stop = chat.getByRole('button', { name: 'Stoppen' });
+      expect(await stop.isEnabled()).toBe(true);
+      expect(await chat.getByRole('button', { name: 'Versturen' }).count()).toBe(0);
+      // her video beside the chat, the editor hidden
+      await expect.poll(() => cp.srv.store.project.tracks[0].clips.length, { timeout: 10_000 }).toBe(1);
+      await waitForStableCanvas(p);
+      const video = (await box(p, '[data-testid=viewer-canvas]'))!;
+      const panel = (await chat.boundingBox())!;
+      expect(video.x + video.width).toBeLessThan(panel.x);
+      expect(Math.abs((video.y + video.height / 2) - (panel.y + panel.height / 2))).toBeLessThan(60);
+      expect(await p.isVisible('[data-testid=tool-rail]')).toBe(false);
+      expect(await p.isVisible('[data-testid=timeline]')).toBe(false);
+    } finally {
+      await p.close();
+      await cp.close();
+    }
+  });
+
+  it('the stop button ends the reply and keeps the edits', async () => {
+    const cp = await chatProject('Stoppen', { clips: false });
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(cp.srv.url);
+      await p.locator('[data-testid=start-screen]').waitFor();
+      await expect.poll(() => cp.fake.seen.some((x) => x.path.startsWith('/v1/models'))).toBe(true);
+      const main = cp.srv.store.project.tracks[0].id;
+      cp.fake.queue(
+        message('msg_1', [
+          { type: 'text', text: 'Ik begin met je video.' },
+          { type: 'tool_use', id: 'toolu_1', name: 'report_progress', input: { steps: ['Beelden bekeken', 'Stiltes weggeknipt', 'Ondertitels toevoegen'], current: 0 } },
+          { type: 'tool_use', id: 'toolu_2', name: 'apply_ops', input: { ops: [{ op: 'clip.add', trackId: main, clip: { id: 'c_video', type: 'video', mediaId: 'm_talk', start: 0 } }] } },
+        ]),
+        { hold: true },
+      );
+      await p.getByRole('textbox', { name: 'Bericht aan Claude' }).fill('Maak een Reel');
+      await p.getByRole('button', { name: 'Beginnen', exact: true }).click();
+      const working = p.locator('[data-testid=working-screen] [data-testid=chat-panel]');
+      await working.locator('[data-testid=progress-card]').waitFor({ timeout: 10_000 });
+      await expect.poll(() => cp.srv.store.project.tracks[0].clips.length, { timeout: 10_000 }).toBe(1);
+      await working.getByRole('button', { name: 'Stoppen' }).click();
+      // the reply ends as stopped and its edit stays
+      await expect.poll(async () => (await chatLog(cp.srv.url)).running, { timeout: 10_000 }).toBe(false);
+      const log = await chatLog(cp.srv.url);
+      expect(log.messages.at(-1)).toMatchObject({ role: 'assistant', stopped: true, changed: true });
+      expect(cp.srv.store.project.tracks[0].clips.map((c) => c.id)).toEqual(['c_video']);
+      expect(cp.srv.store.progress).toMatchObject({ source: 'assistant', stopped: true });
+      // the editor opens with the chat panel open
+      await p.locator('[data-testid=tool-rail]').waitFor({ state: 'visible', timeout: 10_000 });
+      await expect.poll(() => stageOf(p), { timeout: 10_000 }).toBe('editing');
+      const chat = p.locator('.workspace [data-testid=chat-panel]');
+      await chat.waitFor();
+      expect(await p.getAttribute('[data-testid=rail-chat]', 'aria-pressed')).toBe('true');
+      expect(await chat.locator('[data-testid=chat-subtitle]').textContent()).toBe('Vraag wat je wilt aanpassen');
+      const reply = chat.locator('[data-testid=chat-reply]').last();
+      expect(await reply.locator('[data-testid=chat-stopped]').textContent()).toBe('Gestopt');
+      // its plan ends as stopped, not as done
+      const card = reply.locator('[data-testid=progress-card]');
+      expect(await card.textContent()).toContain('Claude is gestopt bij stap 1 van 3');
+      expect(await card.textContent()).not.toContain('Alle 3 stappen gedaan');
+      // she can write again, and undo what it did
+      expect(await chat.getByRole('textbox', { name: 'Bericht aan Claude' }).isDisabled()).toBe(false);
+      expect(await chat.getByRole('button', { name: 'Stoppen' }).count()).toBe(0);
+      expect(await reply.getByRole('button', { name: 'Ongedaan maken' }).isEnabled()).toBe(true);
+    } finally {
+      await p.close();
+      await cp.close();
+    }
+  });
+
+  it('Ongedaan maken undoes the reply and is disabled after a studio edit', async () => {
+    const cp = await chatProject('Ongedaan');
+    const p = await openEditor(cp.srv.url);
+    try {
+      await openChat(p);
+      const chat = p.locator('.workspace [data-testid=chat-panel]');
+      cp.fake.queue(
+        message('msg_1', [{ type: 'tool_use', id: 'toolu_1', name: 'apply_ops', input: { ops: [{ op: 'clip.update', id: 'c_title', set: { style: { fontSize: 96 } } }] } }]),
+        said('msg_2', 'Gedaan. De titel is nu wat groter.'),
+      );
+      await send(p, 'Maak de titel iets groter');
+      const first = chat.locator('[data-testid=chat-reply]').nth(0);
+      const undo1 = first.getByRole('button', { name: 'Ongedaan maken' });
+      await undo1.waitFor({ timeout: 10_000 });
+      expect(titleSize(cp.srv)).toBe(96);
+      expect(await undo1.isEnabled()).toBe(true);
+      expect(await first.textContent()).toContain('Gedaan. De titel is nu wat groter.');
+      // a reply without a plan: only its text, no empty progress card
+      expect(await first.locator('[data-testid=progress-card]').count()).toBe(0);
+      const started = Date.now();
+      await undo1.click();
+      await expect.poll(() => titleSize(cp.srv), { timeout: 5_000 }).toBe(72);
+      expect(Date.now() - started).toBeLessThan(2_000);
+      await first.locator('[data-testid=chat-undone]').waitFor();
+      expect(await first.getByRole('button', { name: 'Ongedaan maken' }).count()).toBe(0);
+
+      // a second reply, then an edit of her own in the studio
+      cp.fake.queue(
+        message('msg_3', [{ type: 'tool_use', id: 'toolu_2', name: 'apply_ops', input: { ops: [{ op: 'clip.update', id: 'c_title', set: { style: { fontSize: 110 } } }] } }]),
+        said('msg_4', 'Gedaan.'),
+      );
+      await send(p, 'Nog iets groter');
+      const second = chat.locator('[data-testid=chat-reply]').nth(1);
+      const undo2 = second.getByRole('button', { name: 'Ongedaan maken' });
+      await expect.poll(() => undo2.isEnabled().catch(() => false), { timeout: 10_000 }).toBe(true);
+      expect(titleSize(cp.srv)).toBe(110);
+      const r = await p.evaluate(async (track) => (await fetch('/api/ops', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ source: 'studio', ops: [{ op: 'clip.add', trackId: track, clip: { id: 'c_own', type: 'text', text: 'Van mij', start: 4, duration: 1 } }] }),
+      })).ok, cp.srv.store.project.tracks[1].id);
+      expect(r).toBe(true);
+      await expect.poll(() => undo2.isDisabled(), { timeout: 5_000 }).toBe(true);
+      expect(await second.locator('[data-testid=chat-undo-reason]').textContent()).toBe('Je hebt daarna nog iets veranderd');
+      // nothing undoes her edit from the chat
+      await undo2.click({ force: true });
+      await p.waitForTimeout(300);
+      expect(titleSize(cp.srv)).toBe(110);
+      expect(cp.srv.store.project.tracks[1].clips.some((c) => c.id === 'c_own')).toBe(true);
+    } finally {
+      await p.close();
+      await cp.close();
+    }
+  });
+
+  it('the rail item is labelled ChatGPT when ChatGPT is chosen', async () => {
+    const cp = await chatProject('ChatGPT', { provider: 'chatgpt' });
+    const p = await openEditor(cp.srv.url);
+    try {
+      // the first item of the rail, with a divider under it
+      const first = p.locator('[data-testid=tool-rail] > *').first();
+      expect(await first.getAttribute('data-testid')).toBe('rail-chat');
+      await expect.poll(() => first.textContent()).toBe('ChatGPT');
+      expect(await p.evaluate(() => document.querySelector('[data-testid=rail-chat]')!.nextElementSibling?.classList.contains('rail-divider'))).toBe(true);
+      expect(await p.evaluate(() => document.querySelector('[data-testid=rail-chat] + .rail-divider + *')?.getAttribute('data-testid'))).toBe('rail-media');
+      expect(await first.getAttribute('aria-pressed')).toBe('false');
+      await first.click();
+      const chat = p.locator('.workspace [data-testid=chat-panel]');
+      await chat.waitFor();
+      expect(await first.getAttribute('aria-pressed')).toBe('true');
+      expect(await chat.locator('[data-testid=chat-title]').textContent()).toBe('ChatGPT');
+      const field = chat.getByRole('textbox', { name: 'Bericht aan ChatGPT' });
+      expect(await field.getAttribute('placeholder')).toBe('Vraag ChatGPT iets…');
+    } finally {
+      await p.close();
+      await cp.close();
+    }
+  });
+
+  it('closing the panel gives the video its space back', async () => {
+    const cp = await chatProject('Ruimte');
+    let p = await openEditor(cp.srv.url);
+    try {
+      // a project she has not chatted in opens with the panel closed
+      expect(await p.locator('[data-testid=chat-panel]').count()).toBe(0);
+      const closed = (await box(p, '[data-testid=viewer]'))!;
+      await openChat(p);
+      await waitForStableCanvas(p);
+      const open = (await box(p, '[data-testid=viewer]'))!;
+      const chat = (await box(p, '.workspace [data-testid=chat-panel]'))!;
+      const rail = (await box(p, '[data-testid=tool-rail]'))!;
+      // about 360 px of glass between the rail and the stage
+      expect(chat.width).toBe(360);
+      expect(chat.x).toBeGreaterThan(rail.x + rail.width);
+      expect(open.x).toBeGreaterThanOrEqual(chat.x + chat.width);
+      expect(closed.width - open.width).toBeGreaterThanOrEqual(360);
+      await p.locator('.workspace [data-testid=chat-panel]').getByRole('button', { name: 'Chat sluiten' }).click();
+      await p.locator('[data-testid=chat-panel]').waitFor({ state: 'detached' });
+      await waitForStableCanvas(p);
+      expect(await p.getAttribute('[data-testid=rail-chat]', 'aria-pressed')).toBe('false');
+      expect(await box(p, '[data-testid=viewer]')).toEqual(closed);
+      // remembered for this project: closed after a reload, and open after one once she opened it
+      await p.close();
+      p = await openEditor(cp.srv.url);
+      await p.waitForTimeout(300);
+      expect(await p.locator('[data-testid=chat-panel]').count()).toBe(0);
+      await openChat(p);
+      await p.close();
+      p = await openEditor(cp.srv.url);
+      await p.locator('.workspace [data-testid=chat-panel]').waitFor();
+      expect(await p.getAttribute('[data-testid=rail-chat]', 'aria-pressed')).toBe('true');
+      // only whether it is open is kept: no chat text, no key
+      const kept = readFileSync(join(cp.dir, '.cache', 'studio.json'), 'utf8');
+      expect(JSON.parse(kept)).toEqual({ chatOpen: true });
+    } finally {
+      await p.close();
+      await cp.close();
+    }
+  });
+
+  it('at 1280x800 with the inspector open the chat floats and video, rail, inspector and timeline do not clip', async () => {
+    for (const [w, h, aspect, project] of [[1280, 800, 9 / 16, { width: 1080, height: 1920 }], [1280, 800, 4 / 5, { width: 1080, height: 1350 }], [1440, 900, 4 / 5, { width: 1080, height: 1350 }], [1440, 900, 9 / 16, { width: 1080, height: 1920 }]] as const) {
+      const cp = await chatProject(`Smal ${w} ${aspect}`, project);
+      const p = await openEditor(cp.srv.url, w, h);
+      const where = `${w}x${h} ${aspect.toFixed(2)}`;
+      try {
+        // a clip selected: the inspector shows its properties
+        await p.click('[data-testid=clip-c_title]', { position: { x: 10, y: 10 } });
+        await p.locator('[data-testid=inspector-column] .insp-name').waitFor();
+        await openChat(p);
+        await expectEditorFits(p, w, h, aspect);
+        const b = await editorBoxes(p);
+        const chat = (await box(p, '.workspace [data-testid=chat-panel]'))!;
+        const c = { x: chat.x, y: chat.y, w: chat.width, h: chat.height };
+        expect(inside(c, { x: 0, y: 0, w, h }), where).toBe(true);
+        for (const k of ['rail', 'inspector', 'timeline', 'topbar'] as const) expect(overlaps(c, b[k]!), `${where}: chat overlaps ${k}`).toBe(false);
+        const floating = await p.getAttribute('.workspace [data-testid=chat-panel]', 'data-floating');
+        if (w === 1280) {
+          // too narrow next to the inspector: 320 px, floating over the stage, which keeps its size
+          expect(floating, where).toBe('true');
+          expect(chat.width, where).toBe(320);
+          expect(overlaps(c, b.viewer!), where).toBe(true);
+        } else {
+          // beside the stage: 360 px, or 320 for a 4:5 project
+          expect(floating, where).toBe('false');
+          expect(chat.width, where).toBe(aspect > 0.7 ? 320 : 360);
+          expect(overlaps(c, b.viewer!), where).toBe(false);
+        }
+        // the panel itself does not clip: its composer is inside it
+        const composer = (await box(p, '.workspace [data-testid=chat-composer]'))!;
+        expect(inside({ x: composer.x, y: composer.y, w: composer.width, h: composer.height }, c), where).toBe(true);
+      } finally {
+        await p.close();
+        await cp.close();
+      }
+    }
+  });
+
+  it('an external agent shows the progress card next to the video, not the chat', async () => {
+    const cp = await chatProject('Extern', { clips: false });
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(cp.srv.url);
+      await p.locator('[data-testid=start-screen]').waitFor();
+      await lynk('progress', cp.dir, '--steps', STEPS, '--current', '0');
+      const card = p.locator('[data-testid=working-screen] [data-testid=progress-card]');
+      await card.waitFor();
+      expect(await stageOf(p)).toBe('working');
+      expect(await card.textContent()).toContain('Claude bewerkt je video');
+      expect((await card.boundingBox())!.width).toBe(380);
+      expect(await p.locator('[data-testid=chat-panel]').count()).toBe(0);
+      expect(await p.textContent('[data-testid=working-screen] [data-handover=footer]')).toContain('Je kunt dit venster gewoon open laten staan.');
+      // and the editor it hands over to keeps the chat closed
+      await lynk('progress', cp.dir, '--current', '2', '--done');
+      await expect.poll(() => stageOf(p), { timeout: 10_000 }).toBe('editing');
+      expect(await p.locator('[data-testid=chat-panel]').count()).toBe(0);
+      expect(await p.getAttribute('[data-testid=rail-chat]', 'aria-pressed')).toBe('false');
+    } finally {
+      await p.close();
+      await cp.close();
+    }
+  });
+
+  it('the send button is white and Exporteren is the only lime button in the editor', async () => {
+    const cp = await chatProject('Wit');
+    const p = await openEditor(cp.srv.url);
+    try {
+      await openChat(p);
+      const chat = p.locator('.workspace [data-testid=chat-panel]');
+      // a finished reply with a plan and the suggestions under it
+      cp.fake.queue(
+        message('msg_1', [{ type: 'tool_use', id: 'toolu_1', name: 'report_progress', input: { steps: ['Titel maken'], current: 0 } }]),
+        message('msg_2', [{ type: 'tool_use', id: 'toolu_2', name: 'apply_ops', input: { ops: [{ op: 'clip.update', id: 'c_title', set: { style: { fontSize: 90 } } }] } }]),
+        said('msg_3', 'Klaar.'),
+      );
+      await send(p, 'Maak de titel groter');
+      await chat.getByRole('button', { name: 'Ongedaan maken' }).waitFor({ timeout: 10_000 });
+      // the chips fill the composer and send nothing
+      const chips = chat.locator('[data-testid=chat-chips] button');
+      expect(await chips.allTextContents()).toEqual(['Maak een kortere versie', 'Andere muziek', 'Ondertitels groter']);
+      const before = (await chatLog(cp.srv.url)).messages.length;
+      await chips.nth(1).click();
+      const field = chat.getByRole('textbox', { name: 'Bericht aan Claude' });
+      expect(await field.inputValue()).toBe('Andere muziek');
+      await p.waitForTimeout(300);
+      expect((await chatLog(cp.srv.url)).messages.length).toBe(before);
+      await p.mouse.move(1, 1);
+      const colours = await p.evaluate(() => {
+        const css = (v: string) => {
+          const probe = document.createElement('div');
+          probe.style.background = getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+          document.body.append(probe);
+          const rgb = getComputedStyle(probe).backgroundColor;
+          probe.remove();
+          return rgb;
+        };
+        const lime = css('--accent');
+        const send = document.querySelector('[data-testid=chat-panel] [data-testid=chat-send]')!;
+        return {
+          lime: [...document.querySelectorAll<HTMLElement>('.app button')]
+            .filter((el) => el.getClientRects().length > 0 && getComputedStyle(el).backgroundColor === lime)
+            .map((el) => el.textContent?.trim() ?? ''),
+          send: getComputedStyle(send).backgroundColor,
+          white: css('--text'),
+          sendDisabled: (send as HTMLButtonElement).disabled,
+        };
+      });
+      expect(colours.lime).toEqual(['Exporteren']);
+      expect(colours.send).toBe(colours.white);
+      expect(colours.sendDisabled).toBe(false);
+    } finally {
+      await p.close();
+      await cp.close();
+    }
+  });
+
+  it('each error shows its Dutch text', async () => {
+    const cases: [string, Reply, string][] = [
+      ['invalid', anthropicError(401, 'authentication_error', 'invalid x-api-key sk-ant-raw'), 'Je sleutel werkt niet. Kijk in Instellingen of je hem helemaal hebt gekopieerd, of maak een nieuwe.'],
+      ['no-credit', anthropicError(402, 'billing_error', 'Your credit balance is too low to access the Anthropic API.'), 'Je tegoed bij de aanbieder is op. Vul het aan op hun site en probeer het dan opnieuw.'],
+      ['rate-limited', anthropicError(429, 'rate_limit_error', 'Number of requests has exceeded your rate limit.'), 'De aanbieder krijgt nu te veel verzoeken. Wacht even en probeer het dan opnieuw.'],
+      ['offline', anthropicError(500, 'api_error', 'Internal server error'), 'Geen verbinding met de aanbieder. Kijk of je internet werkt en probeer het opnieuw.'],
+      ['limit', said('msg_limit', 'Ik was bezig met', 'max_tokens'), 'Claude heeft de grens van één antwoord bereikt. Vraag Claude om verder te gaan.'],
+      ['refusal', said('msg_refusal', '', 'refusal'), 'Claude wil hier niet aan meewerken. Probeer het anders te vragen.'],
+      ['failed', anthropicError(400, 'invalid_request_error', 'model: claude-x not found'), 'Claude kon dit verzoek niet aannemen. Probeer het nog eens.'],
+    ];
+    const cp = await chatProject('Fouten');
+    const p = await openEditor(cp.srv.url);
+    try {
+      await openChat(p);
+      const chat = p.locator('.workspace [data-testid=chat-panel]');
+      for (const [i, [code, reply, text]] of cases.entries()) {
+        cp.fake.queue(reply);
+        await send(p, `Vraag ${i + 1}`);
+        const error = chat.locator('[data-testid=chat-reply]').nth(i).locator('[data-testid=chat-error]');
+        await error.waitFor({ timeout: 10_000 });
+        expect(await error.textContent(), code).toContain(text);
+        expect((await chatLog(cp.srv.url)).messages.at(-1)?.error, code).toBe(code);
+        // the composer can be used again
+        await expect.poll(() => chat.getByRole('textbox', { name: 'Bericht aan Claude' }).isDisabled()).toBe(false);
+      }
+      // never the provider's own words
+      const all = await chat.textContent();
+      for (const raw of ['invalid x-api-key', 'credit balance', 'rate limit', 'Internal server error', 'not found', 'sk-ant']) expect(all).not.toContain(raw);
+      // a wrong key links to Settings
+      expect(await chat.locator('[data-testid=chat-reply]').nth(0).getByRole('button', { name: 'Naar Instellingen' }).count()).toBe(1);
+    } finally {
+      await p.close();
+      await cp.close();
+    }
+    // no key at all: the chat points to Settings, which opens on the AI tab with the reason
+    const np = await chatProject('Geen sleutel', { key: false });
+    const q = await openEditor(np.srv.url);
+    try {
+      await openChat(q);
+      await send(q, 'Maak de titel groter');
+      const error = q.locator('.workspace [data-testid=chat-reply] [data-testid=chat-error]');
+      await error.waitFor({ timeout: 10_000 });
+      expect(await error.textContent()).toContain('Claude heeft eerst je sleutel nodig.');
+      await error.getByRole('button', { name: 'Naar Instellingen' }).click();
+      const dlg = q.locator('[data-testid=settings-dialog]');
+      await dlg.waitFor();
+      expect(await dlg.getByRole('tab', { name: 'AI-assistent' }).getAttribute('aria-selected')).toBe('true');
+      expect(await dlg.locator('[data-testid=settings-reason]').textContent()).toBe('Claude heeft eerst je sleutel nodig. Zet hem hieronder erin, dan kun je beginnen.');
+      expect(np.fake.seen.filter((x) => x.path.startsWith('/v1/messages'))).toEqual([]);
+    } finally {
+      await q.close();
+      await np.close();
+    }
+  });
+
 });
 
 describe('connect dialog (e2e)', () => {

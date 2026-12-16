@@ -1,5 +1,6 @@
 import type { Analysis, Progress, Project, Transcript } from '@lynkmotion/core';
 import { t } from '../strings/index.ts';
+import { PROVIDERS, type ProviderId } from './assistant.ts';
 
 export interface ExportJob {
   id: string;
@@ -25,13 +26,56 @@ export interface StudioState {
   sceneVersions?: Record<string, number>;
   /** A reply of the in-app assistant is running. */
   chatRunning?: boolean;
+  /** The studio's own state of this project. */
+  ui?: StudioUi;
 }
 
+/** Why a reply ended early (the server's ChatErrorCode): the key, the provider, a limit, a refusal, anything else. */
+export type ChatErrorCode = 'missing' | 'invalid' | 'no-credit' | 'rate-limited' | 'offline' | 'failed' | 'limit' | 'refusal';
+export const CHAT_ERRORS: readonly ChatErrorCode[] = ['missing', 'invalid', 'no-credit', 'rate-limited', 'offline', 'failed', 'limit', 'refusal'];
+
 /**
- * One event of a reply of the in-app assistant (the server's ChatEvent). The studio reads only what it
- * needs here: a reply runs until its `done`, which carries the reply's id.
+ * One event of a reply of the in-app assistant (the server's ChatEvent). A reply runs until its `done`,
+ * which carries the reply's id and how it ended. The plan itself comes as a 'progress' event.
  */
-export type ChatEvent = { type: 'done'; replyId: string } | { type: 'text' | 'tool' | 'progress' | 'error' };
+export type ChatEvent =
+  | { type: 'text'; delta?: string }
+  | { type: 'tool'; name?: string; status?: 'start' | 'done' | 'error' }
+  | { type: 'progress' }
+  | { type: 'error'; code?: string }
+  | { type: 'done'; replyId: string; revisionBefore?: number; revisionAfter?: number; changed?: boolean; stopped?: true; mixed?: true };
+
+export interface ChatUserMessage { role: 'user'; text: string; at: number }
+
+/** A reply as the server stores it (`.cache/chat.json`), and as the studio follows it while it runs. */
+export interface ChatReply {
+  role: 'assistant';
+  /** Empty until the answer to her message names it. */
+  replyId: string;
+  provider: ProviderId;
+  text: string;
+  tools: { name: string; status: 'done' | 'error' }[];
+  revisionBefore: number;
+  revisionAfter: number;
+  changed: boolean;
+  error?: ChatErrorCode;
+  stopped?: boolean;
+  /** Someone else edited while it ran: its undo would undo theirs too. */
+  mixed?: boolean;
+  undone?: boolean;
+  pending?: boolean;
+  /** A plan came in while it ran (its report_progress may not be in `tools` yet). */
+  plan?: boolean;
+  at: number;
+}
+
+export type ChatMessage = ChatUserMessage | ChatReply;
+
+/** Why undoing a reply was refused: it is gone, it changed nothing, something changed since, or the history is gone. */
+export type ChatUndoResult = { ok: true } | { ok: false; code: 'not-found' | 'unchanged' | 'changed-since' | 'no-history' | 'FAILED' };
+
+/** The studio's own state of a project (`.cache/studio.json`): whether the chat panel is open. */
+export interface StudioUi { chatOpen?: boolean }
 
 /** Why her message was not sent: the assistant is still on the last one, it is too long, or anything else. */
 export type ChatSendResult = { ok: true; replyId: string } | { ok: false; code: 'BUSY' | 'TOO_LONG' | 'FAILED' };
@@ -93,6 +137,39 @@ export const api = {
       return { ok: false, code: 'FAILED' };
     }
   },
+  /** The project's conversation and the chosen provider; null when it cannot be read. Never throws. */
+  chatLog: async (): Promise<{ messages: ChatMessage[]; running: boolean; provider: ProviderId } | null> => {
+    try {
+      const r = await fetch('/api/chat');
+      if (!r.ok) return null;
+      const data = await r.json() as { messages?: unknown; running?: unknown; provider?: { id?: unknown } };
+      if (!Array.isArray(data?.messages)) return null;
+      const provider = PROVIDERS.includes(data.provider?.id as ProviderId) ? data.provider!.id as ProviderId : 'claude';
+      return { messages: data.messages.flatMap(chatMessage), running: data.running === true, provider };
+    } catch {
+      return null;
+    }
+  },
+  /** Stop the running reply after its running tool. Never throws. */
+  chatStop: async (): Promise<void> => {
+    try { await fetch('/api/chat/stop', { method: 'POST' }); } catch { /* the reply ends anyway, or the socket says so */ }
+  },
+  /** Undo a reply in one step, only while it is the latest change. Never throws. */
+  chatUndo: async (replyId: string): Promise<ChatUndoResult> => {
+    try {
+      const r = await fetch('/api/chat/undo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ replyId }) });
+      const data = await r.json().catch(() => null) as { ok?: boolean; error?: { code?: unknown } } | null;
+      if (r.ok && data?.ok) return { ok: true };
+      const c = data?.error?.code;
+      return { ok: false, code: c === 'not-found' || c === 'unchanged' || c === 'changed-since' || c === 'no-history' ? c : 'FAILED' };
+    } catch {
+      return { ok: false, code: 'FAILED' };
+    }
+  },
+  /** Keep the studio's own state of this project (whether the chat panel is open). Never throws. */
+  saveUi: async (ui: StudioUi): Promise<void> => {
+    try { await fetch('/api/ui', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ui) }); } catch { /* kept for this visit only */ }
+  },
   agentConfig: async (): Promise<{ config: Record<string, unknown>; command: string }> => {
     const r = await fetch('/api/agent-config');
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -124,4 +201,32 @@ export function connectEvents(onEvent: (e: ServerEvent) => void, onStatus: (conn
   };
   open();
   return () => { closed = true; ws?.close(); };
+}
+
+/** A stored message from the server, checked: anything it does not know is left out. */
+function chatMessage(m: unknown): ChatMessage[] {
+  if (!m || typeof m !== 'object') return [];
+  const v = m as Record<string, unknown>;
+  const at = typeof v.at === 'number' ? v.at : 0;
+  if (v.role === 'user' && typeof v.text === 'string') return [{ role: 'user', text: v.text, at }];
+  if (v.role !== 'assistant' || typeof v.replyId !== 'string') return [];
+  const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
+  return [{
+    role: 'assistant',
+    replyId: v.replyId,
+    provider: PROVIDERS.includes(v.provider as ProviderId) ? v.provider as ProviderId : 'claude',
+    text: typeof v.text === 'string' ? v.text : '',
+    tools: Array.isArray(v.tools)
+      ? v.tools.flatMap((t: { name?: unknown; status?: unknown }) => (typeof t?.name === 'string' ? [{ name: t.name, status: t.status === 'error' ? 'error' as const : 'done' as const }] : []))
+      : [],
+    revisionBefore: num(v.revisionBefore),
+    revisionAfter: num(v.revisionAfter),
+    changed: v.changed === true,
+    ...(CHAT_ERRORS.includes(v.error as ChatErrorCode) ? { error: v.error as ChatErrorCode } : {}),
+    ...(v.stopped === true ? { stopped: true } : {}),
+    ...(v.mixed === true ? { mixed: true } : {}),
+    ...(v.undone === true ? { undone: true } : {}),
+    ...(v.pending === true ? { pending: true } : {}),
+    at,
+  }];
 }

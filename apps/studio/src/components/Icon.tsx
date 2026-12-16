@@ -15,6 +15,7 @@ export const ICONS: Record<string, IconDef> = {
   back: ds('<path d="M19 6v12l-9-6zM6 6v12"/>'),
   captions: ds('<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 11h4M13 11h4M7 15h7M16 15h1"/>'),
   check: ds('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+  chat: ds('<path d="M5 5h14a2 2 0 012 2v8a2 2 0 01-2 2h-7l-5 4v-4H5a2 2 0 01-2-2V7a2 2 0 012-2z"/>'),
   chev: ds('<path d="M8 10l4 4 4-4"/>'),
   close: ds('<path d="M6 6l12 12M18 6L6 18"/>'),
   copy: ds('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/>'),
@@ -64,6 +65,7 @@ export const ICONS: Record<string, IconDef> = {
   alert: ds('<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/>'),
   // send a message to the assistant (Beginnen, the chat), as drawn on canvas R3-02 (not yet in design/lynk-motion/icons)
   send: ds('<path d="M12 19V5M6 11l6-6 6 6"/>'),
+  stop: ds('<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>'),
   stepBack: legacy('M10 4L6 8l4 4'),
   stepFwd: legacy('M6 4l4 4-4 4'),
 };

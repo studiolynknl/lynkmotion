@@ -9,10 +9,12 @@ import './chat.css';
  *
  * The send button is the screen's primary action (lime) where nothing else is, and white where another
  * action is (in the editor, Exporteren). It is off while the field is empty or a message is on its way.
+ * In the chat it is a round icon button (`round`), and while the assistant works the field is off and a
+ * round stop button takes its place (`stop`).
  */
 export function Composer({
   value, onChange, onSend, label, placeholder, sendLabel, sending = false, disabled = false, tone = 'primary',
-  note, rows = 3, inputRef, testId,
+  note, rows = 3, inputRef, testId, round = false, stop,
 }: {
   value: string;
   onChange(value: string): void;
@@ -30,6 +32,10 @@ export function Composer({
   rows?: number;
   inputRef?: Ref<HTMLTextAreaElement>;
   testId?: string;
+  /** A round icon button with the label as its name, as in the chat. */
+  round?: boolean;
+  /** The assistant is working: a round stop button instead of the send button. */
+  stop?: { label: string; onStop(): void };
 }) {
   const canSend = !!value.trim() && !sending && !disabled;
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -47,12 +53,25 @@ export function Composer({
       />
       <div className="composer-foot">
         <div className="composer-note t-caption">{note}</div>
-        <button
-          type="button" className={`btn composer-send ${tone === 'primary' ? 'primary' : 'is-white'}`}
-          onClick={onSend} disabled={!canSend} aria-busy={sending || undefined}
-        >
-          <Icon name="send" size={18} />{sendLabel}
-        </button>
+        {stop ? (
+          <button type="button" className="composer-round composer-stop" onClick={stop.onStop} aria-label={stop.label} title={stop.label} data-testid="chat-stop">
+            <Icon name="stop" size={16} />
+          </button>
+        ) : round ? (
+          <button
+            type="button" className={`composer-round composer-send ${tone === 'primary' ? 'is-primary' : 'is-white'}`}
+            onClick={onSend} disabled={!canSend} aria-busy={sending || undefined} aria-label={sendLabel} title={sendLabel} data-testid="chat-send"
+          >
+            <Icon name="send" size={18} />
+          </button>
+        ) : (
+          <button
+            type="button" className={`btn composer-send ${tone === 'primary' ? 'primary' : 'is-white'}`}
+            onClick={onSend} disabled={!canSend} aria-busy={sending || undefined}
+          >
+            <Icon name="send" size={18} />{sendLabel}
+          </button>
+        )}
       </div>
     </div>
   );

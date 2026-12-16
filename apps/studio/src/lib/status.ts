@@ -17,6 +17,10 @@ export interface StatusInput {
   now: number;
   /** When the studio opened; a plan already stale by then counts as stopped (see effectiveProgress). */
   openedAt?: number | null;
+  /** A reply from the in-app assistant is running. */
+  replying?: boolean;
+  /** The newest agent edit came from the in-app assistant; once its reply ended, that edit does not keep the line live. */
+  lastEditByAssistant?: boolean;
 }
 
 /**
@@ -28,7 +32,7 @@ export function statusOf(input: StatusInput): Status {
   const i = typeof input.openedAt === 'number'
     ? { ...input, progress: effectiveProgress(input.progress, input.progressAt, input.lastAgentEditAt, input.openedAt) }
     : input;
-  if (i.stage === 'working') return { kind: 'live' };
+  if (i.stage === 'working' || i.replying) return { kind: 'live' };
   if (i.stoppedAt) return { kind: 'stopped', step: i.stoppedAt.step, total: i.stoppedAt.total };
   if (i.progress && !i.progress.done && i.progress.stopped) {
     const total = i.progress.steps.length;
@@ -38,7 +42,8 @@ export function statusOf(input: StatusInput): Status {
   const finished = i.progress?.done && i.progressAt ? i.progressAt : null;
   // A plan marked done after the last edit means Claude has finished, however recent that edit was.
   const doneSinceEdit = finished !== null && (i.lastAgentEditAt === null || finished >= i.lastAgentEditAt);
-  if (!doneSinceEdit && i.lastAgentEditAt !== null && i.now - i.lastAgentEditAt < EDIT_WINDOW_MS) return { kind: 'live' };
+  const replyEnded = i.lastEditByAssistant === true && !i.replying;
+  if (!doneSinceEdit && !replyEnded && i.lastAgentEditAt !== null && i.now - i.lastAgentEditAt < EDIT_WINDOW_MS) return { kind: 'live' };
   const last = Math.max(i.lastAgentEditAt ?? -Infinity, finished ?? -Infinity);
   return Number.isFinite(last) ? { kind: 'doneAt', at: last } : { kind: 'notStarted' };
 }

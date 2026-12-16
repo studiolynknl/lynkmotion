@@ -10,17 +10,23 @@ import { Icon } from '../Icon.tsx';
  * is indeterminate: the app cannot measure progress on its own. In the handover the card leaves in its
  * final state: `finished` (done, a full still bar) or `stoppedAt` (where a stalled plan stopped).
  * The content comes from lib/progressView.ts.
+ *
+ * Inside a reply of the chat (`inChat`, R3-03) the card is the plan only: the bar, the step with the
+ * percentage, and the steps; the reply above it says who is working. `inChat.name` names the provider
+ * where the plan stopped.
  */
-export function ProgressCard({ progress, finished = false, stoppedAt = null }: {
+export function ProgressCard({ progress, finished = false, stoppedAt = null, inChat }: {
   progress: Progress | null;
   finished?: boolean;
   stoppedAt?: { step: number; total: number } | null;
+  inChat?: { name: string };
 }) {
   const s = useStrings();
   const w = s.stage.working;
   const v = progressView(w, progress, { finished, stoppedAt });
+  if (inChat && progress) return <PlanCard progress={progress} v={{ ...v, sub: stoppedAt ? s.chat.planStopped(inChat.name, stoppedAt.step, stoppedAt.total) : v.sub }} />;
   return (
-    <section className="progress-card glass" aria-label={v.title} data-testid="progress-card">
+    <section className="progress-card glass" aria-label={v.title} data-testid="progress-card" data-handover="card">
       <div className="progress-head">
         <LynkMark size={28} breathing={v.breathing} decorative />
         <div>
@@ -55,6 +61,39 @@ export function ProgressCard({ progress, finished = false, stoppedAt = null }: {
           })}
         </ol>
       )}
+    </section>
+  );
+}
+
+/** The plan in a reply of the chat: the bar, "Stap 3 van 6" with the percentage, and the steps. */
+function PlanCard({ progress, v }: { progress: Progress; v: ReturnType<typeof progressView> }) {
+  const s = useStrings();
+  const w = s.stage.working;
+  return (
+    <section className="progress-card is-in-chat" aria-label={w.progress} data-testid="progress-card">
+      <div
+        className="progress-meter" role="progressbar" aria-label={w.progress}
+        aria-valuemin={0} aria-valuemax={100} aria-valuenow={v.pct ?? undefined} aria-valuetext={v.sub ?? undefined}
+      >
+        <div className="progress-track">
+          <div className="progress-fill" style={{ width: `${v.pct ?? 0}%` }} />
+        </div>
+        <div className="progress-numbers t-label tabular" aria-live="polite">
+          <span>{v.sub}</span>
+          <span>{v.pct ?? 0}%</span>
+        </div>
+      </div>
+      <ol className="progress-steps" aria-label={w.steps}>
+        {progress.steps.map((step, i) => {
+          const state = v.steps[i];
+          return (
+            <li key={i} className={`progress-step is-${state}`} aria-current={state === 'current' || state === 'stopped' ? 'step' : undefined}>
+              <span className="progress-mark" aria-hidden>{state === 'done' && <Icon name="check" size={18} />}</span>
+              <span>{step}</span>
+            </li>
+          );
+        })}
+      </ol>
     </section>
   );
 }

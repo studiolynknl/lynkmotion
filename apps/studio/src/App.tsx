@@ -16,6 +16,8 @@ import { Viewer } from './components/Viewer.tsx';
 import { Handover } from './components/stage/Handover.tsx';
 import { StartBackdrop, StartScreen } from './components/stage/StartScreen.tsx';
 import { WorkingScreen } from './components/stage/WorkingScreen.tsx';
+import { ChatPanel } from './components/chat/ChatPanel.tsx';
+import { useChatLayout } from './lib/chatLayout.ts';
 import { api } from './lib/api.ts';
 import { desktop } from './lib/desktop.ts';
 import { useReducedMotion } from './lib/motion.ts';
@@ -61,16 +63,38 @@ function RightPanel() {
   );
 }
 
-/** Rail at the left with its flyout, the video stage, the inspector column at the right. */
+/**
+ * Rail at the left with its flyout, the chat panel when it is open (R3-05A), the video stage, the inspector
+ * column at the right. While the assistant works (the working stage draws its own chat) the chat's column
+ * stays empty here, so her video is already where the editor will show it.
+ */
 function Workspace({ onCanvas }: { onCanvas: (c: HTMLCanvasElement | null) => void }) {
-  const tool = useStudio((s) => s.railTool);
+  const s = useStrings();
+  const tool = useStudio((x) => x.railTool);
+  const chatOpen = useStudio((x) => x.chatOpen);
+  const working = useStudio((x) => x.stage === 'working');
+  const provider = useStudio((x) => x.chatProvider);
+  const setChatOpen = useStudio((x) => x.setChatOpen);
+  const aspect = useStudio((x) => (x.project ? x.project.settings.width / x.project.settings.height : 9 / 16));
+  const layout = useChatLayout(aspect);
   const setTool = (t: typeof tool) => useStudio.setState({ railTool: t });
+  const closeChat = () => {
+    setChatOpen(false);
+    // back to where she opens it again
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=rail-chat]')?.focus());
+  };
+  const cls = ['workspace', chatOpen && 'has-chat', layout.narrow && 'chat-narrow', layout.floating && 'chat-floating'].filter(Boolean).join(' ');
   return (
-    <div className="workspace">
+    <div className={cls}>
       <div className="rail-column" data-panel="rail">
-        <ToolRail active={tool} onChange={(t) => setTool(tool === t ? null : t)} />
+        <ToolRail
+          active={tool} onChange={(t) => setTool(tool === t ? null : t)}
+          chat={{ open: chatOpen, label: s.settings.providers[provider].name, onToggle: () => setChatOpen(!chatOpen) }}
+        />
         {tool && <ToolFlyout tool={tool} onClose={() => setTool(null)} />}
       </div>
+      {chatOpen && !working && <ChatPanel mode="editing" onClose={closeChat} />}
+      {chatOpen && working && !layout.floating && <div className="chat-column" data-panel="chat" aria-hidden />}
       <Viewer onCanvas={onCanvas} />
       <RightPanel />
     </div>

@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { ProjectStore, probe } from '../src/index.ts';
+import { noteProxyRead, ProjectStore, probe } from '../src/index.ts';
 import { childProcesses, longTalkVideo, longTranscriptProject, median, tempDir, testMedia } from './fixtures.ts';
 
 const ENGINE = resolve(import.meta.dirname, '..', 'src', 'index.ts');
@@ -48,6 +50,23 @@ function medians(runs: Record<string, number>[]): Record<string, number> {
 
 const COUNTS = new Set(['renameRetries', 'stepFilesRemoved', 'stepFilesLeft']);
 const phaseLine = (t: Record<string, number>) => Object.entries(t).map(([k, v]) => `${k} ${COUNTS.has(k) ? v : v.toFixed(1)}`).join(', ');
+
+/**
+ * Refuse renames as Windows does for a file someone has open (EPERM), for those `refuse` names; the
+ * engine's renames go through fs/promises. Returns a function that undoes it.
+ */
+function refuseRenames(refuse: (from: string, to: string) => boolean): () => void {
+  const rename = fsp.rename;
+  fsp.rename = (async (from: string, to: string) => {
+    if (refuse(String(from), String(to))) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM' });
+    return rename(from, to);
+  }) as typeof fsp.rename;
+  syncBuiltinESMExports();
+  return () => {
+    fsp.rename = rename;
+    syncBuiltinESMExports();
+  };
+}
 
 describe('ProjectStore', () => {
   it('init creates a project folder that open reads back', async () => {
@@ -274,6 +293,86 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     expect(readdirSync(s.paths.analysisPending(media.id))).toEqual([]);
     expect(reopened.interruptedAnalyses()).toEqual([media.id]);
     await reopened.close();
+  });
+
+  it('a re-analysis replaces a proxy that is open, moving the old one aside when it cannot be replaced in place', async () => {
+    const s = await ProjectStore.init(tempDir(), {});
+    try {
+      const media = await s.importMedia(testMedia().talk);
+      const proxy = s.paths.proxy(media.id);
+      const old = statSync(proxy).ino;
+      // as on Windows while the studio streams it: it can be renamed, not replaced
+      const restore = refuseRenames((_from, to) => to === proxy && existsSync(proxy));
+      try {
+        await s.analyze(media.id, { faces: false });
+      } finally {
+        restore();
+      }
+      expect(statSync(proxy).ino).not.toBe(old);
+      expect((await probe(proxy)).duration).toBeGreaterThan(5);
+      expect(readdirSync(dirname(proxy))).toEqual([basename(proxy)]);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it('a re-analysis that cannot touch the proxy at all leaves the old proxy and analysis in place', async () => {
+    const s = await ProjectStore.init(tempDir(), {});
+    try {
+      const media = await s.importMedia(testMedia().talk);
+      const files = [s.paths.proxy(media.id), s.paths.filmstrip(media.id), s.paths.filmstripMeta(media.id), s.paths.waveform(media.id), s.paths.analysis(media.id)];
+      const before = files.map((f) => readFileSync(f));
+      const analysis = s.analysis[media.id];
+      // as on Windows while a reader that shares nothing (FFmpeg) has it open
+      const proxy = s.paths.proxy(media.id);
+      const restore = refuseRenames((from, to) => from === proxy || to === proxy);
+      try {
+        await expect(s.analyze(media.id, { faces: false })).rejects.toThrow(/EPERM/);
+      } finally {
+        restore();
+      }
+      files.forEach((f, i) => expect(readFileSync(f).equals(before[i]), f).toBe(true));
+      expect(s.analysis[media.id]).toEqual(analysis);
+      expect(readdirSync(dirname(proxy))).toEqual([basename(proxy)]);
+      expect(existsSync(s.paths.analysisPending(media.id))).toBe(false);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it('a re-analysis waits for the face step to stop reading the proxy before it replaces it', async () => {
+    const s = await ProjectStore.init(tempDir(), {});
+    try {
+      const media = await s.importMedia(testMedia().talk);
+      const proxy = s.paths.proxy(media.id);
+      // the face step's FFmpeg reads the proxy, which on Windows nothing can then replace or move
+      let release!: () => void;
+      let reading = true;
+      noteProxyRead(proxy, new Promise<void>((r) => { release = r; }).then(() => { reading = false; }));
+      let refused = 0;
+      const restore = refuseRenames((from, to) => {
+        const no = reading && (from === proxy || to === proxy);
+        if (no) refused++;
+        return no;
+      });
+      try {
+        let settled = false;
+        const again = s.analyze(media.id, { faces: false }).finally(() => { settled = true; });
+        again.catch(() => undefined);
+        // the passes are done: their files wait in the run's folder
+        const run = () => readdirSync(s.paths.analysisPending(media.id)).map((r) => join(s.paths.analysisPending(media.id), r))[0];
+        await vi.waitFor(() => expect(existsSync(join(run(), 'filmstrip.json')) && existsSync(join(run(), 'waveform.json'))).toBe(true), { timeout: 30_000, interval: 20 });
+        await new Promise((r) => setTimeout(r, 500));
+        expect(settled).toBe(false);
+        release();
+        await again;
+        expect(refused).toBe(0);
+      } finally {
+        restore();
+      }
+    } finally {
+      await s.close();
+    }
   });
 
   it('closing the project stops the face step\'s FFmpeg and waits for it to exit', async () => {

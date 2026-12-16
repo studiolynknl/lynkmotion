@@ -10,7 +10,7 @@ import {
 } from '@lynkmotion/core';
 import { analyzeMedia } from './analysis.ts';
 import { closeRenderSession } from './browser.ts';
-import { detectFaces, facesWaitMs } from './faces.ts';
+import { detectFaces, facesWaitMs, proxyReadsDone } from './faces.ts';
 import { probe } from './probe.ts';
 import { ffmpeg } from './ffmpeg.ts';
 import { mediaAbsPath, projectPaths, type ProjectPaths } from './paths.ts';
@@ -128,6 +128,44 @@ const liveAnalysisRuns = new Set<string>();
  * runs at several times real time, so this leaves hours of footage room.
  */
 const ANALYSIS_RUN_MAX_AGE_MS = 3 * 3600_000;
+
+const BUSY = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+/**
+ * Put `temp` in the place of `final`. On Windows a file that is open (the studio streaming a proxy)
+ * may be renamed but not replaced: then the old one moves aside first, and is removed once it can be
+ * (by a later run, if it is still open). If the new one still cannot move in, the old one goes back,
+ * so there is never no file at all.
+ */
+async function replaceFile(temp: string, final: string, run: string) {
+  try {
+    await renameRetry(temp, final);
+    return;
+  } catch (e) {
+    if (!BUSY.has((e as NodeJS.ErrnoException).code ?? '') || !existsSync(final)) throw e;
+  }
+  const aside = `${final}.${run}.old`;
+  await renameRetry(final, aside);
+  try {
+    await renameRetry(temp, final);
+  } catch (e) {
+    await renameRetry(aside, final);
+    throw e;
+  }
+  await rm(aside, { force: true }).catch(() => undefined);
+}
+
+/** Remove the files a replaceFile moved aside for `final` and could not remove then. */
+async function removeAside(final: string) {
+  let names: string[];
+  try {
+    names = await readdir(dirname(final));
+  } catch {
+    return;
+  }
+  const prefix = `${basename(final)}.`;
+  for (const n of names) if (n.startsWith(prefix) && n.endsWith('.old')) await rm(join(dirname(final), n), { force: true }).catch(() => undefined);
+}
 
 /** When a run (`<pid>-<newStepId>`) started, from its name; NaN when the name does not say. */
 function runStartedAt(run: string): number {
@@ -689,13 +727,17 @@ export class ProjectStore extends EventEmitter {
     ] as const;
     liveAnalysisRuns.add(run);
     try {
+      for (const f of files) await removeAside(f.final);
       await mkdir(work, { recursive: true });
       const temp = Object.fromEntries(files.map((f) => [f.key, f.temp])) as Record<(typeof files)[number]['key'], string>;
       const a = await analyzeMedia(asset, this.mediaPath(asset), temp, this.closing.signal);
+      // the proxy first: if it cannot take the old one's place, the old files all stay, with their analysis
       for (const f of files) {
         if (!existsSync(f.temp)) continue;
         await mkdir(dirname(f.final), { recursive: true });
-        await renameRetry(f.temp, f.final);
+        // on Windows nothing can replace a proxy the face step's FFmpeg is reading
+        if (f.key === 'proxy') await proxyReadsDone(f.final);
+        await replaceFile(f.temp, f.final, run);
       }
       return a;
     } finally {

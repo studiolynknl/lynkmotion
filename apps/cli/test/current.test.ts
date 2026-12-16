@@ -11,7 +11,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ProjectStore } from '@lynkmotion/engine';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
-import { clearCurrentProject, currentProjectFile, readCurrentProject, userConfigDir, writeCurrentProject } from '../src/current.ts';
+import { clearCurrentProject, currentProjectFile, projectName, readCurrentProject, readRecentProjects, settingsFile, userConfigDir, writeCurrentProject } from '../src/current.ts';
 import { createMcpServer } from '../src/mcp.ts';
 import { startStudioServer } from '../src/server.ts';
 
@@ -34,11 +34,11 @@ async function mcp(opts: { project?: string } = {}) {
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test', version: '0' });
   await Promise.all([server.connect(a), client.connect(b)]);
-  const context = async (args: Record<string, unknown> = {}) => {
-    const r = await client.callTool({ name: 'get_context', arguments: args }) as { content: TextContent[]; isError?: boolean };
+  const tool = async (name: string, args: Record<string, unknown> = {}) => {
+    const r = await client.callTool({ name, arguments: args }) as { content: TextContent[]; isError?: boolean };
     return { text: r.content[0].text, isError: !!r.isError };
   };
-  return { context, close: () => client.close() };
+  return { tool, context: (args: Record<string, unknown> = {}) => tool('get_context', args), close: () => client.close() };
 }
 
 describe('current project file', () => {
@@ -80,6 +80,22 @@ describe('current project file', () => {
     expect(readCurrentProject(file)).toBeNull();
   });
 
+  it('reads the recent projects the welcome screen lists, and their names', async () => {
+    const a = await project('Mijn tuin');
+    const b = await project('Ander');
+    const file = settingsFile();
+    expect(file).toBe(join(config, 'settings.json'));
+    expect(readRecentProjects(file)).toEqual([]);
+    mkdirSync(config, { recursive: true });
+    writeFileSync(file, JSON.stringify({ recent: [b, join(tempDir(), 'weg'), 7, a], autoUpdate: true }));
+    expect(readRecentProjects(file)).toEqual([resolve(b), resolve(a)]);
+    writeFileSync(file, '{ broken');
+    expect(readRecentProjects(file)).toEqual([]);
+    expect(projectName(a)).toBe('Mijn tuin');
+    // a folder whose project.json cannot be read keeps its folder name
+    expect(projectName(join(tempDir(), 'Los'))).toBe('Los');
+  });
+
   it('the studio server writes it on open and clears it on close', async () => {
     const a = await project('A');
     const file = currentProjectFile();
@@ -95,12 +111,24 @@ describe('current project file', () => {
 });
 
 describe('lynk mcp without a project folder', () => {
-  it('uses the project open in the studio', async () => {
+  it('get_context lists the project open in the studio and the recent ones, so the agent can ask', async () => {
     const a = await project('Open in de studio');
+    const b = await project('Ander');
+    mkdirSync(config, { recursive: true });
+    writeFileSync(settingsFile(), JSON.stringify({ recent: [a, b] }));
     const srv = await startStudioServer({ dir: a, port: 0, currentProjectFile: currentProjectFile() });
     const m = await mcp();
     try {
-      expect((await m.context()).text).toContain('Open in de studio');
+      const r = await m.context();
+      expect(r.isError).toBe(false);
+      expect(r.text).toContain("Ask the person which project to edit, then pass project: '<folder>'");
+      expect(r.text).toContain(`Open in the studio: Open in de studio (${resolve(a)})`);
+      // the open project once, not again under recent
+      expect(r.text).toContain(`Recent projects:\n- Ander (${resolve(b)})`);
+      expect(r.text.split(resolve(a)).length).toBe(2);
+      // what it read is not an edit: every other tool still asks
+      const edit = await m.tool('apply_ops', { ops: [{ op: 'project.update', name: 'X' }] });
+      expect(edit).toEqual({ isError: true, text: `Ask the person which project to edit. Open in the studio: Open in de studio (${resolve(a)}). Then pass project: '${resolve(a)}'` });
     } finally {
       await m.close();
       await srv.close();
@@ -128,9 +156,23 @@ describe('lynk mcp without a project folder', () => {
     const m = await mcp();
     try {
       const r = await m.context();
-      expect(r.isError).toBe(true);
-      expect(r.text).toContain('No project is open in Lynk Motion');
-      expect(r.text).toMatch(/open a project.*or pass/i);
+      expect(r.isError).toBe(false);
+      expect(r.text).toContain('Open in the studio: none');
+      expect(r.text).toContain('Recent projects: none');
+      const edit = await m.tool('get_project');
+      expect(edit).toEqual({ isError: true, text: "Ask the person which project to edit. No project is open in the studio. Then pass project: '<folder>' (get_context lists the recent projects)" });
+    } finally {
+      await m.close();
+    }
+  });
+
+  it('a project the agent created is its own: no need to ask for it', async () => {
+    const m = await mcp();
+    try {
+      const dir = join(tempDir(), 'Nieuw');
+      expect((await m.tool('create_project', { dir, name: 'Nieuw' })).isError).toBe(false);
+      expect((await m.context()).text).toContain('Nieuw');
+      expect((await m.tool('apply_ops', { ops: [{ op: 'project.update', name: 'Nieuw 2' }] })).isError).toBe(false);
     } finally {
       await m.close();
     }
@@ -145,7 +187,12 @@ describe('lynk mcp without a project folder', () => {
     try {
       expect(c.mcpServers.lynkmotion.args).toEqual([LYNK, 'mcp']);
       const r = await client.callTool({ name: 'get_context', arguments: {} }) as { content: TextContent[] };
-      expect(r.content[0].text).toContain('Via de koppeling');
+      expect(r.content[0].text).toContain(`Open in the studio: Via de koppeling (${resolve(a)})`);
+      const refused = await client.callTool({ name: 'get_project', arguments: {} }) as { content: TextContent[]; isError?: boolean };
+      expect(refused.isError).toBe(true);
+      expect(refused.content[0].text).toContain('Ask the person which project to edit.');
+      const asked = await client.callTool({ name: 'get_project', arguments: { project: a } }) as { content: TextContent[]; isError?: boolean };
+      expect(JSON.parse(asked.content[0].text).name).toBe('Via de koppeling');
     } finally {
       await client.close();
       await srv.close();

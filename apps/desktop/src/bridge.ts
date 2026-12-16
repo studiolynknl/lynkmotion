@@ -42,6 +42,20 @@ export function desktopBridge(ipc: RendererIpc, platform: string, pathForFile: (
     /** The studio's settings (language, Rustige beweging, safe zones), the same for every project. */
     getPrefs: () => ipc.invoke('lynk:get-prefs'),
     setPrefs: (prefs: Record<string, unknown>) => ipc.invoke('lynk:set-prefs', prefs),
+    /**
+     * Settings › AI-assistent: main keeps the keys (safeStorage). Each call answers with the provider, the
+     * status of its key and the key's hint (`sk-ant-…3f9a`), never the key; `{ ok: false, error }` when
+     * nothing changed.
+     */
+    assistant: {
+      get: (o?: { fresh?: boolean }) => ipc.invoke('lynk:assistant-get', { fresh: o?.fresh === true }),
+      setKey: (provider: string, key: string) => ipc.invoke('lynk:assistant-set-key', { provider, key }),
+      setProvider: (provider: string) => ipc.invoke('lynk:assistant-set-provider', { provider }),
+    },
+    /** "Waar vind ik mijn sleutel?": main opens that provider's key page in her browser; nothing else. */
+    openKeyPage: (provider: string) => ipc.invoke('lynk:open-key-page', { provider }) as Promise<boolean>,
+    /** The MCP config for another AI app ("Andere AI-app koppelen"), also on the start screen. */
+    agentConfig: () => ipc.invoke('lynk:agent-config') as Promise<{ config: Record<string, unknown>; command: string } | null>,
     /** Help › Connect: the studio opens its own "Claude koppelen" dialog. Returns an unsubscribe. */
     onOpenConnect: (cb: () => void) => {
       const listener = () => cb();

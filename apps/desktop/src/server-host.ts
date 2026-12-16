@@ -4,12 +4,16 @@
  * No Electron import: main passes `utilityProcess.fork`, tests pass a stand-in.
  */
 import { isAbsolute, resolve } from 'node:path';
+import type { ProviderId } from '@lynkmotion/cli/assistant/keys';
 import type { AgentConfig } from './agent.ts';
 
 /** Messages from main to the server process. */
 export type ToServer =
-  /** API keys for the in-app assistant. Kept in the server process's memory only, never logged. */
-  | { type: 'keys'; keys: { claude?: string; chatgpt?: string } }
+  /**
+   * The in-app assistant's keys, decrypted by main, and the provider she chose (Settings › AI-assistent).
+   * Sent after start and after every change. Kept in the server process's memory only, never logged.
+   */
+  | { type: 'keys'; keys: Partial<Record<ProviderId, string>>; provider?: ProviderId }
   /** Close the project and exit. */
   | { type: 'stop' }
   /**
@@ -41,6 +45,8 @@ export interface ServerConfig {
   currentProjectFile: string;
   /** Create the project first (File › New project). */
   create?: { name: string };
+  /** Where the assistant's providers are (tests: a fake API); the providers' own when absent. Main never sets it. */
+  endpoints?: Partial<Record<ProviderId, string>>;
 }
 
 export const CONFIG_ENV = 'LYNK_SERVER_CONFIG';
@@ -84,6 +90,8 @@ export interface StartOptions {
   agentConfig: AgentConfig;
   currentProjectFile: string;
   create?: { name: string };
+  /** See ServerConfig.endpoints. */
+  endpoints?: Partial<Record<ProviderId, string>>;
   /** Receives the server process's output, line by line. */
   log?: (line: string) => void;
   startTimeoutMs?: number;
@@ -96,7 +104,10 @@ export const STOP_TIMEOUT_MS = 5_000;
 /** Start the studio server for `dir` in its own process; resolves once it listens. */
 export function startServerProcess(dir: string, opts: StartOptions): Promise<ServerProcess> {
   const abs = resolve(dir);
-  const config: ServerConfig = { dir: abs, agentConfig: opts.agentConfig, currentProjectFile: opts.currentProjectFile, ...(opts.create ? { create: opts.create } : {}) };
+  const config: ServerConfig = {
+    dir: abs, agentConfig: opts.agentConfig, currentProjectFile: opts.currentProjectFile,
+    ...(opts.create ? { create: opts.create } : {}), ...(opts.endpoints ? { endpoints: opts.endpoints } : {}),
+  };
   const child = opts.fork(opts.entry, [], { env: { ...opts.env, [CONFIG_ENV]: JSON.stringify(config) }, stdio: 'pipe', serviceName: 'Lynk Motion studio server' });
   for (const stream of [child.stdout, child.stderr]) {
     if (!stream) continue;

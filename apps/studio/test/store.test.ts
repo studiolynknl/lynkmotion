@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Progress, Project } from '@lynkmotion/core';
-import { evaluateStage, onEvent, resetJourney, useStudio } from '../src/lib/store.ts';
+import { evaluateStage, loadChat, onEvent, resetJourney, useStudio } from '../src/lib/store.ts';
 
 const steps = ['a', 'b', 'c', 'd', 'e', 'f'];
 const progress = (current: number, done = false): Progress => ({ steps, current: done ? 6 : current, done, source: 'mcp' });
@@ -38,6 +38,80 @@ describe('store journey', () => {
     expect(useStudio.getState().stage).toBe('editing');
     evaluateStage(t0 + 131_000);
     expect(useStudio.getState().stoppedAt).toEqual({ step: 3, total: 6 });
+  });
+
+  it('the stored conversation says whether a reply runs: a hello older than the reply\'s end does not keep the composer off', async () => {
+    // a hello that says running, built before the reply ended; its done came first and is not replayed
+    onEvent({ type: 'hello', project: project(1), transcripts: {}, analysis: {}, analyzing: [], canUndo: false, canRedo: false, fonts: [], jobs: [], progress: null, progressAt: null, chatRunning: true } as never);
+    expect(useStudio.getState().chatRunning).toBe(true);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ messages: [], running: false, provider: { id: 'claude', name: 'Claude' } }), { status: 200 })));
+    try {
+      await loadChat();
+      expect(useStudio.getState().chatRunning).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('her message to the assistant moves the start screen to working at once, and the reply\'s end hands over', async () => {
+    hello(0);
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true, replyId: 'r_1' }), { status: 202 }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      expect(await useStudio.getState().sendChat('Maak een Reel', 'nl')).toEqual({ ok: true, replyId: 'r_1' });
+      expect(JSON.parse((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)).toEqual({ text: 'Maak een Reel', lang: 'nl' });
+      expect(useStudio.getState().stage).toBe('working');
+      onEvent({ type: 'chat', event: { type: 'tool' } });
+      evaluateStage(Date.now() + 300_000);
+      expect(useStudio.getState().stage).toBe('working');
+      onEvent({ type: 'chat', event: { type: 'done', replyId: 'r_1' } });
+      expect(useStudio.getState().chatRunning).toBe(false);
+      expect(useStudio.getState().stage).toBe('handover');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a reply that ended before the answer to her message came is not running', async () => {
+    hello(0);
+    let answer!: (r: Response) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((r) => { answer = r; })));
+    try {
+      const sent = useStudio.getState().sendChat('Hoi', 'nl');
+      onEvent({ type: 'chat', event: { type: 'done', replyId: 'r_2' } });
+      answer(new Response(JSON.stringify({ ok: true, replyId: 'r_2' }), { status: 202 }));
+      await sent;
+      expect(useStudio.getState().chatRunning).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a refused message says why and starts nothing', async () => {
+    hello(0);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: false, error: { code: 'BUSY', message: 'busy' } }), { status: 409 })));
+    try {
+      expect(await useStudio.getState().sendChat('Hoi', 'nl')).toEqual({ ok: false, code: 'BUSY' });
+      expect(useStudio.getState().stage).toBe('waiting');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a message the server finds too long says so, not "try again"', async () => {
+    hello(0);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: false, error: { code: 'BAD_TEXT', message: 'too long' } }), { status: 400 })));
+    try {
+      expect(await useStudio.getState().sendChat('x'.repeat(20_001), 'nl')).toEqual({ ok: false, code: 'TOO_LONG' });
+      expect(useStudio.getState().stage).toBe('waiting');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a reply still running after a reload shows working', () => {
+    onEvent({ type: 'hello', project: project(0), transcripts: {}, analysis: {}, analyzing: [], canUndo: false, canRedo: false, fonts: [], jobs: [], progress: null, progressAt: null, chatRunning: true } as never);
+    expect(useStudio.getState().stage).toBe('working');
   });
 
   it('finishHandover does nothing outside handover', () => {

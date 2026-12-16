@@ -15,6 +15,7 @@ export const ICONS: Record<string, IconDef> = {
   back: ds('<path d="M19 6v12l-9-6zM6 6v12"/>'),
   captions: ds('<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 11h4M13 11h4M7 15h7M16 15h1"/>'),
   check: ds('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+  chat: ds('<path d="M5 5h14a2 2 0 012 2v8a2 2 0 01-2 2h-7l-5 4v-4H5a2 2 0 01-2-2V7a2 2 0 012-2z"/>'),
   chev: ds('<path d="M8 10l4 4 4-4"/>'),
   close: ds('<path d="M6 6l12 12M18 6L6 18"/>'),
   copy: ds('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/>'),
@@ -58,6 +59,13 @@ export const ICONS: Record<string, IconDef> = {
   wand: legacy('M3 13l7-7M10 3v2M13 6h-2M12.5 3.5l-1.5 1.5'),
   film: legacy('M2 3h12v10H2zM5 3v10M11 3v10M2 6h3M2 10h3M11 6h3M11 10h3'),
   agent: legacy('M8 2v2M4.5 5.5h7v6h-7zM6.5 8h.01M9.5 8h.01M3 8v2M13 8v2'),
+  // the key in Settings › AI-assistent, as drawn on canvas R3-01 (not yet in design/lynk-motion/icons)
+  key: ds('<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/>'),
+  // a status that needs her attention (Settings › AI-assistent)
+  alert: ds('<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/>'),
+  // send a message to the assistant (Beginnen, the chat), as drawn on canvas R3-02 (not yet in design/lynk-motion/icons)
+  send: ds('<path d="M12 19V5M6 11l6-6 6 6"/>'),
+  stop: ds('<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>'),
   stepBack: legacy('M10 4L6 8l4 4'),
   stepFwd: legacy('M6 4l4 4-4 4'),
 };

@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the Windows installer and the macOS app (Intel; Apple Silicon runs it through Rosetta 2), tests both packaged apps, and
+# Builds the Windows installer and the macOS app (universal: Apple silicon and Intel), tests both packaged apps, and
 # attaches the files the updater reads (installers, blockmaps, latest.yml, latest-mac.yml) to the
 # GitHub release of the tag. Installed apps update once that release is published and has them.
 #
@@ -149,9 +149,10 @@ jobs:
   macos:
     needs: check
     if: needs.check.outputs.build == 'true'
-    # Intel: GitHub could not assign an Apple Silicon runner (macos-15, macos-26) at the time
+    # Intel: GitHub could not assign an Apple Silicon runner (macos-15, macos-26) at the time. The app is
+    # universal: the arm64 tools are cross-compiled here, and only the x64 slice can run in the smoke test.
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -178,29 +179,48 @@ jobs:
       - name: Build the studio
         run: pnpm build
 
-      # FFmpeg, x264 and whisper.cpp are built from source on macOS; that takes a while, so keep
-      # the result until the pinned versions or Playwright change.
-      - name: Reuse the bundled tools
-        id: tools
+      # FFmpeg, x264 and whisper.cpp are built from source on macOS, once per architecture (the arm64
+      # slice cross-compiled); that takes a while, so keep each slice until the pinned versions or
+      # Playwright change. One cache per slice: a failed arm64 build does not cost the x64 one.
+      - name: Reuse the bundled tools (x64)
+        id: tools-x64
         uses: actions/cache/restore@v4
         with:
-          path: apps/desktop/vendor/tools
-          key: macos-x64-tools-${{ hashFiles('apps/desktop/scripts/fetch-tools.mjs', 'pnpm-lock.yaml') }}
+          path: apps/desktop/vendor/tools/darwin-x64
+          key: macos-tools-darwin-x64-${{ hashFiles('apps/desktop/scripts/fetch-tools.mjs', 'pnpm-lock.yaml') }}
 
-      - name: Build the bundled tools (FFmpeg, whisper.cpp) and fetch Chromium
-        if: steps.tools.outputs.cache-hit != 'true'
+      - name: Build the bundled tools (x64) and fetch Chromium
+        if: steps.tools-x64.outputs.cache-hit != 'true'
         run: |
           # nasm assembles x264's and FFmpeg's x86 code; it is a build tool, nothing links to it
           brew install nasm
-          pnpm --filter @lynkmotion/desktop fetch-tools
+          node apps/desktop/scripts/fetch-tools.mjs --arch x64
 
       # saved straight away, so a failure in a later step does not cost the next run the build
-      - name: Keep the bundled tools for later runs
-        if: steps.tools.outputs.cache-hit != 'true'
+      - name: Keep the bundled tools for later runs (x64)
+        if: steps.tools-x64.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: apps/desktop/vendor/tools
-          key: ${{ steps.tools.outputs.cache-primary-key }}
+          path: apps/desktop/vendor/tools/darwin-x64
+          key: ${{ steps.tools-x64.outputs.cache-primary-key }}
+
+      - name: Reuse the bundled tools (arm64)
+        id: tools-arm64
+        uses: actions/cache/restore@v4
+        with:
+          path: apps/desktop/vendor/tools/darwin-arm64
+          key: macos-tools-darwin-arm64-${{ hashFiles('apps/desktop/scripts/fetch-tools.mjs', 'pnpm-lock.yaml') }}
+
+      - name: Cross-compile the bundled tools (arm64) and fetch Chromium
+        if: steps.tools-arm64.outputs.cache-hit != 'true'
+        run: node apps/desktop/scripts/fetch-tools.mjs --arch arm64
+
+      - name: Keep the bundled tools for later runs (arm64)
+        if: steps.tools-arm64.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: apps/desktop/vendor/tools/darwin-arm64
+          key: ${{ steps.tools-arm64.outputs.cache-primary-key }}
 
       - name: Build the app
         env:
@@ -214,12 +234,37 @@ jobs:
       - name: Smoke test the packaged app
         run: |
           set -euo pipefail
-          app=$(ls -d "$PWD"/apps/desktop/release/mac*/"Lynk Motion.app" | head -n 1)
+          app="$PWD/apps/desktop/release/mac-universal/Lynk Motion.app"
           codesign --verify --deep --strict "$app"
           codesign --display --verbose=2 "$app" 2>&1 | grep -E 'Authority|Signature' || true
           lynk="$app/Contents/Resources/bin/lynk"
-          tools="$app/Contents/Resources/tools"
-          for bin in ffmpeg/ffmpeg ffmpeg/ffprobe whisper/whisper-cli; do otool -L "$tools/$bin"; done
+          # Electron, its helpers (the studio server runs in one) and its framework hold both architectures
+          archs() { lipo -archs "$1" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//'; }
+          for bin in "$app/Contents/MacOS/Lynk Motion" "$app/Contents/Frameworks/Electron Framework.framework/Electron Framework" "$app"/Contents/Frameworks/*Helper*.app/Contents/MacOS/*; do
+            echo "lipo: $(archs "$bin") ${bin#"$app/"}"
+            [ "$(archs "$bin")" = "arm64 x86_64" ] || { echo "not universal: $bin"; exit 1; }
+          done
+          for helper in "$app"/Contents/Frameworks/*Helper*.app; do codesign --verify --strict "$helper"; done
+          # each tool slice holds binaries of its own architecture only, every one signed
+          for slice in x64:x86_64 arm64:arm64; do
+            dir="$app/Contents/Resources/tools/darwin-${slice%%:*}"
+            count=0
+            while IFS= read -r -d '' f; do
+              [[ "$(file -b "$f")" == Mach-O* ]] || continue
+              [ "$(archs "$f")" = "${slice#*:}" ] || { echo "$f is $(archs "$f"), not ${slice#*:}"; exit 1; }
+              codesign --verify --strict "$f"
+              count=$((count + 1))
+            done < <(find "$dir" -type f -print0)
+            echo "lipo: $count binaries in darwin-${slice%%:*}, all ${slice#*:}, all signed"
+            [ "$count" -ge 4 ] || { echo "darwin-${slice%%:*} has only $count binaries"; exit 1; }
+            # the tools built here link to nothing but macOS itself
+            for bin in ffmpeg/ffmpeg ffmpeg/ffprobe whisper/whisper-cli; do
+              otool -L "$dir/$bin"
+              if otool -L "$dir/$bin" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/)'; then echo "$dir/$bin links outside macOS"; exit 1; fi
+            done
+          done
+          # this runner is an Intel Mac, so the app runs the x64 slice; Apple silicon runs darwin-arm64
+          tools="$app/Contents/Resources/tools/darwin-x64"
           # a folder with a space, like "Application Support"
           work="$RUNNER_TEMP/smoke test"
           mkdir -p "$work"
@@ -251,8 +296,21 @@ jobs:
           echo "export encoder: $encoder$(jq -r 'if .encoderFallback then " (fallback: \(.encoderFallback))" else "" end' <<< "$result")"
           [ "$encoder" = h264_videotoolbox ] || [ "$encoder" = libx264 ] || { echo "export did not report its encoder"; exit 1; }
           probe=$("$tools/ffmpeg/ffprobe" -v error -select_streams v:0 -show_entries stream=codec_name,width,height,color_primaries -of csv=p=0 "$out")
-          echo "export: $out — $probe"
+          echo "export: $out, $probe"
           [ "$probe" = "h264,1080,1920,bt709" ] || { echo "unexpected export"; exit 1; }
+
+      - name: Check the universal files
+        run: |
+          set -euo pipefail
+          v="${{ steps.version.outputs.version }}"
+          cd apps/desktop/release
+          ls -l
+          test -f "Lynk-Motion-$v-universal.dmg"
+          test -f "Lynk-Motion-$v-universal.zip"
+          cat latest-mac.yml
+          # the updater downloads the zip latest-mac.yml names: the universal one, on every Mac
+          grep -q "url: Lynk-Motion-$v-universal.zip" latest-mac.yml || { echo "latest-mac.yml does not point at Lynk-Motion-$v-universal.zip"; exit 1; }
+          if grep -Eq -- '-(x64|arm64)\.(zip|dmg)' latest-mac.yml; then echo "latest-mac.yml names a single-architecture file"; exit 1; fi
 
       - name: Keep the app
         uses: actions/upload-artifact@v4

@@ -1,12 +1,14 @@
 // Fetch the tools the desktop app ships with into apps/desktop/vendor/tools:
-//   ffmpeg/   ffmpeg, ffprobe (+ licence)            — GPL build with libx264
-//   chromium/ chrome-headless-shell and its files   — Playwright's build for our playwright-core
-//   whisper/  whisper-cli (+ DLLs on Windows)        — whisper.cpp
-// On Windows it downloads pinned builds. On macOS it builds FFmpeg with x264 and whisper.cpp from
-// pinned source, linked statically, because there is no official build of either. The Mac app is an
-// Intel (x86_64) build, which Apple Silicon Macs run through Rosetta 2; it needs nasm to build.
-// The release workflow runs it on both. `--from-system` instead links the tools found on this
-// machine, for packaging tests on Linux.
+//   ffmpeg/   ffmpeg, ffprobe (+ licence)            GPL build with libx264
+//   chromium/ chrome-headless-shell and its files   Playwright's build for our playwright-core
+//   whisper/  whisper-cli (+ DLLs on Windows)        whisper.cpp
+// On Windows it downloads pinned builds into tools/. On macOS it builds FFmpeg with x264 and whisper.cpp
+// from pinned source, linked statically, because there is no official build of either. The Mac app is
+// universal: it holds a slice of tools per architecture, tools/darwin-x64 and tools/darwin-arm64, and
+// runs the one of the Mac it runs on (src/paths.ts). Both slices are built on an Intel Mac, the arm64
+// one cross-compiled; `--arch x64` or `--arch arm64` builds one slice and leaves the other alone. The
+// x64 slice needs nasm to build. The release workflow runs it on Windows and macOS. `--from-system`
+// instead links the tools found on this machine, for packaging tests on Linux.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -47,6 +49,9 @@ export const PINNED_SOURCE = {
 
 /** macOS version the tools are built for (Electron's minimum). */
 const MACOS_TARGET = '12.0';
+
+/** The architectures of the universal Mac app, as Node names them; each gets a slice tools/darwin-<arch>. */
+const MAC_ARCHS = ['x64', 'arm64'];
 
 function find(dir, name) {
   for (const entry of readdirSync(dir)) {
@@ -91,15 +96,21 @@ async function fetchZip(name, pin) {
   return out;
 }
 
-/** The headless shell that matches the bundled playwright-core, copied to tools/chromium. */
-function fetchChromium(binary) {
-  const pwCache = join(vendor, 'downloads', 'playwright');
+/**
+ * The headless shell that matches the bundled playwright-core, copied to `dest`. `hostPlatform` makes
+ * Playwright fetch the build of another Mac than this one: its mac-arm64 build on an Intel Mac. Each
+ * architecture installs into a cache folder of its own, since both use the same folder name.
+ */
+function fetchChromium(binary, dest, cache = 'playwright', hostPlatform = undefined) {
+  const pwCache = join(vendor, 'downloads', cache);
   const require = createRequire(join(root, 'package.json'));
   const pwCli = join(dirname(require.resolve('playwright-core/package.json')), 'cli.js');
-  execFileSync(process.execPath, [pwCli, 'install', 'chromium-headless-shell'], { stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: pwCache } });
+  const env = { ...process.env, PLAYWRIGHT_BROWSERS_PATH: pwCache };
+  if (hostPlatform) env.PLAYWRIGHT_HOST_PLATFORM_OVERRIDE = hostPlatform;
+  execFileSync(process.execPath, [pwCli, 'install', 'chromium-headless-shell'], { stdio: 'inherit', env });
   const shell = find(pwCache, binary);
   if (!shell) throw new Error(`${binary} not found after the Playwright install`);
-  cpSync(dirname(shell), join(tools, 'chromium'), { recursive: true, verbatimSymlinks: true });
+  cpSync(dirname(shell), dest, { recursive: true, verbatimSymlinks: true });
 }
 
 async function fetchWindows() {
@@ -119,7 +130,7 @@ async function fetchWindows() {
   if (!cli) throw new Error('whisper-cli.exe not found in the whisper.cpp download');
   cpSync(dirname(cli), join(tools, 'whisper'), { recursive: true });
 
-  fetchChromium('chrome-headless-shell.exe');
+  fetchChromium('chrome-headless-shell.exe', join(tools, 'chromium'));
 
   rmSync(join(vendor, 'downloads'), { recursive: true, force: true });
 }
@@ -140,11 +151,26 @@ function gitAt(repo, commit, dir) {
   if (head !== commit) throw new Error(`${repo}: checked out ${head}, expected ${commit}`);
 }
 
+/** The architectures `lipo -archs` names, by Node's name for them. */
+const LIPO_ARCH = { x64: 'x86_64', arm64: 'arm64' };
+
 /** A tool may only link to macOS itself, never to Homebrew or other libraries on the build machine. */
 function checkSelfContained(binary) {
   const libs = execFileSync('otool', ['-L', binary], { encoding: 'utf8' }).split('\n').slice(1).map((l) => l.trim().split(' ')[0]).filter(Boolean);
   const foreign = libs.filter((l) => !l.startsWith('/usr/lib/') && !l.startsWith('/System/'));
   if (foreign.length) throw new Error(`${binary} links to libraries that are not part of macOS: ${foreign.join(', ')}`);
+}
+
+/** A tool of the `arch` slice is built for that architecture only (read from the file, so it holds for a cross-compiled one). */
+function checkArch(binary, arch) {
+  const archs = execFileSync('lipo', ['-archs', binary], { encoding: 'utf8' }).trim();
+  if (archs !== LIPO_ARCH[arch]) throw new Error(`${binary} is built for ${archs}, not ${LIPO_ARCH[arch]}`);
+}
+
+/** whisper-cli runs on the GPU (Metal) and uses Accelerate for its matrix work; both are macOS frameworks. */
+function checkFrameworks(binary, frameworks) {
+  const libs = execFileSync('otool', ['-L', binary], { encoding: 'utf8' });
+  for (const f of frameworks) if (!libs.includes(`/${f}.framework/`)) throw new Error(`${binary} is built without ${f}`);
 }
 
 /**
@@ -153,26 +179,37 @@ function checkSelfContained(binary) {
  * the configured build. Read from the configure output, not by running the binary, so this also
  * holds for a build made for another architecture.
  */
-function checkVideoToolbox(ffSource) {
+function checkVideoToolbox(ffSource, arch) {
   const config = ['config_components.h', 'config.h'].map((f) => join(ffSource, f)).filter((f) => existsSync(f)).map((f) => readFileSync(f, 'utf8')).join('\n');
-  if (!/^#define CONFIG_H264_VIDEOTOOLBOX_ENCODER 1$/m.test(config)) throw new Error('FFmpeg was configured without the h264_videotoolbox encoder: check --enable-videotoolbox and the macOS SDK');
-  console.log('FFmpeg: h264_videotoolbox encoder enabled');
+  if (!/^#define CONFIG_H264_VIDEOTOOLBOX_ENCODER 1$/m.test(config)) throw new Error(`FFmpeg (${arch}) was configured without the h264_videotoolbox encoder: check --enable-videotoolbox and the macOS SDK`);
+  console.log(`FFmpeg (${arch}): h264_videotoolbox encoder enabled`);
 }
 
-async function fetchMac() {
-  if (process.arch !== 'x64') throw new Error('The macOS tools are built for Intel (x86_64), the architecture of the Mac app: run on an Intel Mac.');
-  rmSync(tools, { recursive: true, force: true });
-  const work = join(vendor, 'downloads', 'build');
+/**
+ * Build the tools of one slice, tools/darwin-<arch>, on an Intel Mac. The x64 slice is built natively,
+ * as before; the arm64 slice is cross-compiled with -arch arm64 (x264, FFmpeg) and
+ * CMAKE_OSX_ARCHITECTURES=arm64 (whisper.cpp), and gets Playwright's mac-arm64 headless shell.
+ */
+async function buildMacSlice(arch) {
+  const cross = arch === 'arm64';
+  const slice = join(tools, `darwin-${arch}`);
+  rmSync(slice, { recursive: true, force: true });
+  const work = join(vendor, 'downloads', `build-${arch}`);
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });
   const prefix = join(work, 'prefix');
   const jobs = String(Math.max(2, Number(execFileSync('sysctl', ['-n', 'hw.ncpu'], { encoding: 'utf8' }).trim()) || 2));
   const env = { MACOSX_DEPLOYMENT_TARGET: MACOS_TARGET, PKG_CONFIG_PATH: join(prefix, 'lib', 'pkgconfig') };
+  const archFlag = cross ? ' -arch arm64' : '';
 
   // x264, static, for FFmpeg's libx264 encoder
   const x264 = join(work, 'x264');
   gitAt(PINNED_SOURCE.x264.repo, PINNED_SOURCE.x264.commit, x264);
-  run('./configure', [`--prefix=${prefix}`, '--enable-static', '--enable-pic', '--disable-cli', '--disable-opencl'], x264, env);
+  run('./configure', [
+    `--prefix=${prefix}`, '--enable-static', '--enable-pic', '--disable-cli', '--disable-opencl',
+    // arm64: its NEON code is assembled by clang, so the assembler gets -arch too
+    ...(cross ? ['--host=aarch64-apple-darwin', `--extra-cflags=-arch arm64 -mmacosx-version-min=${MACOS_TARGET}`, `--extra-asflags=-arch arm64 -mmacosx-version-min=${MACOS_TARGET}`, `--extra-ldflags=-arch arm64 -mmacosx-version-min=${MACOS_TARGET}`] : []),
+  ], x264, env);
   run('make', [`-j${jobs}`], x264, env);
   run('make', ['install'], x264, env);
 
@@ -185,8 +222,9 @@ async function fetchMac() {
   const ff = join(work, `ffmpeg-${PINNED_SOURCE.ffmpeg.version}`);
   run('./configure', [
     `--prefix=${prefix}`, '--pkg-config-flags=--static',
-    `--extra-cflags=-I${join(prefix, 'include')} -mmacosx-version-min=${MACOS_TARGET}`,
-    `--extra-ldflags=-L${join(prefix, 'lib')} -mmacosx-version-min=${MACOS_TARGET}`,
+    ...(cross ? ['--enable-cross-compile', '--arch=arm64', '--target-os=darwin'] : []),
+    `--extra-cflags=-I${join(prefix, 'include')} -mmacosx-version-min=${MACOS_TARGET}${archFlag}`,
+    `--extra-ldflags=-L${join(prefix, 'lib')} -mmacosx-version-min=${MACOS_TARGET}${archFlag}`,
     '--enable-gpl', '--enable-libx264', '--disable-autodetect',
     '--enable-zlib', '--enable-bzlib', '--enable-videotoolbox', '--enable-audiotoolbox',
     // no iconv: only subtitle charset conversion uses it, and on macOS it needs libiconv linked in
@@ -194,41 +232,63 @@ async function fetchMac() {
     '--disable-doc', '--disable-ffplay', '--disable-debug',
   ], ff, env);
   run('make', [`-j${jobs}`], ff, env);
-  checkVideoToolbox(ff);
-  mkdirSync(join(tools, 'ffmpeg'), { recursive: true });
+  checkVideoToolbox(ff, arch);
+  mkdirSync(join(slice, 'ffmpeg'), { recursive: true });
   for (const f of ['ffmpeg', 'ffprobe']) {
-    cpSync(join(ff, f), join(tools, 'ffmpeg', f));
-    checkSelfContained(join(tools, 'ffmpeg', f));
+    cpSync(join(ff, f), join(slice, 'ffmpeg', f));
+    checkArch(join(slice, 'ffmpeg', f), arch);
+    checkSelfContained(join(slice, 'ffmpeg', f));
   }
-  cpSync(join(ff, 'COPYING.GPLv2'), join(tools, 'ffmpeg', 'LICENSE.txt'));
-  cpSync(join(x264, 'COPYING'), join(tools, 'ffmpeg', 'LICENSE-x264.txt'));
-  writeFileSync(join(tools, 'ffmpeg', 'SOURCE.txt'), `FFmpeg ${PINNED_SOURCE.ffmpeg.version} with x264 (${PINNED_SOURCE.x264.commit}), GPL, built for Lynk Motion.\nSource code: ${PINNED_SOURCE.ffmpeg.url} and ${PINNED_SOURCE.x264.repo}\n`);
+  cpSync(join(ff, 'COPYING.GPLv2'), join(slice, 'ffmpeg', 'LICENSE.txt'));
+  cpSync(join(x264, 'COPYING'), join(slice, 'ffmpeg', 'LICENSE-x264.txt'));
+  writeFileSync(join(slice, 'ffmpeg', 'SOURCE.txt'), `FFmpeg ${PINNED_SOURCE.ffmpeg.version} with x264 (${PINNED_SOURCE.x264.commit}), GPL, built for Lynk Motion (${LIPO_ARCH[arch]}).\nSource code: ${PINNED_SOURCE.ffmpeg.url} and ${PINNED_SOURCE.x264.repo}\n`);
 
-  // whisper.cpp: whisper-cli, static, with Metal (GPU) and Accelerate. CPU code up to SSE4.2 only:
-  // Rosetta 2 runs AVX only from macOS 15 on, and Apple Silicon Macs run this build through Rosetta.
+  // whisper.cpp: whisper-cli, static, with Metal (GPU) and Accelerate. arm64 uses NEON. x64: CPU code
+  // up to SSE4.2 only, so it runs on every Intel Mac with macOS 12 and under Rosetta 2, which runs AVX
+  // only from macOS 15 on.
   const wh = join(work, 'whisper.cpp');
   gitAt(PINNED_SOURCE.whisper.repo, PINNED_SOURCE.whisper.commit, wh);
   run('cmake', [
     '-S', '.', '-B', 'build', '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_SHARED_LIBS=OFF',
-    '-DCMAKE_OSX_ARCHITECTURES=x86_64', `-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOS_TARGET}`,
-    '-DGGML_NATIVE=OFF', '-DGGML_SSE42=ON', '-DGGML_AVX=OFF', '-DGGML_AVX2=OFF', '-DGGML_AVX512=OFF', '-DGGML_FMA=OFF', '-DGGML_F16C=OFF', '-DGGML_BMI2=OFF',
-    '-DGGML_OPENMP=OFF', '-DGGML_METAL=ON', '-DGGML_METAL_EMBED_LIBRARY=ON',
+    `-DCMAKE_OSX_ARCHITECTURES=${LIPO_ARCH[arch]}`, `-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOS_TARGET}`,
+    '-DGGML_NATIVE=OFF',
+    ...(cross ? [] : ['-DGGML_SSE42=ON', '-DGGML_AVX=OFF', '-DGGML_AVX2=OFF', '-DGGML_AVX512=OFF', '-DGGML_FMA=OFF', '-DGGML_F16C=OFF', '-DGGML_BMI2=OFF']),
+    '-DGGML_OPENMP=OFF', '-DGGML_METAL=ON', '-DGGML_METAL_EMBED_LIBRARY=ON', '-DGGML_ACCELERATE=ON',
     '-DWHISPER_BUILD_TESTS=OFF', '-DWHISPER_BUILD_SERVER=OFF', '-DWHISPER_SDL2=OFF',
   ], wh, env);
   run('cmake', ['--build', 'build', '--config', 'Release', '-j', jobs, '--target', 'whisper-cli'], wh, env);
   const cli = join(wh, 'build', 'bin', 'whisper-cli');
   if (!existsSync(cli)) throw new Error('whisper-cli not found after the whisper.cpp build');
-  mkdirSync(join(tools, 'whisper'), { recursive: true });
-  cpSync(cli, join(tools, 'whisper', 'whisper-cli'));
-  checkSelfContained(join(tools, 'whisper', 'whisper-cli'));
-  cpSync(join(wh, 'LICENSE'), join(tools, 'whisper', 'LICENSE.txt'));
+  mkdirSync(join(slice, 'whisper'), { recursive: true });
+  cpSync(cli, join(slice, 'whisper', 'whisper-cli'));
+  checkArch(join(slice, 'whisper', 'whisper-cli'), arch);
+  checkSelfContained(join(slice, 'whisper', 'whisper-cli'));
+  checkFrameworks(join(slice, 'whisper', 'whisper-cli'), ['Metal', 'Accelerate']);
+  cpSync(join(wh, 'LICENSE'), join(slice, 'whisper', 'LICENSE.txt'));
 
-  fetchChromium('chrome-headless-shell');
+  // Playwright's mac-x64 or mac-arm64 build (mac15 and later share one build per architecture)
+  fetchChromium('chrome-headless-shell', join(slice, 'chromium'), `playwright-${arch}`, cross ? 'mac15-arm64' : 'mac15');
+  checkArch(join(slice, 'chromium', 'chrome-headless-shell'), arch);
 
-  rmSync(join(vendor, 'downloads'), { recursive: true, force: true });
+  rmSync(work, { recursive: true, force: true });
+  rmSync(join(vendor, 'downloads', `playwright-${arch}`), { recursive: true, force: true });
 }
 
-/** Link the tools on this machine into vendor/tools (Linux packaging tests). */
+/** Build the slices asked for with --arch, or both. */
+async function fetchMac() {
+  if (process.arch !== 'x64') throw new Error('The macOS tools are built on an Intel Mac: the x64 slice natively, the arm64 slice cross-compiled.');
+  const i = process.argv.indexOf('--arch');
+  const archs = i > 0 ? [process.argv[i + 1]] : MAC_ARCHS;
+  for (const arch of archs) if (!MAC_ARCHS.includes(arch)) throw new Error(`--arch ${arch}: use ${MAC_ARCHS.join(' or ')}`);
+  // tools of the one-slice Intel app (tools/ffmpeg, ...) would ship in the universal app as well
+  for (const old of ['ffmpeg', 'chromium', 'whisper']) rmSync(join(tools, old), { recursive: true, force: true });
+  for (const arch of archs) await buildMacSlice(arch);
+}
+
+/**
+ * Link the tools on this machine into vendor/tools (Linux packaging tests). On a Mac the app looks in
+ * tools/darwin-<arch> only, so it uses these tools from the system anyway.
+ */
 function linkSystem() {
   rmSync(tools, { recursive: true, force: true });
   const which = (bin) => execFileSync('sh', ['-c', `command -v ${bin}`], { encoding: 'utf8' }).trim();

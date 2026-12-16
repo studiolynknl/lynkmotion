@@ -6,8 +6,8 @@ const whatsapp = { maxLongSide: 1280, maxFps: 30, audioKbps: 128, targetSizeMB: 
 const balanced = { maxrateKbps: 8000 };
 
 describe('export plan', () => {
-  it('lists the six platforms of the dialog in their order', () => {
-    expect(EXPORT_PLATFORMS).toEqual(['tiktok', 'instagram-reels', 'youtube-shorts', 'instagram-feed', 'whatsapp', 'custom']);
+  it('lists the nine platforms of the dialog in the order of R3-07, as engine preset ids', () => {
+    expect(EXPORT_PLATFORMS).toEqual(['tiktok', 'instagram-reels', 'youtube-shorts', 'instagram-feed', 'youtube', 'linkedin', 'x', 'whatsapp', 'custom']);
   });
 
   it('works out size, frame rate, frames and an estimate from the bitrate cap', () => {

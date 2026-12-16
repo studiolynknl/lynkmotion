@@ -12,7 +12,19 @@ export interface ContextOptions {
   words?: boolean;
   /** Include the catalogue of presets/templates (default true). */
   catalogue?: boolean;
+  /** Only the spoken text and silences from this time on (seconds on the timeline). */
+  from?: number;
+  /** Only the spoken text and silences before this time (seconds on the timeline). */
+  to?: number;
+  /**
+   * The most characters the context may hold. When it would be longer, the spoken text stops at a
+   * sentence (or a word) and one line says what was left out and how to ask for it with a range.
+   */
+  maxChars?: number;
 }
+
+/** One line of the spoken text, with the timeline time it starts at. */
+interface SpokenLine { text: string; start: number }
 
 const s2 = (n: number) => n.toFixed(2);
 
@@ -170,24 +182,37 @@ export function generateContext(
     }
   });
 
-  const words = timelineWords(project, transcripts);
-  if (words.length) {
+  const from = opts.from ?? -Infinity;
+  const to = opts.to ?? Infinity;
+  const ranged = opts.from !== undefined || opts.to !== undefined;
+  const all = timelineWords(project, transcripts);
+  const words = ranged ? all.filter((w) => w.start >= from && w.start < to) : all;
+  // the spoken text is kept apart, so it can stop where maxChars says (see the end)
+  const head = L.splice(0);
+  let spoken: SpokenLine[] = [];
+  let unit = 'sentences';
+  if (words.length || (ranged && all.length)) {
     L.push('', '## Spoken text on the timeline');
+    if (ranged) L.push(`(only from ${s2(Math.max(0, from))}${Number.isFinite(to) ? ` to ${s2(to)}` : ''})`);
     if (opts.words) {
+      unit = 'words';
       L.push('word-id start text');
-      for (const w of words) L.push(`${w.id} ${s2(w.start)} ${w.text}`);
+      spoken = words.map((w) => ({ text: `${w.id} ${s2(w.start)} ${w.text}`, start: w.start }));
     } else {
       L.push('[start–end] (first…last word id) sentence');
-      for (const s of groupSentences(words)) {
-        L.push(`[${s2(s[0].start)}–${s2(s[s.length - 1].end)}] (${s[0].id}…${s[s.length - 1].id}) ${s.map((w) => w.text).join(' ')}`);
-      }
-      L.push('(Use `words: true` / `lynk context --words` for every word id.)');
+      spoken = groupSentences(words).map((s) => ({
+        text: `[${s2(s[0].start)}–${s2(s[s.length - 1].end)}] (${s[0].id}…${s[s.length - 1].id}) ${s.map((w) => w.text).join(' ')}`,
+        start: s[0].start,
+      }));
     }
   } else if (project.media.some((m) => m.probe.hasAudio)) {
     L.push('', '## Spoken text', 'No transcript yet: run `lynk transcribe` (MCP: transcribe) to enable captions and text-based cuts.');
   }
+  const spokenHead = L.splice(0);
+  if (spoken.length && !opts.words) L.push('(Use `words: true` / `lynk context --words` for every word id.)');
+  const spokenFoot = L.splice(0);
 
-  const silences = timelineSilences(project, analysis, 0.4);
+  const silences = timelineSilences(project, analysis, 0.4).filter((s) => !ranged || (s.end > from && s.start < to));
   if (silences.length) {
     L.push('', `## Silences on the timeline (≥ 0.4s): ${silences.length}`);
     L.push(silences.map((s) => `${s2(s.start)}–${s2(s.end)}`).join(', '));
@@ -214,5 +239,24 @@ export function generateContext(
     L.push(`- 3D scenes: ${Object.keys(BUILTIN_SCENES).join(', ')}`);
     L.push(`- fonts: ${FONT_FAMILIES.join(', ')}`);
   }
-  return L.join('\n');
+  const tail = L;
+  const join = (lines: string[]) => [...head, ...spokenHead, ...lines, ...spokenFoot, ...tail].join('\n');
+  const full = join(spoken.map((l) => l.text));
+  // without spoken text there is nothing to shorten, and no sentences to point to
+  if (opts.maxChars === undefined || full.length <= opts.maxChars || !spoken.length) return full;
+
+  // Too long: as many lines of the spoken text as fit, then where the rest starts and how to ask for it.
+  const left = (n: number) => {
+    const at = spoken[spoken.length - n].start;
+    return `(… ${n} more ${unit} from ${toClock(at)} (${s2(at)} s) left out: ask with a range, from: ${s2(at)}.)`;
+  };
+  let room = opts.maxChars - join([]).length;
+  const kept: string[] = [];
+  for (const [i, l] of spoken.entries()) {
+    // each line costs its text and a newline; the note after it must still fit
+    if (room - (l.text.length + 1) < left(spoken.length - i).length + 1) break;
+    kept.push(l.text);
+    room -= l.text.length + 1;
+  }
+  return join([...kept, left(spoken.length - kept.length)]);
 }

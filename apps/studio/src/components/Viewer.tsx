@@ -95,7 +95,10 @@ function dragStartFor(project: Project, clip: VisualClip, t: number, corners: re
   return { x: v('x'), y: v('y'), scale: v('scale'), scaleX: v('scaleX'), scaleY: v('scaleY'), rotation: v('rotation'), anchorX: clip.transform.anchorX, anchorY: clip.transform.anchorY, w, h };
 }
 
-export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | null) => void } = {}) {
+/** Where the fitted video sits in the viewer, from the viewer's top: the inspector takes the same top and height (round 3 section 3.6). */
+export interface VideoFit { top: number; height: number }
+
+export function Viewer({ onCanvas, onFit }: { onCanvas?: (canvas: HTMLCanvasElement | null) => void; onFit?: (fit: VideoFit | null) => void } = {}) {
   const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const analysis = useStudio((s) => s.analysis);
@@ -144,6 +147,16 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
   const view = zoom === 'fit' ? { x: 0, y: 0 } : pan;
   const frameLeft = (stage.w - box.w) / 2 + view.x;
   const frameTop = (stage.h - box.h) / 2 + view.y;
+  /** The fitted frame's top and height in the stage, also while zoomed in: the inspector follows the fit, not the zoom. */
+  const fitH = Math.max(1, Math.floor(H * fitK));
+  const fitTop = (stage.h - fitH) / 2;
+  const onFitRef = useRef(onFit);
+  onFitRef.current = onFit;
+  useLayoutEffect(() => {
+    const el = wrapRef.current;
+    onFitRef.current?.(measured && el ? { top: el.offsetTop + fitTop, height: fitH } : null);
+  }, [measured, fitTop, fitH]);
+  useLayoutEffect(() => () => onFitRef.current?.(null), []);
   // Read by the wheel listener, which is registered once.
   // The scale the frame is drawn at, per axis (the fitted frame is rounded to whole pixels).
   const zx = box.w / W;

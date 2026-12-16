@@ -201,6 +201,8 @@ export class ProjectStore extends EventEmitter {
   private undoAt = -1;
   private watcher: FSWatcher | null = null;
   private cacheWatcher: FSWatcher | null = null;
+  private transcriptsWatcher: FSWatcher | null = null;
+  private transcriptTimers = new Map<string, NodeJS.Timeout>();
   /** Transient agent progress. Lives in memory and in .cache/progress.json (so other processes see it), never in project.json. */
   progress: Progress | null = null;
   /** When the progress was last reported (ms since epoch, from the file); 0 if the file has no time; null when there is none. */
@@ -295,8 +297,9 @@ export class ProjectStore extends EventEmitter {
     return 'disk';
   }
 
-  private async loadAll() {
-    const { project, sig } = await this.readProjectFileText();
+  /** Load everything; `read` is a read of project.json already made, so its bytes are the ones loaded. */
+  private async loadAll(read?: { project: Project; sig: FileSig | null }) {
+    const { project, sig } = read ?? await this.readProjectFileText();
     this.project = project;
     this.projectSig = sig;
     this.lastWrittenRevision = this.project.revision;
@@ -369,17 +372,19 @@ export class ProjectStore extends EventEmitter {
   async reloadFromDisk(): Promise<boolean> {
     this.syncProgress();
     if (!existsSync(this.paths.project)) return false;
-    let disk: Project;
-    let text: string;
+    let read: Awaited<ReturnType<ProjectStore['readProjectFileText']>>;
     try {
-      ({ project: disk, text } = await this.readProjectFileText());
+      read = await this.readProjectFileText();
     } catch {
       return false;
     }
+    const disk = read.project;
     if (disk.revision === this.project.revision && JSON.stringify(disk) === JSON.stringify(this.project)) return false;
-    const source = await this.writerOf(text);
+    // the writer of these very bytes: the file is not read a second time, so a newer write by someone
+    // else cannot be loaded under this writer's name
+    const source = await this.writerOf(read.text);
     const prev = { project: this.project, transcripts: this.transcripts };
-    await this.loadAll();
+    await this.loadAll(read);
     // An older file put back (git checkout, an editor) must not go back in revision: clients
     // keep the newest revision they have seen, and shared undo is keyed by revision.
     if (this.project.revision <= prev.project.revision) this.project.revision = prev.project.revision + 1;
@@ -585,6 +590,45 @@ export class ProjectStore extends EventEmitter {
 
   undo(source = 'api') { return this.restore('undo', source); }
   redo(source = 'api') { return this.restore('redo', source); }
+
+  /**
+   * Go back to `revision` in one step: the edits since then are undone together, and one redo step brings
+   * them all back. `from` is the revision the caller saw last (an assistant reply's revisionAfter): when the
+   * project has changed since, someone else edited after it and nothing is undone ('changed-since'), so this
+   * never removes another's edit. 'no-history' when `revision` is no longer in the undo history.
+   */
+  undoTo(revision: number, source: string, from: number): Promise<{ ok: true; revision: number } | { ok: false; code: 'changed-since' | 'no-history' }> {
+    return this.serial(() => this.withLock(async () => {
+      await this.syncFromDiskIfNewer();
+      await this.loadUndoState();
+      if (this.project.revision !== from) return { ok: false as const, code: 'changed-since' as const };
+      const first = this.undoStack.findLastIndex((step) => step.snap.project.revision === revision);
+      if (first < 0) return { ok: false as const, code: 'no-history' as const };
+      const steps = this.undoStack.slice(first);
+      // each transcript as it was before the oldest of these steps that changed it
+      const transcriptsThen: Snapshot['transcripts'] = {};
+      for (const step of steps) {
+        for (const [id, t] of Object.entries(step.snap.transcripts)) if (!(id in transcriptsThen)) transcriptsThen[id] = t;
+      }
+      const ids = Object.keys(transcriptsThen);
+      const now = this.snapshot(ids);
+      this.project = { ...structuredClone(steps[0].snap.project), revision: this.project.revision + 1 };
+      const transcripts = { ...this.transcripts };
+      for (const id of ids) {
+        const t = transcriptsThen[id];
+        if (t) transcripts[id] = t;
+        else delete transcripts[id];
+      }
+      this.transcripts = transcripts;
+      await this.persist(ids, source);
+      this.undoStack.splice(first);
+      this.redoStack.push({ id: newStepId(), snap: now });
+      await this.saveUndoState();
+      await appendFile(this.paths.history, JSON.stringify({ ts: new Date().toISOString(), source, revision: this.project.revision, undoTo: revision }) + '\n');
+      this.emitChange('undo', source, ids);
+      return { ok: true as const, revision: this.project.revision };
+    }));
+  }
   get canUndo() { return this.undoStack.length > 0; }
   get canRedo() { return this.redoStack.length > 0; }
 
@@ -1040,6 +1084,29 @@ export class ProjectStore extends EventEmitter {
     return progress;
   }
 
+  /**
+   * A long tool is still running: report the open plan again, unchanged, so its time moves on and the
+   * studio does not take the silence for a stop. Returns false when there is no open plan.
+   */
+  heartbeat(): boolean {
+    this.syncProgress();
+    const p = this.progress;
+    if (!p || p.done || p.stopped) return false;
+    const { source, ...rest } = p;
+    this.setProgress(rest, source);
+    return true;
+  }
+
+  /** The work ended before the plan was done: the plan ends as stopped, not done. False when no plan is open. */
+  stopProgress(): boolean {
+    this.syncProgress();
+    const p = this.progress;
+    if (!p || p.done || p.stopped) return false;
+    const { source, ...rest } = p;
+    this.setProgress({ ...rest, stopped: true }, source);
+    return true;
+  }
+
   clearProgress(): void {
     if (this.progress === null && !existsSync(this.paths.progress)) return;
     this.progress = null;
@@ -1092,6 +1159,49 @@ export class ProjectStore extends EventEmitter {
     this.cacheWatcher = watch(this.paths.cache, { persistent: false }, (_ev, file) => {
       if (file === 'progress.json') this.syncProgress();
     });
+    // Transcripts are not in project.json either: another process (`lynk transcribe`, MCP) writes them here.
+    mkdirSync(this.paths.transcripts, { recursive: true });
+    this.transcriptsWatcher = watch(this.paths.transcripts, { persistent: false }, (_ev, file) => {
+      const name = file ? basename(String(file)) : '';
+      if (!name.endsWith('.json')) return;
+      const id = name.slice(0, -'.json'.length);
+      clearTimeout(this.transcriptTimers.get(id));
+      this.transcriptTimers.set(id, setTimeout(() => {
+        this.transcriptTimers.delete(id);
+        void this.serial(() => this.reloadTranscript(id));
+      }, 120));
+    });
+    // Windows reports a removed folder as an error; unheard it would end the process
+    this.transcriptsWatcher.on('error', () => { this.transcriptsWatcher?.close(); this.transcriptsWatcher = null; });
+  }
+
+  /** Take a transcript another process wrote (or removed); its own writes are the text it holds and change nothing. */
+  private async reloadTranscript(mediaId: string): Promise<boolean> {
+    if (this.closed) return false;
+    let text: string | null = null;
+    try {
+      text = await readFile(this.paths.transcript(mediaId), 'utf8');
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+    }
+    const held = this.transcripts[mediaId];
+    if (text === null) {
+      if (!held) return false;
+      const { [mediaId]: _gone, ...rest } = this.transcripts;
+      this.transcripts = rest;
+    } else {
+      if (held && transcriptText(held) === text) return false;
+      let t: Transcript;
+      try {
+        t = TranscriptSchema.parse({ ...JSON.parse(text), mediaId });
+      } catch {
+        return false; // half-written or not a transcript: the next write is seen again
+      }
+      if (held && JSON.stringify(held) === JSON.stringify(t)) return false;
+      this.transcripts = { ...this.transcripts, [mediaId]: t };
+    }
+    this.emitChange('reload', 'disk', [mediaId]);
+    return true;
   }
 
   async customFonts(): Promise<{ family: string; file: string }[]> {
@@ -1116,6 +1226,10 @@ export class ProjectStore extends EventEmitter {
     this.watcher = null;
     this.cacheWatcher?.close();
     this.cacheWatcher = null;
+    this.transcriptsWatcher?.close();
+    this.transcriptsWatcher = null;
+    for (const t of this.transcriptTimers.values()) clearTimeout(t);
+    this.transcriptTimers.clear();
     this.removeAllListeners();
     return Promise.allSettled([pages, ...this.runningAnalyses, ...this.faceJobs.values()]).then(() => undefined);
   }

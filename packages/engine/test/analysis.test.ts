@@ -4,9 +4,9 @@
  */
 import * as childProcess from 'node:child_process';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type { MediaAsset } from '@lynkmotion/core';
 import {
   analyzeMedia, audioGraph, detectScenes, detectSilences, makeFilmstrip, measureLoudness, parseSceneLog, parseSilenceLog, probe, waveformPeaks,
@@ -42,6 +42,11 @@ await vi.hoisted(async () => {
 });
 
 afterEach(() => { vi.mocked(childProcess.spawn).mockClear(); });
+// the wrapper's folder goes with the file's tests, as tempDir()'s do
+afterAll(() => {
+  const wrapper = process.env.LYNK_FFMPEG;
+  if (wrapper && basename(dirname(wrapper)).startsWith('lynk-ffwrap-') && process.env.LYNK_KEEP_TEST_DIRS !== '1') rmSync(dirname(wrapper), { recursive: true, force: true });
+});
 
 async function assetOf(file: string): Promise<MediaAsset> {
   const { kind, ...p } = await probe(file);

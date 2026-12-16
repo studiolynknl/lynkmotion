@@ -8,13 +8,15 @@ A project is a folder. `project.json` holds the whole edit: settings, media, tra
 
 ### The loop
 
-1. **Read.** `get_context` (CLI: `lynk context <dir>`) returns a compact Markdown view: media, tracks and clips with ids and times, the spoken text as sentences with word-id ranges, silences, and the catalogue of presets, templates, fonts and scenes. Pass `words: true` (`--words`) when you need every word id for word-level cuts or caption fixes.
+1. **Read.** `get_context` (CLI: `lynk context <dir>`) returns a compact Markdown view: media, tracks and clips with ids and times, the spoken text as sentences with word-id ranges, silences, and the catalogue of presets, templates, fonts and scenes. Pass `words: true` (`--words`) when you need every word id for word-level cuts or caption fixes. On a long project, pass `from` and `to` (`--from`, `--to`) to read the spoken text of one part only.
 2. **Plan** the edit against the brief. The [editing playbook](docs/agents/editing-playbook.md) describes what makes a short social video work and gives worked op batches. Then announce your plan with `report_progress` (`lynk progress <dir> --steps "Cut|Captions|Export" --current 0`) before your first edit, advance `current` after each step, and finish with `done: true` (`--done`). The person sees these steps in the studio.
 3. **Apply** a batch with `apply_ops` (`lynk ops <dir> '<json>'`). A batch is all or nothing and is one undo step. On failure nothing changes, and the error tells you which op failed (`opIndex`), why (`code`), where (`path`) and how to fix it (`hint`). Read the hint, fix that op, and send the batch again.
 4. **Look.** `render_frame` (`lynk frame`) returns a PNG of one moment, drawn by the same renderer as the export. `render_contact_sheet` (`lynk sheet`) shows the whole edit as a grid of frames with timecodes. Check text placement, safe zones and timing before you export.
 5. **Export** with `export` (`lynk export --preset tiktok`). The result reports size, bitrate and warnings, for example an aspect ratio that does not match the platform.
 
 If the person has the studio open, your edits show up there live, and they can undo them.
+
+Every edit records who made it. Edits through MCP carry the source `mcp`, the CLI `cli`, and the person's own edits in the editor `studio`. Lynk Motion also has a chat of its own (Claude or ChatGPT with the person's API key), which runs this same loop with these same tools on the open project; its edits carry the source `assistant`. When you work through MCP, the studio shows your `report_progress` steps next to the video, not in its chat.
 
 ### MCP tools
 
@@ -35,7 +37,7 @@ If the person has the studio open, your edits show up there live, and they can u
 | `list_presets` | `lynk presets`, `lynk providers` | see platforms, quality levels and configured providers |
 | `cutout` | `lynk cutout` | cut a person or product out of an image or video |
 
-Tools that work on a project take an optional `project` folder. Without it, the tools use the folder passed to `lynk mcp <dir>`, or the last project you created.
+Tools that work on a project take a `project` folder. **Ask the person which project to edit before you start**, and pass its folder with every call. When `lynk mcp` runs without a folder (the config the studio's Connect dialog copies), a tool called without `project` changes nothing: it refuses and names the project open in the studio, for example "Ask the person which project to edit. Open in the studio: Mijn tuin (/Users/an/Mijn tuin). Then pass project: '/Users/an/Mijn tuin'". `get_context` without `project` lists the project open in the studio and the recent projects, so you can ask "Shall I edit Mijn tuin?". Without `project`, the tools use only the folder passed to `lynk mcp <dir>`, or the last project you created with `create_project`.
 
 ### Rules of the format
 
@@ -73,8 +75,9 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The short version:
 - `packages/core` is pure TypeScript with no Node or DOM APIs: schema, ops, captions, transcript mapping, context and reference. Every op lives in `packages/core/src/ops/` and must have tests in `packages/core/test/ops.test.ts`.
 - `packages/renderer` draws frames. Preview and export use the same code, so a change shows up in both.
 - `packages/engine` is the Node side: project store, FFmpeg, analysis, providers, frame server, export.
-- `apps/cli` has the CLI, the studio server and the MCP server. All three call the shared actions in `apps/cli/src/actions.ts`; add a capability there and expose it in all three.
-- `apps/studio` is the React editor. UI strings live in `apps/studio/src/strings.ts`.
+- `apps/cli` has the CLI, the studio server and the MCP server. All three call the shared actions in `apps/cli/src/actions.ts`; add a capability there and expose it in all three. The MCP tools live in one table, `apps/cli/src/tools.ts`, which the in-app assistant (`apps/cli/src/assistant/`) uses too, without `create_project`.
+- Every edit says who made it: `studio` (the editor), `cli`, `mcp`, `assistant` (the in-app chat) or `import`. The studio server's `/api/ops` refuses a batch without a `source` rather than assuming `studio`; the studio uses the source to tell an agent's work from hers.
+- `apps/studio` is the React editor. UI strings live in `apps/studio/src/strings/` (`nl.ts` and `en.ts`).
 - `apps/desktop` is the desktop app for Windows and macOS: an Electron window around the studio, with FFmpeg, Chromium and whisper.cpp bundled and updates from GitHub releases. It reuses `apps/cli` and the engine and adds no editing logic of its own. See [docs/desktop.md](docs/desktop.md).
 - After changing the schema, an op or a preset, run `pnpm docs:reference` and commit the result. A test fails when the reference is out of date, when README misses a CLI command, or when this file misses an MCP tool.
 - Write the failing test first. Errors that agents can hit need a `code`, a `path` where it helps, and a `hint` that says how to fix it.

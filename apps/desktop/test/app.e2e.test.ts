@@ -6,10 +6,12 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { _electron, type ElectronApplication, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ProjectStore } from '@lynkmotion/engine';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
+import { headerText, startFakeApi } from '../../cli/test/fake-providers.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const ELECTRON = createRequire(join(ROOT, 'package.json'))('electron') as unknown as string;
@@ -55,8 +57,8 @@ describe('desktop app', () => {
       await first.page.waitForSelector('[data-testid=welcome]');
       expect(await first.page.locator('[data-testid=recent-item]').count()).toBe(0);
       await first.page.click('[data-testid=new-project]');
-      // a new project is empty: it opens on "Klaar voor Claude"
-      await first.page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      // a new project is empty: it opens on "Wat wil je maken?"
+      await first.page.waitForSelector('[data-testid=start-screen]', { timeout: 30_000 });
       expect(existsSync(join(projectDir, 'project.json'))).toBe(true);
       expect(await first.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).toContain('Mijn eerste reel');
       expect(first.errors).toEqual([]);
@@ -71,7 +73,7 @@ describe('desktop app', () => {
       expect(await item.count()).toBe(1);
       expect(await item.textContent()).toContain('Mijn eerste reel');
       await item.click();
-      await second.page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      await second.page.waitForSelector('[data-testid=start-screen]', { timeout: 30_000 });
     } finally {
       await second.app.close();
     }
@@ -238,8 +240,8 @@ async function openRecent(page: Page, userData: string, name: string, timeout = 
   await page.locator('[data-testid=recent-item]', { hasText: name }).click();
   steps.mark('clicked');
   try {
-    await page.waitForSelector('[data-testid=waiting-screen]', { timeout });
-    steps.mark('waiting screen');
+    await page.waitForSelector('[data-testid=start-screen]', { timeout });
+    steps.mark('start screen');
     console.log(`opening ${name}:\n${steps.report(false)}`);
   } catch (e) {
     const shows = await page.evaluate(() => ({
@@ -297,7 +299,7 @@ describe('welcome screen', () => {
       expect(lime).toEqual(['new-project']);
       // the New project card starts a project like the button does
       await page.click('[data-testid=new-project-card]');
-      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      await page.waitForSelector('[data-testid=start-screen]', { timeout: 30_000 });
       expect(existsSync(join(fresh, 'project.json'))).toBe(true);
       expect(errors).toEqual([]);
     } finally {
@@ -365,7 +367,7 @@ describe('settings across projects', () => {
     const { app, page, errors } = await launch(userData, {}, 'nl');
     const open = async (name: string) => {
       await page.locator('[data-testid=recent-item]', { hasText: name }).click();
-      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      await page.waitForSelector('[data-testid=start-screen]', { timeout: 30_000 });
     };
     try {
       await page.waitForSelector('[data-testid=recent-item]');
@@ -405,6 +407,147 @@ describe('settings across projects', () => {
   });
 });
 
+describe('settings on the start screen', () => {
+  /** The key field, by its label (the hint shown in its place has the same label). */
+  const keyField = (dlg: ReturnType<Page['locator']>, label: string) => dlg.getByLabel(label, { exact: true }).and(dlg.locator('input'));
+
+  it('the start screen opens Settings', async () => {
+    // a stand-in for the provider: no real key, no real API
+    const fake = await startFakeApi();
+    const KEY = `sk-proj-${'testkey'.repeat(6)}9b2c`;
+    const dir = await emptyProject('Met sleutel');
+    const userData = withRecent([dir]);
+    const { app, page, errors } = await launch(userData, { LYNK_DESKTOP_TEST_ENDPOINTS: JSON.stringify({ claude: fake.url, chatgpt: fake.url }) }, 'nl');
+    try {
+      // a Linux test machine has no keychain: Electron's in-memory password stands in for it, so safeStorage can encrypt
+      const encryption = await app.evaluate(({ safeStorage }) => {
+        if (process.platform === 'linux' && !safeStorage.isEncryptionAvailable()) safeStorage.setUsePlainTextEncryption(true);
+        return safeStorage.isEncryptionAvailable();
+      });
+      expect(encryption).toBe(true);
+      await page.waitForSelector('[data-testid=recent-item]');
+      const open = page.locator('[data-testid=settings-open]');
+      expect(await open.getAttribute('aria-label')).toBe('Instellingen');
+      await open.click();
+      const dlg = page.locator('[data-testid=settings-dialog]');
+      await dlg.waitFor();
+      expect(await dlg.locator('h2').textContent()).toBe('Instellingen');
+      expect(await dlg.textContent()).toContain('Geldt voor al je projecten.');
+      // from the start screen it opens on AI-assistent, as on R3-01
+      expect(await dlg.getByRole('tab', { name: 'AI-assistent' }).getAttribute('aria-selected')).toBe('true');
+
+      // the assistant's calls answer this page: choose ChatGPT, save a key, see it work
+      await dlg.getByRole('radio', { name: /ChatGPT/ }).click();
+      await keyField(dlg, 'Sleutel van OpenAI').fill(KEY);
+      await dlg.getByRole('button', { name: 'Bewaren' }).click();
+      await dlg.locator('[data-testid=settings-key-status]', { hasText: 'Werkt. Bewaard op deze computer.' }).waitFor({ timeout: 40_000 });
+      expect(await dlg.locator('[data-testid=settings-key-hint]').textContent()).toBe('sk-proj-••••••••••9b2c');
+      expect(await page.content()).not.toContain(KEY);
+      expect(await page.evaluate(() => JSON.stringify({ ...localStorage }))).not.toContain(KEY);
+      // checked with the provider (the fake), with the key; kept encrypted, never as text
+      expect(fake.seen.some((s) => headerText(s).includes(KEY))).toBe(true);
+      const saved = readFileSync(join(userData, 'settings.json'), 'utf8');
+      expect(saved).not.toContain(KEY);
+      expect(JSON.parse(saved).assistant.provider).toBe('chatgpt');
+      expect(JSON.parse(saved).keys.chatgpt).toBeTruthy();
+
+      // Waar vind ik mijn sleutel?: the provider's own page, in the system browser
+      await app.evaluate(({ shell }) => {
+        const g = globalThis as unknown as { opened: string[] };
+        g.opened = [];
+        shell.openExternal = (async (url: string) => { g.opened.push(url); }) as typeof shell.openExternal;
+      });
+      await dlg.getByRole('link', { name: 'Waar vind ik mijn sleutel?' }).click();
+      await expect.poll(() => app.evaluate(() => (globalThis as unknown as { opened: string[] }).opened)).toEqual(['https://platform.openai.com/api-keys']);
+      // main opens only those two pages, whatever a page asks for
+      expect(await page.evaluate(() => (window as unknown as { lynkDesktop: { openKeyPage(p: string): Promise<boolean> } }).lynkDesktop.openKeyPage('https://example.com'))).toBe(false);
+      expect(await app.evaluate(() => (globalThis as unknown as { opened: string[] }).opened)).toEqual(['https://platform.openai.com/api-keys']);
+      expect(page.url()).toMatch(/^file:/);
+
+      // Algemeen: the same settings as in a project, automatic updates included
+      await dlg.getByRole('tab', { name: 'Algemeen' }).click();
+      expect(await dlg.getByRole('switch', { name: 'Automatisch bijwerken' }).isVisible()).toBe(true);
+
+      // Koppelen opens the connect dialog, with the app's own MCP config
+      await dlg.getByRole('tab', { name: 'AI-assistent' }).click();
+      await dlg.locator('[data-testid=settings-connect]').click();
+      const connect = page.locator('[data-testid=connect-dialog]');
+      await connect.waitFor();
+      await expect.poll(() => page.inputValue('[data-testid=connect-config]')).not.toBe('');
+      expect(JSON.parse(await page.inputValue('[data-testid=connect-config]')).mcpServers.lynkmotion.args.at(-1)).toBe('mcp');
+      await page.keyboard.press('Escape');
+      await connect.waitFor({ state: 'detached' });
+      expect(await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe('settings-open');
+
+      // English, chosen here: the start screen speaks it once Settings closes
+      await open.click();
+      await dlg.waitFor();
+      await dlg.getByRole('tab', { name: 'Algemeen' }).click();
+      await dlg.getByRole('radio', { name: 'English' }).click();
+      expect(await dlg.locator('h2').textContent()).toBe('Settings');
+      await page.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'detached' });
+      await expect.poll(() => page.textContent('h1')).toBe('Your projects');
+      expect(await open.getAttribute('aria-label')).toBe('Settings');
+
+      // a project's studio sees the same provider and key: they apply to every project
+      await openRecent(page, userData, 'Met sleutel');
+      await page.click('[data-testid=settings-open]');
+      await dlg.waitFor();
+      await dlg.getByRole('tab', { name: 'AI assistant' }).click();
+      await dlg.locator('[data-testid=settings-key-hint]', { hasText: 'sk-proj-••••••••••9b2c' }).waitFor();
+      expect(await dlg.getByRole('radio', { name: /ChatGPT/ }).getAttribute('aria-checked')).toBe('true');
+
+      // Remove key: main drops it from settings.json, and the status is no key
+      await dlg.getByRole('button', { name: 'Remove key' }).click();
+      await keyField(dlg, 'OpenAI key').waitFor();
+      expect(await dlg.locator('[data-testid=settings-key-hint]').count()).toBe(0);
+      expect(JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf8')).keys.chatgpt).toBeFalsy();
+      const after = await page.evaluate(() => (window as unknown as { lynkDesktop: { assistant: { get(): Promise<{ status: string; keyHint: string | null }> } } }).lynkDesktop.assistant.get());
+      expect(after).toMatchObject({ status: 'missing', keyHint: null });
+      expect(errors).toEqual([]);
+    } finally {
+      await app.close();
+      await fake.close();
+    }
+  }, 120_000);
+});
+
+describe('IPC trust for Settings', () => {
+  it('only the start screen and the studio get the connect config and the key calls; another file: page gets nothing', async () => {
+    const userData = withRecent([]);
+    const other = join(userData, 'other.html');
+    writeFileSync(other, '<!doctype html><title>other</title><p>other</p>');
+    const { app, page } = await launch(userData, {}, 'nl');
+    type Bridge = { agentConfig(): Promise<unknown>; openKeyPage(p: string): Promise<boolean>; assistant: { get(): Promise<unknown> } };
+    try {
+      await page.waitForSelector('[data-testid=welcome]');
+      // the start screen: its own config for "Andere AI-app koppelen"
+      const mine = await page.evaluate(() => (window as unknown as { lynkDesktop: Bridge }).lynkDesktop.agentConfig()) as { config: { mcpServers: Record<string, unknown> } } | null;
+      expect(mine?.config.mcpServers.lynkmotion).toBeTruthy();
+      // the same bridge in another file: page of the app's own
+      const opened = app.waitForEvent('window');
+      await app.evaluate(({ BrowserWindow }, { url, preload }) => {
+        const w = new BrowserWindow({ show: false, webPreferences: { preload, contextIsolation: true, sandbox: true } });
+        void w.loadURL(url);
+      }, { url: pathToFileURL(other).href, preload: join(ROOT, 'dist', 'preload.cjs') });
+      const stranger = await opened;
+      await stranger.waitForLoadState();
+      expect(stranger.url()).toMatch(/^file:.*other\.html$/);
+      const answers = await stranger.evaluate(async () => {
+        const b = (window as unknown as { lynkDesktop: Bridge }).lynkDesktop;
+        return { config: await b.agentConfig(), keyPage: await b.openKeyPage('claude'), assistant: await b.assistant.get() };
+      });
+      expect(answers.config).toBeNull();
+      expect(answers.keyPage).toBe(false);
+      // nothing about her keys either (the studio reads null as NOT_ALLOWED)
+      expect(answers.assistant).toBeNull();
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
+});
+
 describe('studio server process', () => {
   /**
    * Speed: the window's process does no project work. LYNK_E2E_FACES=1 measures with face detection on,
@@ -424,7 +567,7 @@ describe('studio server process', () => {
       await openRecent(page, userData, 'Lange clip');
       expect(await loopDelay('start')).toBe(true);
       const steps = openTimeline(page, userData);
-      await page.setInputFiles('[data-testid=waiting-file-input]', clip);
+      await page.setInputFiles('[data-testid=start-file-input]', clip);
       steps.mark('clip chosen');
       // imported and analysed: proxy, waveform and filmstrip are made
       await expect.poll(async () => {
@@ -454,8 +597,8 @@ describe('studio server process', () => {
     page.on('request', (r) => { if (r.url().includes('/api/import')) uploads.push(r.url()); });
     try {
       await openRecent(page, userData, 'Op pad');
-      await page.setInputFiles('[data-testid=waiting-file-input]', clip);
-      await page.locator('.drop-added', { hasText: '1 bestand toegevoegd' }).waitFor({ timeout: 30_000 });
+      await page.setInputFiles('[data-testid=start-file-input]', clip);
+      await page.locator('[data-testid=start-added]', { hasText: '1 video toegevoegd' }).waitFor({ timeout: 30_000 });
       const s = await page.evaluate(() => fetch('/api/state').then((r) => r.json())) as { project: { media: { name: string; path: string }[] } };
       expect(s.project.media.map((m) => [m.name, m.path])).toEqual([['Mijn-clip.mp4', 'media/Mijn-clip.mp4']]);
       expect(uploads).toEqual([]);
@@ -523,11 +666,15 @@ describe('studio server process', () => {
 });
 
 /**
- * Screenshot mode, off by default: `LYNK_SCREENSHOTS=1` writes the start screen (canvas screen 01) at
- * 1440x900 and 1280x800 in Dutch and English to docs/screenshots/. The other stages are in the studio e2e.
+ * Screenshot mode, off by default: `LYNK_SCREENSHOTS=1` writes the start screen (canvas screen 01) and
+ * Settings opened from it with a working key (R3-01) at 1440x900 and 1280x800 in Dutch and English to
+ * docs/screenshots/. The key is a test-only one, checked by a fake provider. The other stages are in the
+ * studio e2e.
  */
 describe.runIf(process.env.LYNK_SCREENSHOTS === '1')('screenshots of the start screen (LYNK_SCREENSHOTS=1)', () => {
   const OUT = resolve(ROOT, '..', '..', 'docs', 'screenshots');
+  // a test-only key, ending as on R3-01; the fake provider says it works
+  const SHOT_KEY = `sk-ant-api03-${'shotkey0'.repeat(6)}3f9a`;
   const NAMES = {
     nl: ['Mijn tuin', 'Appeltaart bakken', 'Wandeling Posbank', 'Nieuwe planten'],
     en: ['My garden', 'Apple pie', 'Posbank walk', 'New plants'],
@@ -551,8 +698,13 @@ describe.runIf(process.env.LYNK_SCREENSHOTS === '1')('screenshots of the start s
         (await ProjectStore.init(dir, { name, ...(i === 1 ? { width: 1080, height: 1350 } : {}) })).close();
         others.push(dir);
       }
-      const { app, page } = await launch(withRecent([tuin, ...others]), {}, lang === 'nl' ? 'nl' : 'en-US');
+      const fake = await startFakeApi();
+      const { app, page } = await launch(withRecent([tuin, ...others]), { LYNK_DESKTOP_TEST_ENDPOINTS: JSON.stringify({ claude: fake.url, chatgpt: fake.url }) }, lang === 'nl' ? 'nl' : 'en-US');
       try {
+        // a Linux test machine has no keychain: Electron's in-memory password stands in for it
+        await app.evaluate(({ safeStorage }) => {
+          if (process.platform === 'linux' && !safeStorage.isEncryptionAvailable()) safeStorage.setUsePlainTextEncryption(true);
+        });
         await page.waitForSelector('[data-testid=recent-thumb]');
         for (const [w, h] of [[1440, 900], [1280, 800]] as const) {
           await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h]);
@@ -561,10 +713,28 @@ describe.runIf(process.env.LYNK_SCREENSHOTS === '1')('screenshots of the start s
           await page.mouse.move(w / 2, h - 1);
           await page.waitForTimeout(400);
           await page.screenshot({ path: join(OUT, `01-start-${w}x${h}-${lang}.png`) });
+
+          // R3-01: Settings from the start screen opens on AI-assistent; Claude with a key that works
+          await page.click('[data-testid=settings-open]');
+          const dlg = page.locator('[data-testid=settings-dialog]');
+          await dlg.waitFor();
+          if (await dlg.locator('[data-testid=settings-key-hint]').count() === 0) {
+            await dlg.locator('[data-testid=settings-key-input]').fill(SHOT_KEY);
+            await dlg.locator('[data-testid=settings-key-save]').click();
+          }
+          await dlg.locator('[data-testid=settings-key-hint]').waitFor({ timeout: 40_000 });
+          await dlg.locator('[data-testid=settings-key-status]').waitFor();
+          await page.mouse.move(w / 2, h - 1);
+          await page.waitForTimeout(400);
+          await page.screenshot({ path: join(OUT, `r3-01-instellingen-start-${w}x${h}-${lang}.png`) });
+          // closed with the pointer (Klaar), so the next opening shows no keyboard focus ring
+          await dlg.locator('.btn.primary').click();
+          await dlg.waitFor({ state: 'detached' });
         }
       } finally {
         await app.close();
+        await fake.close();
       }
-    }, 120_000);
+    }, 180_000);
   }
 });

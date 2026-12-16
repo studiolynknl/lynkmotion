@@ -6,7 +6,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createWriteStream, watch, type FSWatcher } from 'node:fs';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -20,7 +20,14 @@ import {
   applyOpsAction, cutoutAction, exportAction, presetsAction, transcribeAction,
   type RenderHost,
 } from './actions.ts';
+import { createChat } from './assistant/chat-store.ts';
+import { isLang } from './assistant/prompt.ts';
 import { clearCurrentProject, writeCurrentProject } from './current.ts';
+import { createProvider } from './assistant/providers.ts';
+import {
+  cleanKey, fileKeyStore, isProviderId, keyHint, memoryKeyStore, passing, PROVIDER_NAMES,
+  type AssistantInfo, type KeyStatus, type KeyStore, type ProviderId,
+} from './assistant/keys.ts';
 
 
 const MAX_UPLOAD = 16 * 1024 ** 3;
@@ -135,10 +142,17 @@ export async function startStudioServer(opts: {
   /** The MCP config the studio's "Claude koppelen" dialog copies; the desktop app passes its own. */
   agentConfig?: () => AgentConfig;
   /**
-   * Where to note the open project for `lynk mcp` without a folder (see current.ts). `lynk studio` and the
-   * desktop app pass it; without it nothing is written.
+   * Where to note the open project, which `lynk mcp` without a folder names when it asks (see
+   * current.ts). `lynk studio` and the desktop app pass it; without it nothing is written.
    */
   currentProjectFile?: string;
+  /**
+   * The in-app assistant's keys and provider. `lynk studio`: keys.json in the user config folder (the
+   * studio sets them through /api/assistant/*). The desktop app: the keys main sent, in memory, set
+   * through main. Started for tests (LYNK_STUDIO_TEST=1) without keys: an empty store, so no test reads
+   * a real key. `endpoints` point the providers elsewhere (tests: a fake API).
+   */
+  assistant?: { keys?: KeyStore; endpoints?: Partial<Record<ProviderId, string>> };
 }): Promise<StudioServer> {
   const host = opts.host ?? '127.0.0.1';
   const store = await ProjectStore.open(opts.dir);
@@ -147,6 +161,29 @@ export async function startStudioServer(opts: {
   const jobs = new Map<string, ExportJob>();
   let renderHost: RenderHost;
   const analyses = fifo(ANALYSIS_CONCURRENCY);
+  // a server started for tests never reads her keys (keys.json or the environment) unless handed some
+  const keys = opts.assistant?.keys ?? (process.env.LYNK_STUDIO_TEST === '1' ? memoryKeyStore() : fileKeyStore());
+  const endpoints = opts.assistant?.endpoints ?? {};
+  /**
+   * What each key's check said, by provider and key (kept in memory only), so a GET does not ask again.
+   * Forgotten when she saves a key or chooses a provider. A refusal (no credit, a bad key) is asked again
+   * on a fresh look (`?fresh=1`: Beginnen, opening Settings), as she may have fixed it at the provider.
+   */
+  const checked = new Map<string, KeyStatus>();
+  const keyStatus = async (id: ProviderId, fresh = false): Promise<KeyStatus> => {
+    const key = keys.key(id);
+    if (!key) return 'missing';
+    const known = checked.get(`${id}\n${key}`);
+    if (known && !(fresh && known !== 'ok')) return known;
+    const status = await createProvider(id, { key, baseURL: endpoints[id] }).check();
+    // a network failure, a rate limit or an overload says nothing lasting about the key: asked again next time
+    if (!passing(status)) checked.set(`${id}\n${key}`, status);
+    return status;
+  };
+  /** The provider (the chosen one by default), its key's status and hint: never the key. */
+  const assistantInfo = async (id: ProviderId = keys.provider(), fresh = false): Promise<AssistantInfo> => (
+    { provider: id, name: PROVIDER_NAMES[id], status: await keyStatus(id, fresh), keyHint: keyHint(keys.key(id)) }
+  );
 
   /**
    * Analyse in the queue. A waiting one shows as analysing in the studio right away, as when all ran at
@@ -220,19 +257,57 @@ export async function startStudioServer(opts: {
   };
   updateScenes(false);
 
-  const state = async () => ({
-    project: store.project,
-    sceneVersions,
-    transcripts: store.transcripts,
-    analysis: store.analysis,
-    analyzing: [...store.analyzing],
-    canUndo: store.canUndo,
-    canRedo: store.canRedo,
-    fonts: (await routes.projectPayload()).fonts,
-    jobs: [...jobs.values()],
-    progress: store.progress,
-    progressAt: store.progressAt,
-  });
+  /**
+   * The studio's own state of this project, in `.cache/studio.json`: whether the chat panel is open. Kept
+   * here rather than in the page, because the desktop app opens each project on a new port, where the
+   * page's storage starts empty. Never a key or chat text.
+   */
+  const uiFile = join(store.paths.cache, 'studio.json');
+  const readUi = async (): Promise<{ chatOpen?: boolean }> => {
+    try {
+      const v = JSON.parse(await readFile(uiFile, 'utf8')) as { chatOpen?: unknown };
+      return typeof v.chatOpen === 'boolean' ? { chatOpen: v.chatOpen } : {};
+    } catch {
+      return {};
+    }
+  };
+  let uiWrites = Promise.resolve();
+  const writeUi = (ui: { chatOpen: boolean }) => {
+    uiWrites = uiWrites.then(async () => {
+      await mkdir(store.paths.cache, { recursive: true });
+      const tmp = `${uiFile}.${process.pid}.tmp`;
+      await writeFile(tmp, JSON.stringify(ui));
+      await rename(tmp, uiFile);
+    }).catch((e) => console.warn(`[lynk] could not keep the studio's state: ${(e as Error).message}`));
+    return uiWrites;
+  };
+
+  /**
+   * The project's state for a page that (re)connects. The awaits come first and every live value is read
+   * after them, in one go: a page's socket gets broadcasts while this is built, and a value read before
+   * an await could be older than an event the page got meanwhile (a reply that ended, an analysis that
+   * finished), which the page would then keep until a reload.
+   */
+  const state = async () => {
+    const { fonts } = await routes.projectPayload();
+    const ui = await readUi();
+    return {
+      project: store.project,
+      sceneVersions,
+      transcripts: store.transcripts,
+      analysis: store.analysis,
+      analyzing: [...store.analyzing],
+      canUndo: store.canUndo,
+      canRedo: store.canRedo,
+      fonts,
+      jobs: [...jobs.values()],
+      progress: store.progress,
+      progressAt: store.progressAt,
+      // a reply of the in-app assistant runs: the studio shows the working stage (also after a reload)
+      chatRunning: chat.running(),
+      ui,
+    };
+  };
 
   const onChange = (ev: ChangeEvent) => {
     const transcripts: Record<string, unknown> = {};
@@ -248,6 +323,17 @@ export async function startStudioServer(opts: {
   store.on('analysis', onAnalysis);
   const onProgress = (ev: { progress: unknown; at: number }) => broadcast({ type: 'progress', progress: ev.progress, at: ev.at });
   store.on('progress', onProgress);
+
+  // The in-app assistant's conversation for this project; its replies run here, never in the page.
+  const chat = createChat({
+    store,
+    provider: () => {
+      const id = keys.provider();
+      return createProvider(id, { key: keys.key(id), baseURL: endpoints[id] });
+    },
+    broadcast: (event) => broadcast({ type: 'chat', event }),
+    host: () => renderHost,
+  });
 
   // The e2e tests start the server with LYNK_STUDIO_TEST=1: the hello then offers the page its test hook
   // (?lynk-test, see the studio's store). Read only here, so no other server ever offers it.
@@ -289,8 +375,13 @@ export async function startStudioServer(opts: {
       return true;
     }
     if (post && path === '/api/ops') {
-      const body = await jsonBody<{ ops?: unknown; source?: string }>(req);
-      const r = await applyOpsAction(store, body.ops ?? body, body.source ?? 'studio');
+      const body = await jsonBody<{ ops?: unknown; source?: unknown }>(req);
+      // who edits decides how the studio shows it (her own edit, or an agent's): never guessed
+      if (typeof body.source !== 'string' || !body.source.trim()) {
+        sendJson(res, 400, { ok: false, error: { code: 'NO_SOURCE', message: 'The edit does not say who made it.', hint: 'Send "source" with the ops: "studio" for the editor, or the name of the tool that edits (for example "cli").' } });
+        return true;
+      }
+      const r = await applyOpsAction(store, body.ops ?? body, body.source);
       // the revision only: the project reaches every client once, in the 'change' broadcast
       sendJson(res, r.ok ? 200 : 422, r);
       return true;
@@ -336,6 +427,78 @@ export async function startStudioServer(opts: {
     }
     if (req.method === 'GET' && path === '/api/presets') {
       sendJson(res, 200, presetsAction());
+      return true;
+    }
+    if (req.method === 'GET' && path === '/api/assistant') {
+      sendJson(res, 200, await assistantInfo(undefined, new URL(req.url ?? '/', 'http://local').searchParams.get('fresh') === '1'));
+      return true;
+    }
+    if (post && (path === '/api/assistant/key' || path === '/api/assistant/provider')) {
+      if (!keys.editable) {
+        // in the app, main keeps the key (safeStorage): the studio sets it through IPC
+        sendJson(res, 403, { ok: false, error: { code: 'IN_APP', message: 'In the app, the assistant is set up in Settings.' } });
+        return true;
+      }
+      // what was sent is never repeated in a reply: it may be a key
+      const body = await jsonBody<{ provider?: unknown; key?: unknown }>(req);
+      if (!isProviderId(body.provider)) {
+        sendJson(res, 400, { ok: false, error: { code: 'BAD_PROVIDER', message: 'provider must be "claude" or "chatgpt".' } });
+        return true;
+      }
+      // a change: every key is checked again from here on
+      checked.clear();
+      if (path === '/api/assistant/provider') {
+        keys.setProvider(body.provider);
+        sendJson(res, 200, { ok: true, ...(await assistantInfo()) });
+        return true;
+      }
+      const key = cleanKey(body.key);
+      if (key === undefined) {
+        sendJson(res, 400, { ok: false, error: { code: 'BAD_KEY', message: 'That is not an API key: one word of at most 512 characters, or empty to remove it.' } });
+        return true;
+      }
+      keys.setKey(body.provider, key);
+      // the status of the key just saved (its provider need not be the chosen one)
+      sendJson(res, 200, { ok: true, ...(await assistantInfo(body.provider)) });
+      return true;
+    }
+    if (req.method === 'GET' && path === '/api/chat') {
+      const id = keys.provider();
+      sendJson(res, 200, { messages: chat.messages(), running: chat.running(), provider: { id, name: PROVIDER_NAMES[id] } });
+      return true;
+    }
+    if (post && path === '/api/chat') {
+      const body = await jsonBody<{ text?: unknown; lang?: unknown }>(req);
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text || text.length > 20_000) {
+        sendJson(res, 400, { ok: false, error: { code: 'BAD_TEXT', message: 'Send the message as "text": 1 to 20,000 characters.' } });
+        return true;
+      }
+      // the reply's events follow over the socket as { type: 'chat', event }
+      const r = chat.send(text, isLang(body.lang) ? body.lang : undefined);
+      if ('error' in r) sendJson(res, 409, { ok: false, error: { code: 'BUSY', message: 'The assistant is still working on the last message.' } });
+      else sendJson(res, 202, { ok: true, replyId: r.replyId });
+      return true;
+    }
+    if (post && path === '/api/chat/stop') {
+      sendJson(res, 200, { ok: true, stopping: chat.stop() });
+      return true;
+    }
+    if (post && path === '/api/chat/undo') {
+      const body = await jsonBody<{ replyId?: unknown }>(req);
+      const r = await chat.undo(typeof body.replyId === 'string' ? body.replyId : '');
+      if (r.ok) sendJson(res, 200, r);
+      else sendJson(res, r.code === 'not-found' ? 404 : 409, { ok: false, error: { code: r.code } });
+      return true;
+    }
+    if (post && path === '/api/ui') {
+      const body = await jsonBody<{ chatOpen?: unknown }>(req);
+      if (typeof body.chatOpen !== 'boolean') {
+        sendJson(res, 400, { ok: false, error: { code: 'BAD_UI', message: 'Send { "chatOpen": true } or { "chatOpen": false }.' } });
+        return true;
+      }
+      await writeUi({ chatOpen: body.chatOpen });
+      sendJson(res, 200, { ok: true });
       return true;
     }
     if (req.method === 'GET' && path === '/api/agent-config') {
@@ -433,6 +596,9 @@ export async function startStudioServer(opts: {
       return assets;
     },
     async close() {
+      // a running reply stops first: its edits so far stay, the chat keeps it with a stopped note. The
+      // wait for its running tool comes after the project has closed (below).
+      const chatClosed = chat.close();
       analyses.clear('The project was closed.');
       if (opts.currentProjectFile) clearCurrentProject(opts.currentProjectFile, store.dir);
       store.off('change', onChange);
@@ -447,7 +613,7 @@ export async function startStudioServer(opts: {
       for (const w of sceneWatchers.values()) w.watcher.close();
       for (const c of events.clients) c.terminate();
       events.close();
-      await projectClosed;
+      await Promise.all([chatClosed, projectClosed]);
       routes.dispose();
       const closed = new Promise<void>((r) => server.close(() => r()));
       server.closeAllConnections();

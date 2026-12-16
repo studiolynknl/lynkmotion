@@ -5,12 +5,12 @@
  * screen opens or creates projects. Tools bundled with the app (FFmpeg, Chromium, whisper.cpp) are
  * found through LYNK_* variables, which the server process gets in its environment.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, utilityProcess, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, utilityProcess, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { editMenu, platformMenu } from './menu.ts';
-import { applyToolEnv, lynkCommand, resolveResources, testHook } from './paths.ts';
+import { applyToolEnv, lynkCommand, MissingToolError, resolveResources, testHook } from './paths.ts';
 import { agentConfigFor, insideFolder } from './agent.ts';
 import { addRecent, loadSettings, removeRecent, setAutoUpdate, setStudioPrefs } from './settings.ts';
 import { windowOptions } from './window.ts';
@@ -18,6 +18,10 @@ import { TEST_FLAG } from './bridge.ts';
 import { projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
 import { importPaths, startServerProcess, type ServerProcess } from './server-host.ts';
+import { assistantSettings, checkKey, mayUseAssistant } from './keys.ts';
+import { isProviderId, type ProviderId } from '@lynkmotion/cli/assistant/keys';
+import { KEY_PAGES } from '../../studio/src/lib/assistant.ts';
+import { createLog } from './log.ts';
 
 const HERE = import.meta.dirname;
 const GITHUB = 'https://github.com/studiolynknl/lynkmotion';
@@ -26,8 +30,15 @@ const GITHUB = 'https://github.com/studiolynknl/lynkmotion';
 const testUserData = testHook(process.env, 'LYNK_DESKTOP_USER_DATA');
 if (testUserData) app.setPath('userData', testUserData);
 const userData = app.getPath('userData');
-// the bundled tools and studio, found as the bundled lynk finds them; the server process inherits them
-applyToolEnv(process.env, resolveResources(app.getAppPath(), app.isPackaged, process.env).env);
+// the bundled tools and studio, found as the bundled lynk finds them; the server process inherits them.
+// A tool missing from this Mac's slice (tools/darwin-arm64 or tools/darwin-x64) stops the app at start, naming the file.
+let missingTool: MissingToolError | null = null;
+try {
+  applyToolEnv(process.env, resolveResources(app.getAppPath(), app.isPackaged, process.env).env);
+} catch (e) {
+  if (!(e instanceof MissingToolError)) throw e;
+  missingTool = e;
+}
 
 /** Whether this build installs updates itself; the packaging script records it (false for an unsigned macOS build). */
 function autoUpdates(): boolean {
@@ -39,14 +50,8 @@ function autoUpdates(): boolean {
   }
 }
 
-function log(message: string) {
-  try {
-    mkdirSync(join(userData, 'logs'), { recursive: true });
-    appendFileSync(join(userData, 'logs', 'main.log'), `${new Date().toISOString()} ${message}\n`);
-  } catch {
-    // logging must never take the app down
-  }
-}
+/** main.log: written off main's thread (the server process's output goes here too), never with a key in it. */
+const log = createLog(join(userData, 'logs', 'main.log'));
 
 let win: BrowserWindow | null = null;
 let server: ServerProcess | null = null;
@@ -60,8 +65,43 @@ const TESTING = process.env.LYNK_DESKTOP_TEST === '1';
 /** Folder chosen by a test instead of a native dialog (only with LYNK_DESKTOP_TEST=1, see testHook). */
 const testPick = () => testHook(process.env, 'LYNK_DESKTOP_TEST_PICK');
 
+/**
+ * A stand-in for the providers' APIs, as JSON `{ claude?, chatgpt? }` of base URLs (only with
+ * LYNK_DESKTOP_TEST=1, see testHook): the app's tests check keys against a fake, never a real API.
+ */
+const testEndpoints = (): Partial<Record<ProviderId, string>> => {
+  try {
+    const v = JSON.parse(testHook(process.env, 'LYNK_DESKTOP_TEST_ENDPOINTS') ?? '{}') as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(v).filter(([k, url]) => isProviderId(k) && typeof url === 'string'));
+  } catch {
+    return {};
+  }
+};
+
 /** The welcome screen's language: the one chosen in Instellingen, else the system's (Dutch unless it is English). */
 const lang = () => loadSettings(userData).prefs.lang ?? welcomeLang(app.getLocale());
+
+/**
+ * Settings › AI-assistent: the keys, encrypted with safeStorage in settings.json, and the provider. A key
+ * is checked in a short-lived process (main loads no provider SDK) and reaches the open project's server
+ * process, decrypted, by message.
+ */
+const assistant = assistantSettings({
+  dataDir: userData,
+  safe: safeStorage,
+  lang,
+  check: (provider, key) => checkKey({
+    fork: (entry, args, options) => utilityProcess.fork(entry, args, options),
+    entry: join(HERE, 'key-check.mjs'),
+    env: { ...process.env } as Record<string, string>,
+    provider,
+    key,
+    baseURL: testEndpoints()[provider],
+  }),
+  send: (message) => server?.send(message),
+  secret: (key) => log.secret(key),
+  log,
+});
 
 /** A card's first frame as an image the page can show: one tile cut from the cached filmstrip, read without blocking and cut once. */
 const firstFrameImage = thumbnails((bytes, f) => {
@@ -94,6 +134,8 @@ async function stopServer() {
   const s = server;
   server = null;
   if (s) await s.stop();
+  // the server's last lines are on disk once its project has closed
+  await log.flush();
 }
 
 /** Start the studio server for `dir` in a utility process; `create` makes the project there first. */
@@ -104,12 +146,16 @@ async function startServer(dir: string, create?: { name: string }): Promise<Serv
     // the tool variables were applied to this process's environment at start-up
     env: { ...process.env } as Record<string, string>,
     agentConfig: agentConfigFor(lynkLaunch()),
-    // `lynk mcp` without a folder (the Connect config) reads this file to edit the open project
+    // tests only: the assistant's providers are a fake (empty otherwise)
+    endpoints: testEndpoints(),
+    // `lynk mcp` without a folder (the Connect config) reads this file to name the open project when it asks which one
     currentProjectFile: join(userData, 'current-project.json'),
     create,
     log: (line) => log(`server: ${line}`),
   });
   s.on('exit', (code) => void serverExited(s, code));
+  // the assistant's keys and provider, decrypted, in the server process's memory only
+  s.send(assistant.keysMessage());
   return s;
 }
 
@@ -221,7 +267,7 @@ async function connectAgent() {
   if (r.response === 1) clipboard.writeText(cmd);
 }
 
-let updates: { check(o?: { manual?: boolean }): Promise<void> } | null = null;
+let updates: ReturnType<typeof startUpdates> | null = null;
 
 async function onUpdate(e: UpdateEvent) {
   log(`update: ${JSON.stringify(e)}`);
@@ -317,6 +363,11 @@ function trusted(e: IpcMainInvokeEvent): boolean {
   return url.startsWith('file:') || (!!server && url.startsWith(server.url));
 }
 
+/** The assistant's IPC: the studio of the open project, or the welcome screen itself (see mayUseAssistant). */
+function mayAssist(e: IpcMainInvokeEvent): boolean {
+  return mayUseAssistant(e.senderFrame?.url ?? '', { welcome: WELCOME, studio: server?.url });
+}
+
 /** IPC from the studio of the open project only (not the welcome screen). */
 function fromStudio(e: IpcMainInvokeEvent): boolean {
   return !!server && (e.senderFrame?.url ?? '').startsWith(server.url);
@@ -377,8 +428,41 @@ function registerIpc() {
   ipcMain.handle('lynk:set-auto-update', (e, on: unknown) => {
     if (!trusted(e) || typeof on !== 'boolean') return null;
     const s = setAutoUpdate(userData, on);
+    // an update downloaded before she switched it off is not installed on quit (and is again once on),
+    // except on macOS once Squirrel.Mac has it: then she is told it is still installed when she quits
+    const r = updates?.setEnabled(on);
+    if (r?.installsOnQuit && win) {
+      void dialog.showMessageBox(win, {
+        type: 'info',
+        message: `Lynk Motion ${r.installsOnQuit} is already downloaded`,
+        detail: 'macOS installs it when you close the app. Automatic updates are off from the next version on.',
+      });
+    }
     if (on) void updates?.check();
     return s.autoUpdate;
+  });
+  // "Waar vind ik mijn sleutel?": the provider's key page in her browser, and no other address
+  ipcMain.handle('lynk:open-key-page', (e, body: unknown) => {
+    const provider = ((body ?? {}) as { provider?: unknown }).provider;
+    if (!mayAssist(e) || !isProviderId(provider)) return false;
+    void shell.openExternal(KEY_PAGES[provider]).catch((err: Error) => log(`could not open the key page: ${err.message}`));
+    return true;
+  });
+  // "Andere AI-app koppelen" on the start screen, which has no studio server to ask: the start screen
+  // and the studio only, as for the assistant's calls below
+  ipcMain.handle('lynk:agent-config', (e) => (mayAssist(e) ? agentConfigFor(lynkLaunch()) : null));
+  // Settings › AI-assistent, from the start screen and from the studio: those two pages only, not any
+  // other file: page. The key goes from the page to main once; only its hint and status come back, and a
+  // refusal is a sentence in her language (the reason, if any, goes to main.log).
+  ipcMain.handle('lynk:assistant-get', (e, body: unknown) => (mayAssist(e) ? assistant.get(((body ?? {}) as { fresh?: unknown }).fresh === true) : null));
+  ipcMain.handle('lynk:assistant-set-key', (e, body: unknown) => {
+    if (!mayAssist(e)) return assistant.notAllowed();
+    const b = (body ?? {}) as { provider?: unknown; key?: unknown };
+    return assistant.setKey(b.provider, b.key);
+  });
+  ipcMain.handle('lynk:assistant-set-provider', (e, body: unknown) => {
+    if (!mayAssist(e)) return assistant.notAllowed();
+    return assistant.setProvider(((body ?? {}) as { provider?: unknown }).provider);
   });
   if (TESTING) registerTestIpc();
 }
@@ -458,7 +542,14 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
-    log(`start ${app.getVersion()} (${app.isPackaged ? 'installed' : 'development'})`);
+    log(`start ${app.getVersion()} (${app.isPackaged ? 'installed' : 'development'}, ${process.arch})`);
+    if (missingTool) {
+      log(missingTool.message);
+      dialog.showErrorBox('Lynk Motion', startStrings(lang()).toolMissing(missingTool.file));
+      await log.flush();
+      app.exit(1);
+      return;
+    }
     registerIpc();
     buildMenu();
     createWindow();
@@ -491,6 +582,7 @@ if (!app.requestSingleInstanceLock()) {
       } catch (err) {
         log(`shutdown: ${(err as Error).stack ?? err}`);
       }
+      await log.flush();
       app.quit();
     })();
   });

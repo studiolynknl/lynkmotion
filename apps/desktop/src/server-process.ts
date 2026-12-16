@@ -7,6 +7,7 @@
  */
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import { startStudioServer, type StudioServer } from '@lynkmotion/cli/server';
+import { isProviderId, memoryKeyStore } from '@lynkmotion/cli/assistant/keys';
 import { CONFIG_ENV, type FromServer, type ServerConfig, type ToServer } from './server-host.ts';
 
 /** Electron's parentPort in a utility process; Node's IPC channel under `fork`. */
@@ -14,9 +15,9 @@ const parent = process.parentPort
   ? { post: (m: FromServer) => process.parentPort.postMessage(m), on: (fn: (m: ToServer) => void) => process.parentPort.on('message', (e) => fn(e.data as ToServer)) }
   : { post: (m: FromServer) => void process.send?.(m), on: (fn: (m: ToServer) => void) => void process.on('message', (m) => fn(m as ToServer)) };
 
-/** API keys for the in-app assistant: in this process's memory only. Never logged, never written. */
-let keys: { claude?: string; chatgpt?: string } = {};
-export const apiKeys = () => keys;
+/** API keys for the in-app assistant, as main sent them: in this process's memory only. Never logged, never written. */
+const keys = memoryKeyStore();
+export const apiKeys = () => ({ claude: keys.key('claude'), chatgpt: keys.key('chatgpt') });
 
 // one failing request must not take the open project down (as when the server ran in main)
 process.on('uncaughtException', (e) => console.error(`uncaught: ${e.stack ?? e}`));
@@ -38,7 +39,7 @@ async function stop() {
 }
 
 parent.on((m) => {
-  if (m?.type === 'keys') keys = { ...(typeof m.keys?.claude === 'string' ? { claude: m.keys.claude } : {}), ...(typeof m.keys?.chatgpt === 'string' ? { chatgpt: m.keys.chatgpt } : {}) };
+  if (m?.type === 'keys') keys.load(m.keys ?? {}, isProviderId(m.provider) ? m.provider : undefined);
   else if (m?.type === 'stop') void stop();
   else if (m?.type === 'import') {
     // by path, from the studio's drop in the app: the same import and queue as an upload, without the upload
@@ -53,7 +54,11 @@ try {
   // the config is for this process only, not for the tools it starts
   delete process.env[CONFIG_ENV];
   if (config.create) (await ProjectStore.init(config.dir, { name: config.create.name })).close();
-  server = await startStudioServer({ dir: config.dir, port: 0, agentConfig: () => config.agentConfig, currentProjectFile: config.currentProjectFile });
+  server = await startStudioServer({
+    dir: config.dir, port: 0, agentConfig: () => config.agentConfig, currentProjectFile: config.currentProjectFile,
+    // the keys main sends: never keys.json or the environment, which are the browser's
+    assistant: { keys, endpoints: config.endpoints },
+  });
   parent.post({ type: 'ready', url: server.url, name: server.store.project.name });
 } catch (e) {
   parent.post({ type: 'error', message: (e as Error).message });

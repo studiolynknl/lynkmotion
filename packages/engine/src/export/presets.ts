@@ -50,6 +50,8 @@ export interface ExportOptions {
   encoder?: H264Encoder;
   /** Parallel render pages (default: CPU cores − 1, max 4; 1 for short clips). */
   workers?: number;
+  /** Cancels the export: its encoders are stopped and it rejects with the signal's reason. */
+  signal?: AbortSignal;
 }
 
 export interface EncodeSettings {

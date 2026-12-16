@@ -1,7 +1,7 @@
-// Bundle the desktop app's main process, studio server process, preload script and CLI into plain
-// JavaScript (dist/). main.mjs, server-process.mjs and cli.mjs are ES modules (the CLI and the server
-// process use top-level await); preload.cjs is CommonJS. main forks dist/server-process.mjs as an
-// Electron utility process, so it must sit next to main.mjs.
+// Bundle the desktop app's main process, studio server process, key check, preload script, CLI and the
+// welcome screen's Instellingen into plain JavaScript (dist/). main.mjs, server-process.mjs, key-check.mjs and cli.mjs are ES modules (the CLI
+// and the server process use top-level await); preload.cjs is CommonJS. main forks dist/server-process.mjs
+// and dist/key-check.mjs as Electron utility processes, so they must sit next to main.mjs.
 // Packages that load their own files at runtime stay external and are installed next to the bundle.
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -28,10 +28,20 @@ const common = {
 
 await build({ ...common, entryPoints: [join(root, 'src', 'main.ts')], outfile: join(dist, 'main.mjs') });
 await build({ ...common, entryPoints: [join(root, 'src', 'server-process.ts')], outfile: join(dist, 'server-process.mjs') });
+// checks an assistant key for main, which loads no provider SDK (the SDKs are bundled here and in the server process)
+await build({ ...common, entryPoints: [join(root, 'src', 'key-check.ts')], outfile: join(dist, 'key-check.mjs') });
 await build({ ...common, entryPoints: [join(root, 'src', 'cli.ts')], outfile: join(dist, 'cli.mjs') });
 // sandboxed preload scripts must be CommonJS
 await build({ ...common, format: 'cjs', banner: undefined, entryPoints: [join(root, 'src', 'preload.ts')], outfile: join(dist, 'preload.cjs') });
 copyFileSync(join(root, 'src', 'welcome.html'), join(dist, 'welcome.html'));
+// Instellingen on the welcome screen: the studio's own SettingsDialog and ConnectDialog for the page, with
+// their CSS next to them (welcome-settings.js and welcome-settings.css). React resolves from the studio.
+const desktopVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+await build({
+  bundle: true, platform: 'browser', format: 'iife', target: 'chrome130', minify: true, legalComments: 'linked', logLevel: 'warning',
+  jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"', __LYNK_VERSION__: JSON.stringify(desktopVersion) },
+  entryPoints: [join(root, '..', 'studio', 'src', 'welcome', 'settings.tsx')], outfile: join(dist, 'welcome-settings.js'),
+});
 
 // The welcome screen uses the studio's design tokens and the brand fonts, shipped next to it (offline).
 const fontsIn = join(root, '..', '..', 'design', 'lynk-motion', 'fonts');

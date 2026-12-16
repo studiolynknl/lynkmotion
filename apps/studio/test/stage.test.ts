@@ -79,10 +79,18 @@ describe('deriveStage', () => {
   it('reopen: stale progress lands in editing', () => {
     expect(d({ hasClips: true, progress: plan(0, true), lastProgressAt: 500_000 }).stage).toBe('editing');
   });
-  it('reopen: a plan that was already stale is treated as finished, no stoppedAt', () => {
+  it('reopen: a plan that was already stale opens the editor and says where it stopped, not that it finished', () => {
     const r = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 1_000_000 });
-    expect(r).toEqual({ stage: 'editing' });
+    expect(r).toEqual({ stage: 'editing', stoppedAt: { step: 3, total: 6 } });
     expect(d({ progress: plan(2), lastProgressAt: 800_000, now: 1_000_000 })).toEqual({ stage: 'waiting' });
+  });
+  it('a plan that ended as stopped is stopped at once: handover while working, the editor on reopen', () => {
+    const stopped = { ...plan(1), stopped: true };
+    expect(d({ hasClips: true, progress: stopped, lastProgressAt: 1_009_000, now: 1_010_000, previous: 'working' }))
+      .toEqual({ stage: 'handover', stoppedAt: { step: 2, total: 6 } });
+    // just stopped when she opens the project again: the editor, not "Claude is bezig"
+    expect(d({ hasClips: true, progress: stopped, lastProgressAt: 999_000, now: 1_000_000 })).toEqual({ stage: 'editing', stoppedAt: { step: 2, total: 6 } });
+    expect(d({ progress: stopped, lastProgressAt: 999_000, now: 1_000_000 })).toEqual({ stage: 'waiting' });
   });
   it('reopen: existing project with clips, no agent, no progress lands in editing', () => {
     expect(d({ hasClips: true })).toEqual({ stage: 'editing' });
@@ -106,12 +114,12 @@ describe('deriveStage', () => {
   });
 
   // stoppedAt must survive the evaluations after it is first set.
-  it('reopen stale plan: no stoppedAt on later ticks either, in editing or while waiting', () => {
+  it('reopen stale plan: stoppedAt stays on later ticks, in editing; none while waiting', () => {
     const first = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 1_000_000 });
     const second = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 1_001_000, previous: first.stage, previousStoppedAt: first.stoppedAt });
-    expect(second).toEqual({ stage: 'editing' });
+    expect(second).toEqual({ stage: 'editing', stoppedAt: { step: 3, total: 6 } });
     const later = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 2_000_000, previous: 'editing', previousStoppedAt: null });
-    expect(later).toEqual({ stage: 'editing' });
+    expect(later).toEqual({ stage: 'editing', stoppedAt: { step: 3, total: 6 } });
     const waiting = d({ progress: plan(2), lastProgressAt: 800_000, now: 2_000_000, previous: 'waiting' });
     expect(waiting).toEqual({ stage: 'waiting' });
   });
@@ -141,5 +149,29 @@ describe('deriveStage', () => {
   it('stoppedAt clears when the plan finishes', () => {
     const r = d({ progress: plan(0, true), lastProgressAt: 1_200_000, now: 1_201_000, previous: 'editing', previousStoppedAt: { step: 3, total: 6 } });
     expect(r).toEqual({ stage: 'editing' });
+  });
+  // The in-app assistant: her message from "Wat wil je maken?" starts a reply before any plan or edit.
+  describe('while the in-app assistant replies', () => {
+    it('her message moves the start screen to working at once, also after a long time', () => {
+      expect(d({ replying: true, previous: 'waiting', now: 5_000_000 }).stage).toBe('working');
+      expect(d({ replying: true, previous: 'working', now: 5_000_000 }).stage).toBe('working');
+    });
+    it('a reply that is still running when the studio opens shows working', () => {
+      expect(d({ replying: true }).stage).toBe('working');
+    });
+    it('a plan from before that stopped does not hold her new reply on the start screen', () => {
+      const stopped: Progress = { ...plan(1), stopped: true };
+      expect(d({ replying: true, progress: stopped, lastProgressAt: 800_000, previous: 'waiting' })).toEqual({ stage: 'working' });
+    });
+    it('a plan that does not move while the reply runs is not stalled', () => {
+      expect(d({ replying: true, progress: plan(1), lastProgressAt: 1_000_000, now: 1_500_000, previous: 'working' })).toEqual({ stage: 'working' });
+    });
+    it('the reply ends: done hands over, as for any agent', () => {
+      expect(d({ progress: plan(0, true), lastProgressAt: 1_010_000, now: 1_011_000, previous: 'working' }).stage).toBe('handover');
+      expect(d({ now: 1_011_000, previous: 'working' }).stage).toBe('handover');
+    });
+    it('the editor stays the editor while she asks for more', () => {
+      expect(d({ replying: true, hasClips: true, previous: 'editing' }).stage).toBe('editing');
+    });
   });
 });

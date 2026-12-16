@@ -663,6 +663,113 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     s.close();
   });
 
+  it('undoTo goes back to a revision in one step, transcripts included, and one redo brings it all back', async () => {
+    const dir = tempDir();
+    const { store: s, mediaIds: [a] } = await longTranscriptProject(dir, 20);
+    await s.apply([{ op: 'project.update', name: 'Mine' }], { source: 'studio' });
+    const before = structuredClone(s.project);
+    await s.apply([{ op: 'project.update', name: 'AI 1' }], { source: 'assistant' });
+    await s.apply([{ op: 'transcript.editWord', mediaId: a, wordId: 'w_1', text: 'hoi' }], { source: 'assistant' });
+    await s.apply([{ op: 'project.update', name: 'AI 3' }], { source: 'assistant' });
+    const after = s.project.revision;
+    const kinds: { kind: string; source: string; transcriptsChanged: string[] }[] = [];
+    s.on('change', (e) => kinds.push(e));
+    expect(await s.undoTo(before.revision, 'studio', after)).toEqual({ ok: true, revision: after + 1 });
+    expect({ ...s.project, revision: 0 }).toEqual({ ...before, revision: 0 });
+    expect(s.transcripts[a].words[0].text).toBe('so');
+    expect(kinds).toMatchObject([{ kind: 'undo', source: 'studio', transcriptsChanged: [a] }]);
+    // on disk, for other processes too
+    const other = await ProjectStore.open(dir);
+    expect(other.project.name).toBe('Mine');
+    expect(other.transcripts[a].words[0].text).toBe('so');
+    other.close();
+    // one redo step holds the whole reply
+    expect(await s.redo('studio')).toBe(true);
+    expect(s.project.name).toBe('AI 3');
+    expect(s.transcripts[a].words[0].text).toBe('hoi');
+    expect(await s.undo('studio')).toBe(true);
+    expect(s.project.name).toBe('Mine');
+    expect(await s.undo('studio')).toBe(true);
+    expect(s.project.name).toBe('Long');
+    s.close();
+  });
+
+  it('undoTo refuses when the project changed since the revision it was asked from', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Start' });
+    await s.apply([{ op: 'project.update', name: 'AI' }], { source: 'assistant' });
+    // another process edits after the reply
+    const other = await ProjectStore.open(dir);
+    await other.apply([{ op: 'project.update', name: 'Theirs' }], { source: 'mcp' });
+    other.close();
+    expect(await s.undoTo(0, 'studio', 1)).toEqual({ ok: false, code: 'changed-since' });
+    expect(s.project.name).toBe('Theirs');
+    // a revision no longer in the history is refused as well
+    const t = await ProjectStore.init(tempDir(), { name: 'T' });
+    await t.apply([{ op: 'project.update', name: 'A' }], { source: 'assistant' });
+    expect(await t.undoTo(7, 'studio', 1)).toEqual({ ok: false, code: 'no-history' });
+    expect(t.project.name).toBe('A');
+    s.close();
+    t.close();
+  });
+
+  it('heartbeat refreshes progressAt of an open plan only, and stopProgress ends it as stopped', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'P' });
+    expect(s.heartbeat()).toBe(false);
+    const plan = s.setProgress({ steps: ['A', 'B'], current: 1, done: false }, 'assistant');
+    const at = s.progressAt!;
+    expect(s.heartbeat()).toBe(true);
+    expect(s.progressAt).toBeGreaterThan(at);
+    expect(s.progress).toEqual(plan);
+    // another process sees the new time
+    expect((await ProjectStore.open(dir)).progressAt).toBe(s.progressAt);
+    expect(s.stopProgress()).toBe(true);
+    expect(s.progress).toEqual({ ...plan, stopped: true });
+    expect(s.heartbeat()).toBe(false);
+    expect(s.stopProgress()).toBe(false);
+    s.setProgress({ steps: ['A'], current: 0, done: true }, 'assistant');
+    expect(s.heartbeat()).toBe(false);
+    expect(s.stopProgress()).toBe(false);
+    expect(s.progress?.done).toBe(true);
+    s.close();
+  });
+
+  it('a transcript written by another process reaches the open store', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'P' });
+    s.watch();
+    const seen: { kind: string; transcriptsChanged: string[] }[] = [];
+    s.on('change', (e) => seen.push(e));
+    // its own write is not reported twice
+    await s.saveTranscript('m_own', { format: 'lynkmotion.transcript', version: 1, mediaId: 'm_own', provider: 'test', words: [] });
+    const other = await ProjectStore.open(dir);
+    await other.saveTranscript('m_x', { format: 'lynkmotion.transcript', version: 1, mediaId: 'm_x', provider: 'test', words: [{ id: 'w_1', text: 'daar', start: 0, end: 0.4 }] }, 'mcp');
+    await vi.waitFor(() => expect(s.transcripts.m_x?.words[0].text).toBe('daar'), { timeout: 3000 });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(seen.map((e) => e.transcriptsChanged)).toEqual([['m_own'], ['m_x']]);
+    expect(seen[1].kind).toBe('reload');
+    other.close();
+    s.close();
+  });
+
+  it('reloadFromDisk credits the writer of the very bytes it loads', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'P' });
+    const other = await ProjectStore.open(dir);
+    await other.apply([{ op: 'project.update', name: 'Theirs' }], { source: 'mcp' });
+    other.close();
+    // one read of project.json: the hash and the project come from the same bytes
+    const reads = vi.spyOn(s as unknown as { readProjectFileText: () => Promise<unknown> }, 'readProjectFileText');
+    const sources: string[] = [];
+    s.on('change', (e) => sources.push(e.source));
+    expect(await s.reloadFromDisk()).toBe(true);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(s.project.name).toBe('Theirs');
+    expect(sources).toEqual(['mcp']);
+    s.close();
+  });
+
   describe('with three 6,000-word transcripts and a full undo history', () => {
     const timed = async (fn: () => Promise<unknown>) => {
       const t0 = performance.now();

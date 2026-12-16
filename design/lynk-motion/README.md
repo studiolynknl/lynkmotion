@@ -55,7 +55,7 @@ The glass figure is the worst case: `glass` (86% #141619) over pure white footag
 ## Spacing, radius and layout
 
 - 4px base. The editor gutter is `space-3` (12px) between and around every floating panel.
-- Editor layout (1440 × 900, must still work at 1280 × 800): top bar `topbar-height`; below it three columns, tool rail `rail-width`, the video stage, inspector `inspector-width`; the timeline spans the bottom (tools row 56px, ruler 22px, four tracks of `track-height`).
+- Editor layout (1440 × 900, must still work at 1280 × 800): top bar `topbar-height`; below it three columns, tool rail `rail-width`, the video stage, inspector `inspector-width` (as tall as the video, at least `inspector-min-height`, centred on a shorter video); the timeline spans the bottom (tools row 56px, ruler 22px, four tracks of `track-height`).
 - Every button is a capsule (`radius-pill`). Panels `radius-lg`, dialogs `radius-xl`, fields `radius-md`, clips `radius-xs`.
 - Her video keeps its own aspect ratio (9:16 or 4:5), centred in the stage, `radius-lg` corners and `shadow-video`.
 

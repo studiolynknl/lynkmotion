@@ -25,13 +25,15 @@ const SAFETY_MS = 500;
 
 /** Where each part of the plan is in the DOM. */
 const SELECTOR: Record<HandoverPart, string> = {
-  'card-fade': '[data-testid=progress-card]',
-  'card-slide': '[data-testid=progress-card]',
+  // the progress card, or the chat beside her video while the in-app assistant worked
+  'card-fade': '[data-handover=card]',
+  'card-slide': '[data-handover=card]',
   footer: '[data-handover=footer]',
   'stage-out': '[data-testid=viewer-stage]',
   stage: '[data-testid=viewer-stage]',
   topbar: '[data-panel=topbar]',
-  rail: '[data-panel=rail]',
+  // the editor's chat panel comes in with the rail it sits next to
+  rail: '[data-panel=rail], [data-panel=chat]',
   inspector: '[data-panel=inspector]',
   timeline: '[data-panel=timeline]',
   tools: '[data-panel=tools]',

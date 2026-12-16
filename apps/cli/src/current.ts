@@ -1,12 +1,13 @@
 /**
  * The project open in the studio, so `lynk mcp` without a folder (the config the "Claude koppelen"
- * dialog copies) edits what she is looking at. The studio server (`lynk studio`, the desktop app)
- * writes `current-project.json` in the user config folder when it opens a project and clears it on
- * close. A file left by a process that is gone does not count.
+ * dialog copies) can tell the agent which project she is looking at: the agent asks her before it edits
+ * (see mcp.ts). The studio server (`lynk studio`, the desktop app) writes `current-project.json` in the
+ * user config folder when it opens a project and clears it on close. A file left by a process that is
+ * gone does not count. The desktop app's recent projects, from its `settings.json`, are read here too.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, posix, resolve, win32 } from 'node:path';
+import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
 
 /**
  * Lynk Motion's folder for per-user files: the desktop app's data folder (Electron's `userData` for
@@ -71,4 +72,31 @@ export function readCurrentProject(file: string): string | null {
   const cur = read(file);
   if (!cur || !alive(cur.pid) || !existsSync(join(cur.dir, 'project.json'))) return null;
   return resolve(cur.dir);
+}
+
+/** The desktop app's settings, whose `recent` list is what its welcome screen shows. */
+export function settingsFile(env: NodeJS.ProcessEnv = process.env): string {
+  return join(userConfigDir(env), 'settings.json');
+}
+
+/** The recent project folders, most recent first; folders without a project are left out. Never throws. */
+export function readRecentProjects(file: string): string[] {
+  try {
+    const v = (JSON.parse(readFileSync(file, 'utf8')) as { recent?: unknown }).recent;
+    if (!Array.isArray(v)) return [];
+    return v.filter((d): d is string => typeof d === 'string' && existsSync(join(d, 'project.json'))).map((d) => resolve(d));
+  } catch {
+    return [];
+  }
+}
+
+/** A project's name from its project.json, or the folder's name when that cannot be read. */
+export function projectName(dir: string): string {
+  try {
+    const name = (JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8')) as { name?: unknown }).name;
+    if (typeof name === 'string' && name.trim()) return name;
+  } catch {
+    // fall back to the folder's name
+  }
+  return basename(dir);
 }

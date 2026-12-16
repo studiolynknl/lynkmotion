@@ -10,6 +10,8 @@ import { addRecent, loadSettings, removeRecent } from '../src/settings.ts';
 import { installedAt, lynkCommand, resolveResources, testHook, toolEnv, userDataDir } from '../src/paths.ts';
 import { editMenu, platformMenu } from '../src/menu.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent } from '../src/updates.ts';
+import { createLog } from '../src/log.ts';
+import { startFakeApi } from '../../cli/test/fake-providers.ts';
 
 function project(name: string) {
   const dir = join(tempDir(), name);
@@ -88,9 +90,10 @@ describe('test hooks', () => {
 });
 
 describe('resources', () => {
-  /** A resources folder with tools and the studio, as electron-builder lays it out. */
-  function resourcesAt(res: string, exe: string) {
-    for (const f of [`tools/ffmpeg/ffmpeg${exe}`, `tools/ffmpeg/ffprobe${exe}`, `tools/chromium/chrome-headless-shell${exe}`, `tools/whisper/whisper-cli${exe}`, 'studio/render.html', 'app/dist/cli.mjs']) {
+  /** A resources folder with tools (in each of `toolDirs`) and the studio, as electron-builder lays it out. */
+  function resourcesAt(res: string, exe: string, toolDirs: string[]) {
+    const tools = toolDirs.flatMap((d) => [`${d}/ffmpeg/ffmpeg${exe}`, `${d}/ffmpeg/ffprobe${exe}`, `${d}/chromium/chrome-headless-shell${exe}`, `${d}/whisper/whisper-cli${exe}`]);
+    for (const f of [...tools, 'studio/render.html', 'app/dist/cli.mjs']) {
       mkdirSync(join(res, f, '..'), { recursive: true });
       writeFileSync(join(res, f), '');
     }
@@ -100,11 +103,12 @@ describe('resources', () => {
   it('main and the bundled lynk find the same resources', () => {
     const home = tempDir();
     const env = { XDG_CONFIG_HOME: join(home, 'cfg'), APPDATA: join(home, 'AppData') };
+    // Windows has one tools folder; the universal Mac app a slice per architecture, of which it runs its own
     const layouts = [
-      { platform: 'win32' as const, res: resourcesAt(join(tempDir(), 'Lynk Motion', 'resources'), '.exe'), exe: '.exe' },
-      { platform: 'darwin' as const, res: resourcesAt(join(tempDir(), 'Lynk Motion.app', 'Contents', 'Resources'), ''), exe: '' },
+      { platform: 'win32' as const, res: resourcesAt(join(tempDir(), 'Lynk Motion', 'resources'), '.exe', ['tools']), exe: '.exe', tools: 'tools' },
+      { platform: 'darwin' as const, res: resourcesAt(join(tempDir(), 'Lynk Motion.app', 'Contents', 'Resources'), '', ['tools/darwin-x64', 'tools/darwin-arm64']), exe: '', tools: `tools/darwin-${process.arch}` },
     ];
-    for (const { platform, res, exe } of layouts) {
+    for (const { platform, res, exe, tools } of layouts) {
       const appPath = join(res, 'app');
       // main: Electron's app.getAppPath() and app.isPackaged; the bundled lynk: the folder above its dist/
       const main = resolveResources(appPath, true, env, platform, home);
@@ -112,10 +116,10 @@ describe('resources', () => {
       expect(lynk, platform).toEqual(main);
       expect(main.dir).toBe(res);
       expect(main.env).toEqual({
-        LYNK_FFMPEG: join(res, 'tools', 'ffmpeg', `ffmpeg${exe}`),
-        LYNK_FFPROBE: join(res, 'tools', 'ffmpeg', `ffprobe${exe}`),
-        LYNK_CHROMIUM_PATH: join(res, 'tools', 'chromium', `chrome-headless-shell${exe}`),
-        LYNK_WHISPER_BIN: join(res, 'tools', 'whisper', `whisper-cli${exe}`),
+        LYNK_FFMPEG: join(res, tools, 'ffmpeg', `ffmpeg${exe}`),
+        LYNK_FFPROBE: join(res, tools, 'ffmpeg', `ffprobe${exe}`),
+        LYNK_CHROMIUM_PATH: join(res, tools, 'chromium', `chrome-headless-shell${exe}`),
+        LYNK_WHISPER_BIN: join(res, tools, 'whisper', `whisper-cli${exe}`),
         LYNK_WHISPER_MODELS: join(userDataDir(platform, env, home), 'whisper-models'),
         LYNK_STUDIO_DIST: join(res, 'studio'),
       });
@@ -187,9 +191,9 @@ describe('updates', () => {
     expect(updater.checks).toBe(1);
     expect(updater.autoDownload).toBe(true);
     expect(updater.autoInstallOnAppQuit).toBe(true);
-    updater.emit('update-available', { version: '0.2.0' });
-    updater.emit('update-downloaded', { version: '0.2.0' });
-    expect(events).toEqual([{ type: 'available', version: '0.2.0' }, { type: 'ready', version: '0.2.0' }]);
+    updater.emit('update-available', { version: '0.3.0' });
+    updater.emit('update-downloaded', { version: '0.3.0' });
+    expect(events).toEqual([{ type: 'available', version: '0.3.0' }, { type: 'ready', version: '0.3.0' }]);
   });
 
   it('only announces a new version when the build cannot install updates itself (unsigned macOS)', async () => {
@@ -214,6 +218,80 @@ describe('updates', () => {
     expect(updater.checks).toBe(1);
     updater.emit('update-available', { version: '0.3.0' });
     expect(events).toEqual([{ type: 'download', version: '0.3.0' }]);
+  });
+
+  it('does not install an update on quit that was downloaded before auto-update was switched off', async () => {
+    // as electron-updater does: a download adds a quit handler (when autoInstallOnAppQuit is on), and at
+    // quit the handler installs only if autoInstallOnAppQuit is still on
+    class QuittingUpdater extends FakeUpdater {
+      private onQuit: (() => boolean) | null = null;
+      constructor() {
+        super();
+        this.on('update-downloaded', () => { if (this.autoInstallOnAppQuit) this.onQuit = () => this.autoInstallOnAppQuit; });
+      }
+      quit() { return this.onQuit?.() ?? false; }
+    }
+    let on = true;
+    const updater = new QuittingUpdater();
+    const u = startUpdates({ updater, isPackaged: true, notify: () => {}, enabled: () => on });
+    await new Promise((r) => setImmediate(r));
+    updater.emit('update-available', { version: '0.4.0' });
+    updater.emit('update-downloaded', { version: '0.4.0' });
+    // she switches automatic updates off in Instellingen (main tells the updater)
+    on = false;
+    u.setEnabled(false);
+    expect(updater.quit()).toBe(false);
+    // switched on again: the downloaded update is installed on quit after all
+    on = true;
+    u.setEnabled(true);
+    expect(updater.quit()).toBe(true);
+
+    // while switched off, an update she asks for herself (Help › Check for updates) is installed on quit
+    const asked = new QuittingUpdater();
+    const v = startUpdates({ updater: asked, isPackaged: true, notify: () => {}, enabled: () => false });
+    await new Promise((r) => setImmediate(r));
+    expect(asked.autoInstallOnAppQuit).toBe(false);
+    await v.check({ manual: true });
+    asked.emit('update-downloaded', { version: '0.4.0' });
+    expect(asked.quit()).toBe(true);
+  });
+
+  it('on macOS, keeps an update from Squirrel.Mac while switched off and says so when Squirrel already has one', async () => {
+    // as electron-updater's MacUpdater does: when a download finishes it emits update-downloaded and then,
+    // only if autoInstallOnAppQuit is on at that moment, hands the file to Squirrel.Mac, which installs it
+    // when the app quits whatever the flag says afterwards
+    class MacLikeUpdater extends FakeUpdater {
+      staged: string | null = null;
+      finishDownload(version: string) {
+        this.emit('update-downloaded', { version });
+        if (this.autoInstallOnAppQuit) this.staged = version;
+      }
+      quit() { return this.staged !== null; }
+    }
+    let on = true;
+    const updater = new MacLikeUpdater();
+    const u = startUpdates({ updater, isPackaged: true, platform: 'darwin', notify: () => {}, enabled: () => on });
+    await new Promise((r) => setImmediate(r));
+    // switched off while the download runs: Squirrel never gets it, nothing is installed on quit
+    updater.emit('update-available', { version: '0.4.0' });
+    on = false;
+    expect(u.setEnabled(false)).toEqual({});
+    updater.finishDownload('0.4.0');
+    expect(updater.quit()).toBe(false);
+
+    // downloaded while on: Squirrel has it, so switching off cannot stop it and main is told which version
+    on = true;
+    expect(u.setEnabled(true)).toEqual({});
+    updater.finishDownload('0.5.0');
+    on = false;
+    expect(u.setEnabled(false)).toEqual({ installsOnQuit: '0.5.0' });
+    expect(updater.quit()).toBe(true);
+
+    // on Windows and Linux the flag is read at quit, so nothing is reported
+    const win = new MacLikeUpdater();
+    const w = startUpdates({ updater: win, isPackaged: true, platform: 'win32', notify: () => {}, enabled: () => true });
+    win.emit('update-downloaded', { version: '0.5.0' });
+    expect(w.setEnabled(false)).toEqual({});
   });
 
   it('reports a failed check instead of throwing', async () => {
@@ -482,6 +560,54 @@ describe('welcome screen', () => {
   });
 });
 
+describe('main log', () => {
+  it('writes off the main thread: after the call returns, in order, in few appends, and all of it once flushed', async () => {
+    const file = join(tempDir(), 'logs', 'main.log');
+    const log = createLog(file);
+    for (let i = 0; i < 2000; i++) log(`server: line ${i}`);
+    // main runs on: nothing has been written yet
+    expect(existsSync(file)).toBe(false);
+    await log.flush();
+    const lines = readFileSync(file, 'utf8').trimEnd().split('\n');
+    expect(lines.map((l) => l.replace(/^\S+ /, ''))).toEqual(Array.from({ length: 2000 }, (_, i) => `server: line ${i}`));
+    expect(lines[0]).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z server: line 0$/);
+
+    // lines that come while a write is under way go out together with the next one
+    const appends: string[] = [];
+    const slow = createLog(file, { append: async (_f, text) => { appends.push(text); await new Promise((r) => setTimeout(r, 5)); } });
+    for (let i = 0; i < 500; i++) slow(`x ${i}`);
+    await slow.flush();
+    expect(appends.length).toBeLessThanOrEqual(2);
+    expect(appends.join('').trimEnd().split('\n')).toHaveLength(500);
+    // a failing disk never takes the app down, and the lines after it still go out
+    let fail = true;
+    const flaky = createLog(file, { append: async () => { if (fail) { fail = false; throw new Error('disk full'); } } });
+    flaky('a');
+    await flaky.flush();
+    flaky('b');
+    await expect(flaky.flush()).resolves.toBeUndefined();
+
+    // main itself writes no log line on its own thread
+    expect(readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8')).not.toMatch(/appendFileSync|writeFileSync/);
+  });
+
+  it('never writes a key', async () => {
+    const file = join(tempDir(), 'logs', 'main.log');
+    const log = createLog(file);
+    const odd = 'LynkTestKeyWithoutPrefix-0000-9f2c';
+    log.secret(odd);
+    log(`server: started with ${odd}`);
+    log('server: 401 invalid x-api-key sk-ant-api03-TESTKEY-log-0000-3f9a');
+    log('server: Incorrect API key provided: sk-proj-TESTKEY-log-0000-77b1.');
+    log('server: sk-abcdefghijklmnopqrstuvwx');
+    await log.flush();
+    const text = readFileSync(file, 'utf8');
+    for (const key of [odd, 'sk-ant-api03-TESTKEY-log-0000-3f9a', 'sk-proj-TESTKEY-log-0000-77b1', 'sk-abcdefghijklmnopqrstuvwx']) expect(text).not.toContain(key);
+    expect(text).toContain('server: started with [key hidden]');
+    expect(text).toContain('Incorrect API key provided: [key hidden].');
+  });
+});
+
 describe('studio server process', () => {
   const SRC = join(import.meta.dirname, '..', 'src');
   const REPO = join(import.meta.dirname, '..', '..', '..');
@@ -514,9 +640,10 @@ describe('studio server process', () => {
   const agentConfig = { config: { mcpServers: { lynkmotion: { command: '/Apps/Lynk Motion', args: ['/Apps/cli.mjs', 'mcp'] } } }, command: '"/Apps/bin/lynk"' };
 
   it.runIf(process.platform !== 'win32')('opens a project in a utility process, not in the main process', async () => {
-    // main loads neither the engine nor the server
+    // main loads neither the engine nor the server, nor a provider SDK (a key is checked in key-check.ts)
     const loaded = importsOf(join(SRC, 'main.ts'));
-    expect(loaded.filter((s) => /@lynkmotion\/(engine|core)|cli\/src\/(server|actions)/.test(s))).toEqual([]);
+    expect(loaded.filter((s) => /@lynkmotion\/(engine|core)|cli\/src\/(server|actions)|@anthropic-ai|^openai|@lynkmotion\/cli\/assistant$|assistant\/(providers|anthropic|openai)/.test(s))).toEqual([]);
+    expect(loaded).toContain('@lynkmotion/cli/assistant/keys');
 
     const dir = join(tempDir(), 'Klant video');
     mkdirSync(dir);
@@ -579,9 +706,18 @@ describe('studio server process', () => {
     mkdirSync(dir);
     const st = await ProjectStore.init(dir, { name: 'Sluiten', width: 360, height: 640 });
     await st.apply([{ op: 'clip.add', trackId: st.project.tracks[1].id, clip: { type: 'text', text: 'Tot ziens', start: 0, duration: 10 } }]);
+    const track = st.project.tracks[1].id;
     st.close();
+    // the in-app assistant, against a fake API: it looks at a frame (render_frame), in the server process
+    const api = await startFakeApi();
+    const msg = (id: string, content: unknown[], stop: string) => ({ sse: { id, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 5 } } });
+    api.queue(
+      msg('msg_1', [{ type: 'tool_use', id: 'toolu_frame', name: 'render_frame', input: { time: 1, width: 180 } }], 'tool_use'),
+      msg('msg_2', [{ type: 'text', text: 'Ik zie de tekst.' }], 'end_turn'),
+    );
     const env = { ...process.env, LYNK_FACES: '1' } as Record<string, string>;
-    const server = await startServerProcess(dir, { fork: nodeFork, entry: join(SRC, 'server-process.ts'), env, agentConfig, currentProjectFile: join(tempDir(), 'c.json') });
+    const server = await startServerProcess(dir, { fork: nodeFork, entry: join(SRC, 'server-process.ts'), env, agentConfig, currentProjectFile: join(tempDir(), 'c.json'), endpoints: { claude: api.url } });
+    server.send({ type: 'keys', keys: { claude: 'sk-ant-test-0000000000000000' } });
     const seen = new Map<number, string>();
     const note = () => { for (const [pid, c] of chromiumUnder(server.pid!)) seen.set(pid, c); };
     try {
@@ -591,9 +727,18 @@ describe('studio server process', () => {
       const faces = async () => ((await (await fetch(`${server.url}/api/state`)).json()) as { analysis: Record<string, { faces?: unknown }> }).analysis[asset.id]?.faces;
       await expect.poll(faces, { timeout: 90_000, interval: 250 }).toBeTruthy();
       note();
-      // an export, in a render session with parallel render pages (the server process renders no stills:
-      // an agent's stills render in its own `lynk mcp`). Followed as the studio follows it, by its
-      // 'export' events; she closes the project while it renders.
+      // a still, rendered in the server process by the in-app assistant's render_frame
+      const chat = await fetch(`${server.url}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'Kijk even' }) });
+      expect(chat.status).toBe(202);
+      const reply = async () => ((await (await fetch(`${server.url}/api/chat`)).json()) as { running: boolean; messages: { role: string; tools?: unknown[] }[] });
+      await expect.poll(async () => { note(); return (await reply()).running; }, { timeout: 60_000, interval: 50 }).toBe(false);
+      expect((await reply()).messages.at(-1)).toMatchObject({ role: 'assistant', tools: [{ name: 'render_frame', status: 'done' }] });
+      // the frame reached the model as an image
+      const answer = api.seen.filter((x) => x.path.startsWith('/v1/messages'))[1].body as { messages: { content: { type: string; content?: { type: string }[] }[] }[] };
+      expect(answer.messages.at(-1)!.content[0].content!.some((b) => b.type === 'image')).toBe(true);
+      note();
+      // an export, in a render session with parallel render pages. Followed as the studio follows it, by
+      // its 'export' events; she closes the project while it renders.
       const ws = new WebSocket(`${server.url.replace('http', 'ws')}/ws`);
       const rendering = new Promise<void>((resolve) => ws.addEventListener('message', (e) => {
         note();
@@ -608,6 +753,7 @@ describe('studio server process', () => {
       expect(seen.size).toBeGreaterThan(0);
     } finally {
       await server.stop();
+      await api.close();
     }
     // every Chromium process the project started has ended with it: none is left behind as an orphan
     await expect.poll(() => [...seen].filter(([pid]) => running(pid)), { timeout: 5_000 }).toEqual([]);

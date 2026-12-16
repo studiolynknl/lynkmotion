@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { Command, Option } from 'commander';
-import { projectJsonSchema, referenceMarkdown, toTimecode } from '@lynkmotion/core';
+import { parseTime, projectJsonSchema, referenceMarkdown, toTimecode } from '@lynkmotion/core';
 import { closeRenderers, ProjectStore, type ExportOptions, type QualityLevel } from '@lynkmotion/engine';
 import {
   applyOpsAction, contextAction, cutoutAction, exportAction, formatOpError, frameAction, importAction,
@@ -105,9 +105,13 @@ program.command('context')
   .argument('<dir>', 'project folder')
   .option('--words', 'list every timeline word with id and time')
   .option('--no-catalogue', 'leave out presets/templates')
+  .option('--from <time>', 'only the spoken text and silences from this time on (seconds or timecode)')
+  .option('--to <time>', 'only the spoken text and silences before this time')
   .action(async (dir: string, o) => {
     const store = await ws.open(dir);
-    process.stdout.write(contextAction(store, { words: o.words, catalogue: o.catalogue }) + '\n');
+    const fps = store.project.settings.fps;
+    const at = (t: string | undefined) => (t === undefined ? undefined : parseTime(t, fps));
+    process.stdout.write(contextAction(store, { words: o.words, catalogue: o.catalogue, from: at(o.from), to: at(o.to) }) + '\n');
   });
 
 program.command('project')
@@ -335,7 +339,7 @@ program.command('studio')
 
 program.command('mcp')
   .description('MCP server on stdio (for Claude and other agents)')
-  .argument('[dir]', 'default project folder for tools that take no project (default: the project open in the studio)')
+  .argument('[dir]', 'project folder for tools called without one (default: none; the agent asks which project and passes it)')
   .action(async (dir?: string) => {
     const { runMcpStdio } = await import('./mcp.ts');
     await runMcpStdio(dir);

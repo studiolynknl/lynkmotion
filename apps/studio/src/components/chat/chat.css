@@ -1,0 +1,109 @@
+/*
+ * The composer (R3-02, R3-03, R3-05A): a field with a visible outline, the send button at its bottom
+ * right. Tokens only. Lime only when the send button is the screen's primary action.
+ */
+.composer {
+  display: flex; flex-direction: column; gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--fill-subtle);
+}
+/* the ring goes round the whole composer, as round any field */
+.composer:has(.composer-input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.composer-input {
+  display: block; width: 100%; height: auto; min-height: 0; padding: var(--space-1) 0; resize: none;
+  border: 0; border-radius: 0; background: transparent; color: var(--text);
+}
+.composer-input:focus-visible { outline: none; }
+.composer-input::placeholder { color: var(--text-dim-glass); opacity: 1; }
+.composer-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.composer-note { min-width: 0; color: var(--text-dim-glass); }
+.composer-send { flex: none; }
+.composer-send.is-white { background: var(--text); color: var(--bg-000); font-weight: 600; }
+.composer-send.is-white:hover:not(:disabled) { background: var(--white); }
+/* round icon buttons at the composer's bottom right (R3-03, R3-05A): send, or stop while the assistant works */
+.composer-round {
+  flex: none; display: grid; place-items: center; width: var(--target-md); height: var(--target-md); padding: 0;
+  border: 0; border-radius: 50%; transition: background var(--duration-fast);
+}
+.composer-round.is-white { background: var(--text); color: var(--bg-000); }
+.composer-round.is-white:hover:not(:disabled) { background: var(--white); }
+.composer-round.is-primary { background: var(--accent); color: var(--accent-ink); }
+.composer-stop { background: var(--fill-strong); color: var(--text); }
+.composer-stop:hover { background: var(--line-strong); }
+.composer.is-disabled { border-color: var(--fill-strong); }
+.composer-input:disabled { cursor: default; }
+
+/* ---------- the chat panel (R3-03 working, R3-05A editing) ---------- */
+.chat-panel { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
+.chat-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+  padding: var(--space-4) var(--space-3) var(--space-3) var(--space-5); border-bottom: 1px solid var(--fill-subtle);
+}
+.chat-head-text { min-width: 0; }
+.chat-title { margin: 0; }
+.chat-subtitle { margin: 0; color: var(--text-dim-glass); }
+.chat-log {
+  flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--fill-strong) transparent;
+  padding: var(--space-4) var(--space-5);
+}
+.chat-log:focus-visible { outline-offset: calc(var(--space-1) / -2); }
+/* the conversation sits at the bottom of the log while it is short, as a chat does */
+.chat-log-inner { min-height: 100%; display: flex; flex-direction: column; justify-content: flex-end; gap: var(--space-4); }
+.chat-msg { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.chat-msg p { margin: 0; }
+.chat-msg.is-user { align-self: flex-end; max-width: 82%; }
+.chat-bubble {
+  padding: var(--space-2) var(--space-3); border-radius: var(--radius-lg) var(--radius-lg) var(--space-1) var(--radius-lg);
+  background: var(--fill-selected); overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.chat-msg.is-reply { align-self: stretch; max-width: 100%; }
+.chat-speaker { font-weight: 600; color: var(--text-dim-glass); }
+.chat-text { overflow-wrap: anywhere; white-space: pre-wrap; }
+.chat-note { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-dim-glass); }
+.chat-error { display: flex; align-items: flex-start; gap: var(--space-2); color: var(--text); }
+.chat-error > svg { flex: none; margin-top: calc(var(--space-1) / 2); color: var(--warn); }
+.chat-error-link { height: auto; min-height: var(--target-sm); padding: 0 var(--space-1); }
+.chat-undo { display: flex; flex-direction: column; align-items: flex-start; gap: calc(var(--space-1) / 2); }
+.chat-undo-btn {
+  display: inline-flex; align-items: center; gap: var(--space-2); height: var(--target-sm); padding: 0 var(--space-2);
+  border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-dim-glass);
+  transition: background var(--duration-fast), color var(--duration-fast);
+}
+.chat-undo-btn:hover:not(:disabled) { background: var(--fill-subtle); color: var(--text); }
+.chat-undo .chat-note { padding: 0 var(--space-2); }
+/* the plan inside a reply: no glass of its own, a quiet fill on the panel */
+.progress-card.is-in-chat {
+  width: auto; padding: var(--space-4); gap: var(--space-3); border-radius: var(--radius-md); background: var(--fill-subtle);
+}
+.progress-card.is-in-chat .progress-steps { gap: var(--space-3); }
+.chat-foot { flex: none; display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--space-3) var(--space-3); }
+.chat-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.chat-chip {
+  height: var(--target-sm); padding: 0 var(--space-3); border: 1px solid var(--fill-strong); border-radius: var(--radius-pill);
+  background: transparent; color: var(--text-dim-glass); white-space: nowrap;
+  transition: background var(--duration-fast), color var(--duration-fast);
+}
+.chat-chip:hover { background: var(--fill-subtle); color: var(--text); }
+.chat-panel .composer { padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); }
+
+/* R3-03: beside her video while the assistant works */
+.chat-panel.is-working { flex: none; width: var(--chat-working-width); height: min(var(--chat-working-height), 100%); border-radius: var(--radius-lg); }
+.working .chat-panel { pointer-events: auto; }
+.working.is-leaving .chat-panel { pointer-events: none; }
+
+/* R3-05A: between the rail and the stage; narrower below 1440 px and for 4:5; floating where it does not fit */
+.workspace { --chat-w: var(--chat-width); }
+.workspace.chat-narrow { --chat-w: var(--chat-width-narrow); }
+.workspace.has-chat:not(.chat-floating) { grid-template-columns: var(--rail-width) var(--chat-w) minmax(0, 1fr) var(--inspector-width); }
+.chat-column { min-height: 0; }
+.chat-panel.is-editing { min-height: 0; }
+.chat-panel.is-floating {
+  position: absolute; z-index: 4; top: var(--space-3); bottom: var(--space-3);
+  left: calc(var(--space-3) + var(--rail-width) + var(--space-3)); width: var(--chat-w);
+  box-shadow: var(--shadow-dialog);
+}
+/* The floating chat covers the stage's left part: the stage's own tools sit centred in the part it leaves free
+   (wrapping where it is narrow), so none is hidden under the chat (WCAG 2.4.11). */
+.workspace.has-chat.chat-floating .stage-tools {
+  margin-left: calc(var(--chat-w) + var(--space-3)); max-width: calc(100% - var(--chat-w) - var(--space-3));
+}

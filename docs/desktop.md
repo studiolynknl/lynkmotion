@@ -14,7 +14,7 @@ Settings, recent projects, logs and downloaded whisper models live in `%APPDATA%
 
 ## Installing on macOS
 
-The Mac app needs macOS 12 or newer. It is an Intel build: Intel Macs run it directly, and Macs with Apple Silicon (M1 and later) run it through Rosetta 2, which macOS offers to install the first time. Under Rosetta exports and transcription are slower than a native build would be; a native Apple Silicon build follows once GitHub has runners for it available. Download `Lynk-Motion-<version>-x64.dmg` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest), open it and drag **Lynk Motion** to **Applications**.
+The Mac app needs macOS 12 or newer. There is one download for every Mac: a universal app that runs natively on Apple silicon (M1 and later) and on Intel Macs, with FFmpeg, whisper.cpp and Chromium for both. Download `Lynk-Motion-<version>-universal.dmg` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest), open it and drag **Lynk Motion** to **Applications**. See [The universal Mac build](#the-universal-mac-build) for how it is made.
 
 Until the app is signed with an Apple Developer ID, macOS refuses to open it the first time ("Apple could not verify…"). Click **Done**, open **System Settings → Privacy & Security**, scroll to the message about Lynk Motion and click **Open Anyway**. macOS asks once more; after that the app opens normally. If the app opens but importing or exporting fails because macOS blocks one of the bundled tools, remove the download mark from the whole app in Terminal:
 
@@ -30,9 +30,33 @@ On every start the app checks the GitHub releases of this repository. When a new
 
 Only published releases count. Drafts and pre-releases are invisible to the updater.
 
-Switch off **Automatisch bijwerken** (**Update automatically**) in the editor's **Instellingen** (**Settings**) to skip the check on start; **Help → Check for updates** still works. The setting holds for every project.
+Switch off **Automatisch bijwerken** (**Update automatically**) in **Instellingen** (**Settings**), tab **Algemeen** (**General**), to skip the check on start; **Help → Check for updates** still works. The setting holds for every project.
 
 On macOS this needs a signed app: macOS only installs an update signed by the same developer. A Mac build without a Developer ID (see [Signing the Mac app](#signing-the-mac-app)) still checks on start, but offers to open the releases page instead of downloading. Install the new version by replacing the app in **Applications**; your settings and projects stay.
+
+## Settings
+
+The settings button at the top right opens **Instellingen** (**Settings**), on the start screen and inside a project. The settings hold for every project. They have two tabs. From the start screen the dialog opens on **AI-assistent**; inside a project it opens on **Algemeen**, unless the chat sent you there because a key is missing or does not work.
+
+**Algemeen** (**General**):
+
+- **Taal** (**Language**): Nederlands, the default, or English.
+- **Rustige beweging** (**Calm motion**): Systeem, Aan or Uit. With less motion, panels fade instead of sliding, in 300 ms at most.
+- **Veilige zones tonen** (**Show safe zones**): shows where the buttons of TikTok and Instagram fall over the video.
+- **Automatisch bijwerken** (**Update automatically**), only in the app: see [Updates](#updates).
+
+**AI-assistent** (**AI assistant**) sets up the chat in the app:
+
+- **Welke AI bewerkt je video?** (**Which AI edits your video?**): **Claude** (by Anthropic) or **ChatGPT** (by OpenAI). The choice applies to every project, and the chat and the tool rail show its name.
+- **The key.** Paste an API key from that provider and choose **Bewaren** (**Save**). The app checks it with the provider straight away and says **Werkt. Bewaard op deze computer.** (**Works. Saved on this computer.**) or what is wrong: a key that does not work, no credit left, too many requests, or no connection. Afterwards the field shows only the start of the key and its last four characters; **Wijzigen** (**Change**) replaces it. Each provider has its own key, so switching back and forth keeps both. When the first look at the key fails, **Opnieuw proberen** (**Try again**) asks again.
+- **Cost.** The dialog says it in plain words: you pay per use to the provider, not through Lynk Motion. The provider bills each use to your own account. **Waar vind ik mijn sleutel?** (**Where do I find my key?**) opens the provider's key page in your browser.
+- **Andere AI-app koppelen** (**Connect another AI app**): for advanced use. **Koppelen** (**Connect**) opens the **Claude koppelen** dialog with the MCP configuration, so an AI app outside Lynk Motion, such as the Claude app, can edit your videos. See [Connecting an AI agent](#connecting-an-ai-agent).
+
+**Where the key is kept.** The key never leaves the computer except in the calls to the provider you chose.
+
+- In the desktop app, the app encrypts each key with the operating system's keychain (Electron `safeStorage`: the Keychain on a Mac, DPAPI on Windows) and stores only the encrypted form in `settings.json` in the app's data folder. Where the system offers no encryption, the key is not saved. The key is decrypted only to hand it to the studio's server process, which makes the model calls and keeps the key in memory. A new key is checked in a short-lived process of its own.
+- In the browser (`lynk studio`), the studio server keeps the key in `keys.json` in the user settings folder (`%APPDATA%/Lynk Motion`, `~/Library/Application Support/Lynk Motion` or `~/.config/Lynk Motion`; `LYNK_CONFIG_DIR` changes it), with file mode 0600, readable only by you. `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` win when they are set.
+- Either way the page never receives a key, only its start and last four characters. A key is never written to `localStorage`, `project.json`, the chat history (`.cache/chat.json`), `main.log` or an error message.
 
 ## What is in the app
 
@@ -42,7 +66,7 @@ On Windows:
 Lynk Motion/
   Lynk Motion.exe
   resources/
-    app/dist/          main.mjs (the window), server-process.mjs (the studio server), cli.mjs (the lynk command), preload.cjs, welcome.html
+    app/dist/          main.mjs (the window), server-process.mjs (the studio server), cli.mjs (the lynk command), preload.cjs, welcome.html and welcome-settings.js (Instellingen on the start screen)
     app/node_modules/  playwright-core and electron-updater
     studio/            the built studio, also used to render export frames
     tools/ffmpeg/      ffmpeg.exe, ffprobe.exe, licence and source notes
@@ -51,16 +75,20 @@ Lynk Motion/
     bin/lynk.cmd       the lynk command for terminals and agents
 ```
 
-On macOS the same folders sit inside the app bundle, and the tools have no `.exe`:
+On macOS the same folders sit inside the app bundle, and the tools have no `.exe`. The tools come twice, once per architecture:
 
 ```
 Lynk Motion.app/Contents/
-  MacOS/Lynk Motion
-  Resources/app/  Resources/studio/  Resources/tools/{ffmpeg,chromium,whisper}/
+  MacOS/Lynk Motion    Electron, for arm64 and x86_64
+  Resources/app/  Resources/studio/
+  Resources/tools/darwin-arm64/{ffmpeg,chromium,whisper}/   for Apple silicon
+  Resources/tools/darwin-x64/{ffmpeg,chromium,whisper}/     for Intel Macs and Rosetta
   Resources/bin/lynk   the lynk command (a shell script)
 ```
 
 The studio server for the open project runs in its own process (an Electron utility process started from `server-process.mjs`), not in the window's process, so importing, analysing and exporting never hold up the window. The app points that process at the bundled tools through `LYNK_FFMPEG`, `LYNK_FFPROBE`, `LYNK_CHROMIUM_PATH`, `LYNK_WHISPER_BIN` and `LYNK_STUDIO_DIST`. A variable you set yourself wins, so you can use your own FFmpeg build.
+
+The AI assistant's keys stay on the computer; see [Settings](#settings) for where they are kept.
 
 Local transcription uses whisper.cpp. The model is downloaded once, the first time you transcribe, into the `whisper-models` folder of the app's data folder (`LYNK_WHISPER_MODELS`; `%APPDATA%/Lynk Motion/whisper-models` on Windows, `~/Library/Application Support/Lynk Motion/whisper-models` on a Mac): `base.en` for English and `base` for other languages, about 150 MB each. Pass `--model small` or another whisper.cpp model name to `lynk transcribe` for a different one. The API providers (OpenAI, Deepgram, ElevenLabs) work as described in the README, with their keys set as environment variables.
 
@@ -70,7 +98,7 @@ The preview, filmstrip and waveform of an imported video come first. Face detect
 
 ## Connecting an AI agent
 
-**Help → Connect an AI agent** shows the MCP configuration for this installation. With a project open it opens the editor's **Claude koppelen** dialog (**Connect Claude** in English), which copies the configuration for you; on the start screen a message box shows it and copies it to the clipboard. It looks like this:
+**Help → Connect an AI agent** shows the MCP configuration for this installation. With a project open it opens the editor's **Claude koppelen** dialog (**Connect Claude** in English), which copies the configuration for you; on the start screen a message box shows it and copies it to the clipboard. **Instellingen › AI-assistent › Andere AI-app koppelen** opens the same dialog, on the start screen too. It looks like this:
 
 ```json
 {
@@ -86,7 +114,7 @@ The preview, filmstrip and waveform of an imported video come first. Face detect
 
 On a Mac the command is `/Applications/Lynk Motion.app/Contents/MacOS/Lynk Motion` and the first argument `/Applications/Lynk Motion.app/Contents/Resources/app/dist/cli.mjs`; the dialog shows the right paths for your installation.
 
-`ELECTRON_RUN_AS_NODE=1` makes the app's executable behave as Node.js, so agents need no separate Node installation. Paste the block into Claude Desktop's configuration, or the equivalent of another MCP client. Without a folder the agent edits the project that is open in the app; add a project folder after `"mcp"` to always open that project, or let the agent pass one per call.
+`ELECTRON_RUN_AS_NODE=1` makes the app's executable behave as Node.js, so agents need no separate Node installation. Paste the block into Claude Desktop's configuration, or the equivalent of another MCP client. Without a folder the agent asks you which project to edit before it changes anything: the tools tell it which project is open in the app, and it passes that folder per call once you agree. Add a project folder after `"mcp"` to always open that project without asking.
 
 For terminals, `resources/bin/lynk.cmd` is the full `lynk` CLI. Add the `bin` folder to your `PATH` to type `lynk` anywhere:
 
@@ -119,10 +147,10 @@ To build an installer:
 ```bash
 pnpm --filter @lynkmotion/desktop fetch-tools
 pnpm --filter @lynkmotion/desktop dist:win   # on Windows
-pnpm --filter @lynkmotion/desktop dist:mac   # on an Intel Mac
+pnpm --filter @lynkmotion/desktop dist:mac   # on an Intel Mac: the universal app
 ```
 
-`fetch-tools` runs on Windows and macOS. On Windows it downloads the pinned FFmpeg and whisper.cpp builds and checks their SHA-256 against `PINNED` in `apps/desktop/scripts/fetch-tools.mjs`. On macOS, where neither project publishes a build, it compiles FFmpeg (with x264) and whisper.cpp from the source pinned in `PINNED_SOURCE`, linked so they need nothing but macOS itself; that takes about ten minutes and needs the Xcode command line tools, CMake, pkg-config and nasm. Both install the Chromium headless shell that matches playwright-core. The installers land in `apps/desktop/release`. On Linux, `fetch-tools --from-system` links your own tools instead and `dist:dir` builds an unpacked app, which is enough to test the packaging.
+`fetch-tools` runs on Windows and macOS. On Windows it downloads the pinned FFmpeg and whisper.cpp builds and checks their SHA-256 against `PINNED` in `apps/desktop/scripts/fetch-tools.mjs`. On macOS, where neither project publishes a build, it compiles FFmpeg (with x264) and whisper.cpp from the source pinned in `PINNED_SOURCE`, linked so they need nothing but macOS itself, once for each architecture of the universal app; that takes about ten minutes per architecture and needs an Intel Mac with the Xcode command line tools, CMake, pkg-config and nasm. `fetch-tools --arch x64` or `--arch arm64` builds one of the two. Both install the Chromium headless shell that matches playwright-core. The installers land in `apps/desktop/release`. On Linux, `fetch-tools --from-system` links your own tools instead and `dist:dir` builds an unpacked app, which is enough to test the packaging.
 
 The desktop tests are part of `pnpm test`: `apps/desktop/test/app.e2e.test.ts` drives the real app with Playwright (under Xvfb on Linux), `cli.test.ts` runs the bundled CLI the way an installed copy does, and `packaging.test.ts` checks the installer and updater settings.
 
@@ -130,24 +158,49 @@ To update a bundled tool on Windows, change its `url` and `version` in `PINNED`,
 
 ## Releasing
 
-First set `"version"` in `apps/desktop/package.json` to the new version, for example `0.2.0`, and get that commit onto `main`. Then start the release in one of two ways.
+First set `"version"` in `apps/desktop/package.json` to the new version, for example `0.3.0`, and get that commit onto `main`. Then start the release in one of two ways.
 
 **With git.** Tag the commit and push the tag:
 
 ```bash
-git tag v0.2.0 origin/main
-git push origin v0.2.0
+git tag v0.3.0 origin/main
+git push origin v0.3.0
 ```
 
 The Release workflow creates a **draft** release with the Windows installer, the Mac `.dmg` and `.zip`, their `.blockmap` files, `latest.yml` and `latest-mac.yml`. Check the draft on GitHub, edit the notes, and publish it.
 
-**On GitHub's website.** Under **Releases**, choose **Draft a new release**. Type `v0.2.0` as the tag, pick **Create new tag: v0.2.0 on publish** with target `main`, write the title and notes, and click **Publish release**. Publishing starts the Release workflow, which adds the files to your release and leaves its title, notes and status alone. Saving the release as a draft starts nothing, so nothing is built until you publish.
+**On GitHub's website.** Under **Releases**, choose **Draft a new release**. Type `v0.3.0` as the tag, pick **Create new tag: v0.3.0 on publish** with target `main`, write the title and notes, and click **Publish release**. Publishing starts the Release workflow, which adds the files to your release and leaves its title, notes and status alone. Saving the release as a draft starts nothing, so nothing is built until you publish.
 
-Either way, the workflow (`.github/workflows/release.yml`) builds the Windows installer on Windows and the Mac app on an Intel Mac, and smoke-tests each packaged app with the system FFmpeg and Chromium out of reach: it creates a project, imports media (with face detection), transcribes it with the bundled whisper.cpp and exports an MP4. Only when both pass are the files attached, by one job, so the two builds never race to create the release. Installed apps pick up a release once it is published and has its files, on their next start. With the website route that is about 10 minutes after you click Publish.
+Either way, the workflow (`.github/workflows/release.yml`) builds the Windows installer on Windows and the universal Mac app on an Intel Mac, and smoke-tests each packaged app with the system FFmpeg and Chromium out of reach: it creates a project, imports media (with face detection), transcribes it with the bundled whisper.cpp and exports an MP4. Only when both pass are the files attached, by one job, so the two builds never race to create the release. Installed apps pick up a release once it is published and has its files, on their next start. With the website route that is about 10 minutes after you click Publish.
 
 The workflow stops when the tag does not match the version in `package.json`. A release published on the website then stays without files: delete the release and its tag, fix the version, and publish again. Started by hand (**Actions → Release → Run workflow**), the workflow builds and tests without touching any release and keeps the installers as run artifacts.
 
 The workflow never replaces files a release already has: once a release has both `latest.yml` and `latest-mac.yml`, later runs for that tag stop straight away. Never change or delete those files by hand either: installed apps compare against `latest.yml` and the blockmap to download only what changed.
+
+## The universal Mac build
+
+The Mac download is one universal app for Apple silicon and Intel Macs. It is built on GitHub's Intel Mac runner, because GitHub had no Apple silicon runner for this repository.
+
+**How it is made.** `fetch-tools` builds the tools twice, into `apps/desktop/vendor/tools/darwin-x64` and `apps/desktop/vendor/tools/darwin-arm64`. The x64 slice is built natively. For the arm64 slice, x264 and FFmpeg are cross-compiled with `-arch arm64` (FFmpeg with `--enable-cross-compile`), and whisper.cpp with `CMAKE_OSX_ARCHITECTURES=arm64`, so it uses NEON, Metal and Accelerate. Both FFmpeg builds have the VideoToolbox H.264 encoder (`h264_videotoolbox`), and the script stops when one does not. The arm64 Chromium headless shell is Playwright's mac-arm64 build, as the x64 one is its mac-x64 build. Nothing is downloaded prebuilt apart from Chromium. The script checks each binary with `lipo -archs` (its own architecture only) and `otool -L` (only `/usr/lib` and `/System`).
+
+electron-builder then builds the app for x64 and for arm64 and merges the two into one with `@electron/universal`: Electron's own binaries become universal binaries. Both builds carry the same `tools` folder, so `x64ArchFiles` and `singleArchFiles` in `electron-builder.json` cover `Contents/Resources/tools/**`, and the merge keeps both slices as they are. The files are `Lynk-Motion-<version>-universal.dmg` and `Lynk-Motion-<version>-universal.zip`, and `latest-mac.yml` points at the zip, so every Mac updates from the same file. The app is signed (ad hoc without a Developer ID) after the merge, the tools included.
+
+**How to check it.** On a Mac, `lipo` shows the architectures of each binary:
+
+```bash
+app="/Applications/Lynk Motion.app"
+lipo -archs "$app/Contents/MacOS/Lynk Motion"                             # x86_64 arm64
+lipo -archs "$app/Contents/Resources/tools/darwin-arm64/ffmpeg/ffmpeg"    # arm64
+lipo -archs "$app/Contents/Resources/tools/darwin-x64/ffmpeg/ffmpeg"      # x86_64
+otool -L "$app/Contents/Resources/tools/darwin-arm64/ffmpeg/ffmpeg"       # only /usr/lib and /System
+codesign --verify --deep --strict "$app"
+```
+
+The Release workflow runs these checks on every build. Its smoke test then runs the x64 slice, because the runner is an Intel Mac: it imports, transcribes and exports, and the log shows the encoder the export used (`export encoder: h264_videotoolbox`, or `libx264` with the reason when VideoToolbox could not start).
+
+**How the slice is chosen.** The app and the bundled `lynk` pick the tools by the architecture they run as (`toolsDir` in `apps/desktop/src/paths.ts`): `darwin-arm64` on Apple silicon, `darwin-x64` on an Intel Mac. When you open the app with Rosetta (**Get Info → Open using Rosetta**), it runs as x64 and uses the x64 slice; that works, only slower. If a tool of the slice is missing, the app does not start: it shows which file is missing (for example `…/tools/darwin-arm64/ffmpeg/ffmpeg`) and asks you to download the app again. It never falls back to tools installed elsewhere on the Mac, unless you point it at one yourself: a tool whose variable you set (`LYNK_FFMPEG`, `LYNK_FFPROBE`, `LYNK_CHROMIUM_PATH` or `LYNK_WHISPER_BIN`) may be missing from the app. `lynk` names the missing file in the terminal and exits.
+
+**Testing on Apple silicon.** The arm64 slice cannot run in CI, which has only the Intel runner. Lars tests it first on a real Apple silicon Mac: install the universal dmg, import a video, transcribe it and export it, and check in **Activity Monitor** that Lynk Motion and `ffmpeg` show **Apple** under **Kind**, not **Intel**.
 
 ## Signing the Mac app
 

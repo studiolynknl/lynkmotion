@@ -44,6 +44,10 @@ describe('lynk CLI', () => {
     expect(ctx.code).toBe(0);
     expect(ctx.stdout).toContain(res.created[0]);
     expect(ctx.stdout).toContain('CLI reel');
+    // a range, as MCP's get_context takes it: the clips stay whole
+    const part = await lynk('context', dir, '--from', '0:01', '--to', '2');
+    expect(part.code).toBe(0);
+    expect(part.stdout).toContain(res.created[0]);
 
     // ops from a file, with an atomic failure that names the op and a hint
     const bad = join(dir, 'bad.json');

@@ -64,6 +64,13 @@ button:disabled { cursor: default; opacity: 0.4; }
 }
 .rail-item:hover { background: var(--fill-subtle); color: var(--text); }
 .rail-item[aria-pressed='true'] { background: var(--fill-selected); color: var(--text); }
+/* under the chat, the first item (R3-05A) */
+.rail-divider { flex: none; align-self: stretch; height: 1px; margin: var(--space-1) var(--space-5); background: var(--fill-selected); }
+/* Seven items and the divider: in windows under 860 px tall the items get shorter, so the rail never clips. */
+@media (max-height: 859px) {
+  .rail { gap: calc(var(--space-1) / 2); }
+  .rail-item { height: var(--space-12); gap: var(--space-1); }
+}
 .flyout {
   position: absolute; z-index: 5; top: 0; bottom: 0; left: calc(100% + var(--space-3)); width: var(--inspector-width);
   display: flex; flex-direction: column; min-height: 0;
@@ -208,6 +215,16 @@ select option { background: var(--bg-200); color: var(--text); }
 
 /* ---------- inspector column ---------- */
 .inspector-column { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+/* level with her video, top and bottom (round 3 section 3.6): Viewer.tsx reports where the fitted video sits */
+/*
+ * Next to the video and as tall as it, but never shorter than --inspector-min-height: next to a shorter
+ * (landscape or square) video it keeps that height, centred on the video, and stays inside the workspace.
+ */
+.workspace.video-fitted > .inspector-column {
+  --inspector-height: min(max(var(--video-height), var(--inspector-min-height)), 100%);
+  position: relative; align-self: start; height: var(--inspector-height);
+  top: clamp(0px, calc(var(--video-top) - (var(--inspector-height) - var(--video-height)) / 2), calc(100% - var(--inspector-height)));
+}
 .inspector-column > .tabs { margin: var(--space-3) var(--space-3) 0; }
 .inspector { display: flex; flex-direction: column; gap: var(--space-5); padding: var(--space-4) var(--space-5) var(--space-5); }
 .inspector > .panel-empty { padding: 0; }

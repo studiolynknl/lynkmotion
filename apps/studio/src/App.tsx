@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { LynkMark } from './components/brand/LynkMark.tsx';
 import { Backdrop } from './components/shell/Backdrop.tsx';
 import { ToolRail } from './components/shell/ToolRail.tsx';
@@ -12,15 +12,20 @@ import { ToolFlyout } from './components/LeftPanel.tsx';
 import { Timeline } from './components/Timeline.tsx';
 import { TranscriptPanel } from './components/TranscriptPanel.tsx';
 import { SettingsDialog } from './components/SettingsDialog.tsx';
-import { Viewer } from './components/Viewer.tsx';
+import { Viewer, type VideoFit } from './components/Viewer.tsx';
 import { Handover } from './components/stage/Handover.tsx';
-import { WaitingScreen } from './components/stage/WaitingScreen.tsx';
+import { StartBackdrop, StartScreen } from './components/stage/StartScreen.tsx';
 import { WorkingScreen } from './components/stage/WorkingScreen.tsx';
+import { ChatPanel } from './components/chat/ChatPanel.tsx';
+import { useChatLayout } from './lib/chatLayout.ts';
+import { api } from './lib/api.ts';
 import { desktop } from './lib/desktop.ts';
 import { useReducedMotion } from './lib/motion.ts';
 import { installShortcuts } from './lib/shortcuts.ts';
 import { startSync, useStudio } from './lib/store.ts';
 import { useStrings } from './strings/index.ts';
+
+const closeDialog = () => useStudio.setState({ dialog: null, settingsReason: null });
 
 function ErrorToast() {
   const s = useStrings();
@@ -41,7 +46,10 @@ function ErrorToast() {
   );
 }
 
-/** The inspector column: Eigenschappen and Gesproken tekst, as two tabs on one glass panel. */
+/**
+ * The inspector column: Eigenschappen and Gesproken tekst, as two tabs on one glass panel. It is as tall as
+ * her video and level with it, centred next to it (R3-05A); longer content scrolls inside it.
+ */
 function RightPanel() {
   const s = useStrings();
   const tab = useStudio((s) => s.rightTab);
@@ -58,24 +66,50 @@ function RightPanel() {
   );
 }
 
-/** Rail at the left with its flyout, the video stage, the inspector column at the right. */
+/**
+ * Rail at the left with its flyout, the chat panel when it is open (R3-05A), the video stage, the inspector
+ * column at the right. While the assistant works (the working stage draws its own chat) the chat's column
+ * stays empty here, so her video is already where the editor will show it.
+ */
 function Workspace({ onCanvas }: { onCanvas: (c: HTMLCanvasElement | null) => void }) {
-  const tool = useStudio((s) => s.railTool);
+  const s = useStrings();
+  const tool = useStudio((x) => x.railTool);
+  const chatOpen = useStudio((x) => x.chatOpen);
+  const working = useStudio((x) => x.stage === 'working');
+  const provider = useStudio((x) => x.chatProvider);
+  const setChatOpen = useStudio((x) => x.setChatOpen);
+  const aspect = useStudio((x) => (x.project ? x.project.settings.width / x.project.settings.height : 9 / 16));
+  const layout = useChatLayout(aspect);
   const setTool = (t: typeof tool) => useStudio.setState({ railTool: t });
+  const closeChat = () => {
+    setChatOpen(false);
+    // back to where she opens it again
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=rail-chat]')?.focus());
+  };
+  // the inspector is as tall as her video and level with it (round 3 section 3.6): the viewer reports where the video sits
+  const [fit, setFit] = useState<VideoFit | null>(null);
+  const onFit = useCallback((f: VideoFit | null) => setFit((prev) => (prev?.top === f?.top && prev?.height === f?.height ? prev : f)), []);
+  const cls = ['workspace', chatOpen && 'has-chat', layout.narrow && 'chat-narrow', layout.floating && 'chat-floating', fit && 'video-fitted'].filter(Boolean).join(' ');
+  const fitVars = fit ? ({ '--video-top': `${fit.top}px`, '--video-height': `${fit.height}px` } as CSSProperties) : undefined;
   return (
-    <div className="workspace">
+    <div className={cls} style={fitVars}>
       <div className="rail-column" data-panel="rail">
-        <ToolRail active={tool} onChange={(t) => setTool(tool === t ? null : t)} />
+        <ToolRail
+          active={tool} onChange={(t) => setTool(tool === t ? null : t)}
+          chat={{ open: chatOpen, label: s.settings.providers[provider].name, onToggle: () => setChatOpen(!chatOpen) }}
+        />
         {tool && <ToolFlyout tool={tool} onClose={() => setTool(null)} />}
       </div>
-      <Viewer onCanvas={onCanvas} />
+      {chatOpen && !working && <ChatPanel mode="editing" onClose={closeChat} />}
+      {chatOpen && working && !layout.floating && <div className="chat-column" data-panel="chat" aria-hidden />}
+      <Viewer onCanvas={onCanvas} onFit={onFit} />
       <RightPanel />
     </div>
   );
 }
 
 /**
- * The studio by journey stage (lib/stage.ts). `waiting`: the empty project, screen 02. `working`,
+ * The studio by journey stage (lib/stage.ts). `waiting`: the empty project, "Wat wil je maken?" (R3-02). `working`,
  * `handover` and `editing` share one editor tree, so the Viewer and its preview engine stay one instance
  * and her video never reloads: while Claude works the editor's panels are hidden and the working screen
  * is drawn over it, the handover animates the panels in around the video, then she edits.
@@ -87,6 +121,8 @@ export function App() {
   const exportOpen = useStudio((s) => s.exportOpen);
   const stage = useStudio((s) => s.stage);
   const dialog = useStudio((s) => s.dialog);
+  const claudeSeen = useStudio((s) => s.claudeSeen);
+  const settingsReason = useStudio((s) => s.settingsReason);
   const [frame, setFrame] = useState<HTMLCanvasElement | null>(null);
   const reducedMotion = useReducedMotion();
   useEffect(() => startSync(), []);
@@ -99,16 +135,22 @@ export function App() {
     <Fragment key="overlays">
       {!connected && <div className="toast">{s.disconnected}</div>}
       <ErrorToast />
-      {dialog === 'settings' && <SettingsDialog />}
-      {dialog === 'connect' && <ConnectDialog />}
+      {dialog === 'settings' && (
+        <SettingsDialog
+          onClose={closeDialog} onConnect={() => useStudio.setState({ dialog: 'connect', settingsReason: null })}
+          initialTab={settingsReason ? 'assistant' : 'general'}
+          reason={settingsReason ? s.settings.reason[settingsReason.kind](s.settings.providers[settingsReason.provider].name) : undefined}
+        />
+      )}
+      {dialog === 'connect' && <ConnectDialog onClose={closeDialog} connected={claudeSeen} loadConfig={api.agentConfig} />}
     </Fragment>
   );
   if (stage === 'waiting') {
     return (
       <div className="app" data-stage={stage} data-reduced-motion={reducedMotion || undefined}>
-        <Backdrop source={null} />
+        <StartBackdrop />
         <TopBar editorControls={false} />
-        <WaitingScreen onConnect={() => useStudio.setState({ dialog: 'connect' })} />
+        <StartScreen />
         {toasts}
       </div>
     );

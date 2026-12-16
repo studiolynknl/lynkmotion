@@ -1,10 +1,14 @@
-// How the macOS app is signed, decided by the secrets the release workflow passes in.
+// The electron-builder config package.mjs builds with, and how the macOS app is signed, decided by
+// the secrets the release workflow passes in.
 //
 // With an Apple Developer ID certificate (CSC_LINK + CSC_KEY_PASSWORD) the app is signed with
 // hardened runtime, and notarized when the Apple ID details are there too. Only such an app can
 // install its own updates: Squirrel.Mac checks that an update is signed by the same developer.
 // Without a certificate the app is signed ad hoc. It runs once the user allows it in System
 // Settings, and it announces new versions instead of installing them.
+
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 
 const ENTITLEMENTS = '../build-resources/entitlements.mac.plist';
 
@@ -34,4 +38,31 @@ const SIGNING_ENV = ['CSC_LINK', 'CSC_KEY_PASSWORD', 'CSC_NAME', 'APPLE_ID', 'AP
  */
 export function dropEmptySigningEnv(env) {
   for (const key of SIGNING_ENV) if (env[key] === '') delete env[key];
+}
+
+/** The architectures of the universal Mac app; each has its own tool slice, tools/darwin-<arch>. */
+export const MAC_ARCHS = ['x64', 'arm64'];
+
+/** The tools every slice holds (TOOLS in src/paths.ts, which the app reads them by). */
+export const MAC_TOOLS = ['ffmpeg/ffmpeg', 'ffmpeg/ffprobe', 'chromium/chrome-headless-shell', 'whisper/whisper-cli'];
+
+/** The first tool missing from a slice in `toolsRoot` (vendor/tools), or null when both slices are whole. */
+export function missingMacTool(toolsRoot) {
+  for (const arch of MAC_ARCHS) {
+    for (const rel of MAC_TOOLS) {
+      const file = join(toolsRoot, `darwin-${arch}`, ...rel.split('/'));
+      if (!existsSync(file)) return file;
+    }
+  }
+  return null;
+}
+
+/**
+ * The electron-builder config package.mjs builds with: electron-builder.json, the Electron version,
+ * and for a Mac build the signing options. The targets stay those of the config: a universal dmg and zip.
+ */
+export function builderConfig(base, kind, env, electronVersion) {
+  const config = { ...base, electronVersion };
+  if (kind === 'mac') config.mac = { ...base.mac, ...macSigning(env) };
+  return config;
 }

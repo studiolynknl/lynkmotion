@@ -1,8 +1,9 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { findClip, projectDuration, snapTime, type Analysis, type Clip, type Progress, type Project, type Transcript } from '@lynkmotion/core';
+import { assistant, type ProviderId } from './assistant.ts';
 import { deriveStage, type Stage } from './stage.ts';
-import { api, connectEvents, type ExportJob, type OpError, type ServerEvent } from './api.ts';
+import { api, CHAT_ERRORS, connectEvents, type ChatErrorCode, type ChatEvent, type ChatMessage, type ChatReply, type ChatSendResult, type ChatUndoResult, type ExportJob, type OpError, type ServerEvent } from './api.ts';
 import { playhead } from './playhead.ts';
 
 export interface Activity { id: number; source: string; kind: string; revision: number; at: number }
@@ -11,6 +12,11 @@ export interface Activity { id: number; source: string; kind: string; revision: 
 export type RailTool = 'media' | 'text' | 'captions' | 'music' | 'shapes' | 'notes';
 export const RAIL_TOOLS: readonly RailTool[] = ['media', 'text', 'captions', 'music', 'shapes', 'notes'];
 export type RightTab = 'inspector' | 'transcript';
+/**
+ * Why Settings opened on its AI tab by itself: no key yet, or a key that does not work now, for the
+ * provider she has chosen (named in the sentence).
+ */
+export interface SettingsReason { kind: 'needKey' | 'keyProblem'; provider: ProviderId }
 
 interface Studio {
   connected: boolean;
@@ -51,6 +57,11 @@ interface Studio {
   exportChoice: { preset: string; quality: string };
   /** The open settings or "Claude koppelen" dialog (export has `exportOpen`). */
   dialog: 'settings' | 'connect' | null;
+  /**
+   * Settings opened for a reason (Beginnen without a working key): on the AI tab, saying why. Null when
+   * she opened it herself (on Algemeen).
+   */
+  settingsReason: SettingsReason | null;
   /** An edit or progress report came in over MCP this session: Claude is connected. Never resets. */
   claudeSeen: boolean;
   /** Edits that arrived from somewhere else (agents via MCP/CLI, other windows). */
@@ -68,8 +79,31 @@ interface Studio {
   skipped: boolean;
   /** When the first hello arrived; null until then. */
   openedAt: number | null;
+  /** A reply of the in-app assistant is running (from her message until its `done` event). */
+  chatRunning: boolean;
+  /** The conversation with the in-app assistant, her messages and its replies, the running one included. */
+  chat: ChatMessage[];
+  /** The provider she has chosen: the chat's name in the rail and the panel's header. */
+  chatProvider: ProviderId;
+  /** The chat panel in the editor is open; kept per project (`.cache/studio.json`). */
+  chatOpen: boolean;
+  /** What she is writing in the chat, kept while the working stage hands over to the editor. */
+  chatDraft: string;
+  /**
+   * Who the working stage is for: the in-app assistant (the video beside the chat, R3-03) or another
+   * agent (the video beside the progress card). Set when the work starts; kept through the handover.
+   */
+  workingBy: 'assistant' | 'agent' | null;
 
   skipToEditor(): void;
+  /** Send her message to the in-app assistant; the reply counts as the agent at work at once. */
+  sendChat(text: string, lang: string): Promise<ChatSendResult>;
+  /** Stop the running reply; its edits so far stay. */
+  stopChat(): Promise<void>;
+  /** Undo a reply in one step (only while it is the latest change). */
+  undoReply(replyId: string): Promise<ChatUndoResult>;
+  /** Open or close the chat panel, and keep that for this project. */
+  setChatOpen(open: boolean): void;
   /** Close the export dialog; a finished job is forgotten, a running one is still followed. */
   closeExport(): void;
   finishHandover(): void;
@@ -115,6 +149,7 @@ export const useStudio = create<Studio>((set, get) => ({
   exportJob: null,
   exportChoice: { preset: 'tiktok', quality: 'balanced' },
   dialog: null,
+  settingsReason: null,
   claudeSeen: false,
   activity: [],
   error: null,
@@ -125,6 +160,12 @@ export const useStudio = create<Studio>((set, get) => ({
   stoppedAt: null,
   skipped: false,
   openedAt: null,
+  chatRunning: false,
+  chat: [],
+  chatProvider: 'claude',
+  chatOpen: false,
+  chatDraft: '',
+  workingBy: null,
 
   closeExport() {
     const { exportJob, jobs } = get();
@@ -133,6 +174,45 @@ export const useStudio = create<Studio>((set, get) => ({
   },
   skipToEditor() {
     set({ skipped: true, stage: 'editing' });
+  },
+  async sendChat(text, lang) {
+    // her message and the reply's place show at once; the reply's events fill it
+    const at = Date.now();
+    const revision = get().project?.revision ?? 0;
+    const user: ChatMessage = { role: 'user', text, at };
+    const reply: ChatReply = { role: 'assistant', replyId: '', provider: get().chatProvider, text: '', tools: [], revisionBefore: revision, revisionAfter: revision, changed: false, pending: true, at };
+    chatSeq++;
+    set({ chat: [...get().chat, user, reply] });
+    const r = await api.chat(text, lang);
+    chatSeq++;
+    if (!r.ok) {
+      // nothing was sent: her words stay in the composer, not in the chat
+      set({ chat: get().chat.filter((m) => m !== user && !(m.role === 'assistant' && m.replyId === '' && m.pending)) });
+      return r;
+    }
+    set({ chat: get().chat.map((m) => (m.role === 'assistant' && m.replyId === '' ? { ...m, replyId: r.replyId } : m)) });
+    // a reply that ended before this answer came (its `done` arrived first) is not running
+    if (finishedReply !== r.replyId) {
+      set({ chatRunning: true });
+      evaluateStage();
+    }
+    return r;
+  },
+  async stopChat() {
+    await api.chatStop();
+  },
+  async undoReply(replyId) {
+    const r = await api.chatUndo(replyId);
+    if (r.ok) {
+      chatSeq++;
+      set({ chat: get().chat.map((m) => (m.role === 'assistant' && m.replyId === replyId ? { ...m, undone: true } : m)) });
+    }
+    void loadChat();
+    return r;
+  },
+  setChatOpen(open) {
+    if (get().chatOpen !== open) set({ chatOpen: open });
+    void api.saveUi({ chatOpen: open });
   },
   finishHandover() {
     if (get().stage === 'handover') set({ stage: 'editing' });
@@ -212,8 +292,96 @@ export const useStudio = create<Studio>((set, get) => ({
 
 // Every change of the store's time moves the playhead too (seek, scrub, pause, a shorter project).
 useStudio.subscribe((s, prev) => { if (s.time !== prev.time) playhead.set(s.time); });
+// Settings closed: she may have chosen the other provider, whose name the chat shows.
+useStudio.subscribe((s, prev) => {
+  if (prev.dialog !== 'settings' || s.dialog === 'settings') return;
+  void assistant.get().then((r) => { if (r.ok && r.info.provider !== useStudio.getState().chatProvider) useStudio.setState({ chatProvider: r.info.provider }); });
+});
 
 let evaluated = false;
+/** The id of the reply whose `done` came last: the answer to its POST may arrive after it. */
+let finishedReply: string | null = null;
+/** Counts local changes of the chat: a fetched conversation older than one of them is dropped. */
+let chatSeq = 0;
+
+/** Take the stored conversation from the server (on connect, and once a reply has ended). */
+export async function loadChat(): Promise<void> {
+  const seq = chatSeq;
+  const log = await api.chatLog();
+  // a reply she just sent is not stored yet when the fetch started: keep it
+  if (!log || seq !== chatSeq) return;
+  // `running` as the server has it now: a hello built before a reply ended may have said it still ran
+  const changed = useStudio.getState().chatRunning !== log.running;
+  useStudio.setState({ chat: log.messages, chatProvider: log.provider, chatRunning: log.running });
+  if (changed) evaluateStage();
+}
+
+let chatFetch: Promise<void> | null = null;
+let chatFetchAgain = false;
+
+/**
+ * Fetch the conversation, once at a time: asked again while a fetch runs, it fetches once more after it
+ * (an event that came meanwhile may be newer than what that fetch got), not once per ask.
+ */
+function refreshChat() {
+  if (chatFetch) {
+    chatFetchAgain = true;
+    return;
+  }
+  chatFetch = loadChat().finally(() => {
+    chatFetch = null;
+    if (!chatFetchAgain) return;
+    chatFetchAgain = false;
+    refreshChat();
+  });
+}
+
+/** One event of the running reply, into the reply it belongs to. */
+function followReply(ev: ChatEvent) {
+  const chat = useStudio.getState().chat;
+  let i = ev.type === 'done' ? chat.findLastIndex((m) => m.role === 'assistant' && m.replyId === ev.replyId) : -1;
+  if (i < 0) i = chat.findLastIndex((m) => m.role === 'assistant' && m.pending === true);
+  if (i < 0) {
+    // a reply this window did not start (another window sent it): fetch the conversation, whose stored
+    // reply the next events then follow
+    refreshChat();
+    return;
+  }
+  const r = chat[i] as ChatReply;
+  let next: ChatReply = r;
+  switch (ev.type) {
+    case 'text':
+      if (ev.delta) next = { ...r, text: r.text ? `${r.text}\n\n${ev.delta}` : ev.delta };
+      break;
+    case 'tool':
+      if (ev.name && (ev.status === 'done' || ev.status === 'error')) next = { ...r, tools: [...r.tools, { name: ev.name, status: ev.status }] };
+      break;
+    case 'progress':
+      next = { ...r, plan: true };
+      break;
+    case 'error':
+      next = { ...r, error: CHAT_ERRORS.includes(ev.code as ChatErrorCode) ? ev.code as ChatErrorCode : 'failed' };
+      break;
+    case 'done': {
+      const { pending: _p, ...rest } = r;
+      next = {
+        ...rest, replyId: ev.replyId,
+        revisionBefore: ev.revisionBefore ?? r.revisionBefore, revisionAfter: ev.revisionAfter ?? r.revisionAfter, changed: ev.changed === true,
+        ...(ev.stopped ? { stopped: true } : {}), ...(ev.mixed ? { mixed: true } : {}),
+      };
+      break;
+    }
+  }
+  // `done` carries how the reply ended, so the reply here is the stored one without a fetch
+  chatSeq++;
+  if (next !== r) useStudio.setState({ chat: chat.map((m, j) => (j === i ? next : m)) });
+}
+
+/**
+ * Whether the assistant starting work may open the chat. Not when a reload finds its reply running and she
+ * had chosen open or closed in this project: her stored choice wins.
+ */
+let openChatOnWork = true;
 
 /** Re-derive the journey stage from the current store state. */
 export function evaluateStage(now = Date.now()) {
@@ -229,17 +397,32 @@ export function evaluateStage(now = Date.now()) {
     skipped: s.skipped,
     previous: evaluated ? s.stage : null,
     previousStoppedAt: s.stoppedAt,
+    replying: s.chatRunning,
   });
   evaluated = true;
   const stoppedAt = r.stoppedAt ?? null;
   const same = s.stoppedAt?.step === stoppedAt?.step && s.stoppedAt?.total === stoppedAt?.total;
-  if (r.stage !== s.stage || !same) useStudio.setState({ stage: r.stage, stoppedAt });
+  // Who works: her reply to the in-app assistant (also after a reload), or another agent. Decided when
+  // the work starts, and again when her reply starts while another agent's work shows.
+  const assistantNow = s.chatRunning || (s.progress?.source === 'assistant' && !s.progress.done && !s.progress.stopped);
+  let workingBy = s.workingBy;
+  if (r.stage === 'working' && (s.stage !== 'working' || workingBy === null || (assistantNow && workingBy !== 'assistant'))) {
+    workingBy = assistantNow ? 'assistant' : 'agent';
+  }
+  if (r.stage !== s.stage || !same || workingBy !== s.workingBy) useStudio.setState({ stage: r.stage, stoppedAt, workingBy });
+  // the assistant's work shows in the chat, so the editor it hands over to has the chat open
+  if (workingBy === 'assistant' && s.workingBy !== 'assistant' && openChatOnWork) s.setChatOpen(true);
+  openChatOnWork = true;
 }
 
 /** Forget the journey so a remount (StrictMode, HMR) starts clean. */
 export function resetJourney() {
   evaluated = false;
-  useStudio.setState({ openedAt: null, skipped: false, stage: 'waiting', stoppedAt: null, progress: null, progressAt: null });
+  finishedReply = null;
+  chatSeq++;
+  chatFetchAgain = false;
+  openChatOnWork = true;
+  useStudio.setState({ openedAt: null, skipped: false, stage: 'waiting', stoppedAt: null, progress: null, progressAt: null, chatRunning: false, chat: [], chatDraft: '', workingBy: null });
 }
 
 /**
@@ -302,7 +485,7 @@ export function onEvent(e: ServerEvent) {
       useStudio.setState({
         // A reconnect must not count as a fresh open: the handover never replays.
         ...(first ? { openedAt: Date.now() } : {}),
-        progress: e.progress ?? null, progressAt: e.progressAt ?? null,
+        progress: e.progress ?? null, progressAt: e.progressAt ?? null, chatRunning: e.chatRunning === true, chatOpen: e.ui?.chatOpen === true,
         loaded: true, project: e.project, transcripts: e.transcripts, analysis: e.analysis, analyzing: e.analyzing,
         canUndo: e.canUndo, canRedo: e.canRedo, fonts: e.fonts, jobs: Object.fromEntries(e.jobs.map((j) => [j.id, j])),
         ...sceneVersionsUpdate(e.sceneVersions),
@@ -310,6 +493,10 @@ export function onEvent(e: ServerEvent) {
       });
       if (e.testHooks) exposeTestHooks();
       settleRevisions();
+      // a reply already running when the page (re)connects: the panel stays as she left it
+      openChatOnWork = typeof e.ui?.chatOpen !== 'boolean';
+      // the conversation as stored: also what happened while the socket was away
+      refreshChat();
       // after a reload, follow an export that is still running (so a second one is not started by mistake)
       const running = e.jobs.find((j) => j.status === 'running');
       if (running && !useStudio.getState().exportJob) useStudio.setState({ exportJob: running.id });
@@ -347,6 +534,13 @@ export function onEvent(e: ServerEvent) {
       break;
     case 'progress':
       useStudio.setState({ progress: e.progress, progressAt: e.at, ...(e.progress?.source === 'mcp' ? { claudeSeen: true } : {}) });
+      evaluateStage();
+      break;
+    case 'chat':
+      // every event of a reply comes before its `done`: running until then
+      if (e.event.type === 'done') finishedReply = e.event.replyId;
+      useStudio.setState({ chatRunning: e.event.type !== 'done' });
+      followReply(e.event);
       evaluateStage();
       break;
     case 'export': {

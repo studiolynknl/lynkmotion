@@ -87,7 +87,7 @@ export function referenceMarkdown(section?: 'project' | 'clips' | 'ops' | 'prese
     }
   }
   if (want('ops')) {
-    L.push('# Operations', '', 'Send a JSON array of ops (`lynk ops <project> ops.json`, MCP `apply_ops`, `POST /api/ops`). A batch is atomic and is one undo step. Times accept seconds (1.5), "1.5s", "00:00:01:15" or "m:ss.s".', '');
+    L.push('# Operations', '', 'Send a JSON array of ops (`lynk ops <project> ops.json`, MCP `apply_ops`). `POST /api/ops` takes `{ "source": "<who>", "ops": [...] }`, where source is "studio" for the editor or the name of the tool that edits (for example "cli"). A batch is atomic and is one undo step. Times accept seconds (1.5), "1.5s", "00:00:01:15" or "m:ss.s".', '');
     for (const name of OP_NAMES) {
       const s = OP_DEFS[name] as z.ZodType;
       L.push(`## \`${name}\``, s.description ?? '', '', fieldTable(s), '');

@@ -4,6 +4,12 @@ How to make a good short social video with Lynk Motion. Part one is the craft: w
 
 These are working guidelines for vertical talking-head and product videos, not laws. When the person gives you a brief, a brand style or an example they like, follow that instead.
 
+## Ask which project first
+
+Through MCP, ask the person which project to edit before you change anything, then pass its folder as `project` with every call. `get_context` without `project` names the project open in the studio and the recent projects, so you can ask "Shall I edit Mijn tuin?". A tool called without `project` refuses and names the open project. This does not apply when `lynk mcp` was started with a folder, or to a project you created yourself.
+
+The chat inside Lynk Motion is different: it always works on the project the person has open, so it does not ask, and its edits carry the source `assistant` (yours through MCP carry `mcp`). Its progress steps show inside its reply in the chat.
+
 ## Tell the person your plan
 
 Before your first edit, call `report_progress` once with all your steps (`lynk progress <dir> --steps "Cut|Captions|Export" --current 0`). Steps are short names, 1 to 12 of them. After each step, call it again with the next `current` (a 0-based index; `steps` can be left out). When everything is finished, send `done: true`. The progress is not saved in the project and is not part of undo.

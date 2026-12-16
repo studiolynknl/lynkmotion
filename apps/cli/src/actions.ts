@@ -205,6 +205,8 @@ export function progressAction(
   source: string,
 ): Progress {
   store.syncProgress();
+  // the same "done" once more (an agent repeating its last report) changes nothing
+  if (!a.steps && store.progress?.done && a.done) return store.progress;
   if (!a.steps && store.progress?.done) {
     throw new ProgressError('PROGRESS_PLAN_DONE', 'The last plan is already finished, so its steps are not reused.', 'Send steps (a list of short step names) for the new work you are starting.');
   }

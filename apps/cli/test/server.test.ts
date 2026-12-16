@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -432,10 +432,92 @@ describe('studio server', () => {
       expect(srv.store.analyzing.has(id)).toBe(false);
       expect((await probe(paths.proxy(id))).duration).toBeCloseTo(64, 0);
       for (const f of [paths.filmstrip(id), paths.filmstripMeta(id), paths.waveform(id)]) expect(existsSync(f), f).toBe(true);
+      // nothing marks it as interrupted any more
+      expect(readdirSync(join(dir, '.cache', 'analysing'))).toEqual([]);
     } finally {
       await srv.close();
     }
   }, 240_000);
+
+  it('media imported without analysis, or whose analysis failed, is not analysed when the project opens', async () => {
+    const dir = tempDir();
+    const st = await ProjectStore.init(dir, {});
+    // asked for no analysis (lynk import --no-analyze)
+    const skipped = await st.importMedia(testMedia().talk, { analyze: false });
+    const broken = await st.importMedia(testMedia().wide, { analyze: false });
+    writeFileSync(st.mediaPath(broken), 'not a video');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(st.analyze(broken.id, { faces: false })).rejects.toThrow();
+    } finally {
+      warn.mockRestore();
+    }
+    await st.close();
+    const analyze = vi.spyOn(ProjectStore.prototype, 'analyze');
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const state = await (await fetch(`${srv.url}/api/state`)).json() as { analyzing: string[] };
+      expect(state.analyzing).toEqual([]);
+      expect(analyze).not.toHaveBeenCalled();
+      expect(srv.store.analysis[skipped.id]).toBeUndefined();
+      expect(srv.store.analysis[broken.id]).toBeUndefined();
+    } finally {
+      analyze.mockRestore();
+      await srv.close();
+    }
+  });
+
+  it('an analysis a killed process left unfinished runs again once when the project opens, and what it left is removed', async () => {
+    const dir = tempDir();
+    const st = await ProjectStore.init(dir, {});
+    const media = await st.importMedia(testMedia().talk, { analyze: false });
+    await st.close();
+    // what a process killed during the analysis leaves: its run's folder, with part of a proxy in it
+    const left = join(dir, '.cache', 'analysing', media.id, `${2 ** 22 + 12345}-1`);
+    mkdirSync(left, { recursive: true });
+    writeFileSync(join(left, 'proxy.mp4'), 'part of a proxy');
+    const analyze = vi.spyOn(ProjectStore.prototype, 'analyze');
+    let srv = await startStudioServer({ dir, port: 0 });
+    try {
+      expect(srv.store.analyzing.has(media.id)).toBe(true);
+      expect(existsSync(left)).toBe(false);
+      await expect.poll(() => !!srv.store.analysis[media.id], { timeout: 60_000 }).toBe(true);
+      expect(analyze.mock.calls.filter(([id]) => id === media.id)).toHaveLength(1);
+      expect(readdirSync(join(dir, '.cache', 'analysing'))).toEqual([]);
+    } finally {
+      await srv.close();
+    }
+    // done: the next open runs nothing
+    analyze.mockClear();
+    srv = await startStudioServer({ dir, port: 0 });
+    try {
+      expect(srv.store.analyzing.size).toBe(0);
+      expect(analyze).not.toHaveBeenCalled();
+    } finally {
+      analyze.mockRestore();
+      await srv.close();
+    }
+  }, 120_000);
+
+  it('a file this process is still analysing is not queued again when the project opens', async () => {
+    const dir = tempDir();
+    const st = await ProjectStore.init(dir, {});
+    const media = await st.importMedia(longTalkVideo(), { analyze: false });
+    // another store of this process (an agent's) is analysing it
+    const running = st.analyze(media.id, { faces: false });
+    running.catch(() => undefined);
+    await vi.waitFor(() => expect(childProcesses().filter((p) => /ffmpeg/i.test(p)).length).toBeGreaterThan(0), { timeout: 30_000, interval: 50 });
+    const analyze = vi.spyOn(ProjectStore.prototype, 'analyze');
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      expect(srv.store.analyzing.has(media.id)).toBe(false);
+      expect(analyze).not.toHaveBeenCalled();
+    } finally {
+      analyze.mockRestore();
+      await srv.close();
+      await st.close();
+    }
+  }, 120_000);
 
   it.runIf(process.platform === 'linux')('closing the server closes the render browsers and the faces page of its project', async () => {
     // a clean start: no browser left by an earlier test in this process

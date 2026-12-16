@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { renameRetry, renameRetrySync, renameStats } from './fs-retry.ts';
 import { constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs';
-import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import {
   AnalysisSchema, applyOps, createProject, newId, ProgressError, ProgressSchema, ProjectSchema, TranscriptSchema,
@@ -120,6 +120,8 @@ const facesWanted = (asked: boolean | 'only' | undefined) => asked === true || a
 
 /** Pending-faces markers of face jobs running in this process (another store on the same folder may read them). */
 const liveFaceJobs = new Set<string>();
+/** Analysis runs under way in this process: their folders' names in .cache/analysing/<media id>/. */
+const liveAnalysisRuns = new Set<string>();
 
 function processAlive(pid: number): boolean {
   try {
@@ -637,6 +639,7 @@ export class ProjectStore extends EventEmitter {
       await mkdir(this.paths.analysisDir, { recursive: true });
       await writeAtomic(this.paths.analysis(mediaId), JSON.stringify(a, null, 2));
       this.analysis[mediaId] = a;
+      await this.endAnalysisPending(mediaId);
       this.analyzing.delete(mediaId);
       this.emit('analysis', { mediaId, status: 'done' });
       if (faceJob) {
@@ -648,6 +651,8 @@ export class ProjectStore extends EventEmitter {
     } catch (e) {
       // the analysis failed before faces could start: nothing is coming
       if (faceJob) await this.endFacesPending(mediaId, faceJob);
+      // failed: not run again when the project opens. Stopped by the close: run again then.
+      if (!this.closed) await this.endAnalysisPending(mediaId);
       this.emit('analysis', { mediaId, status: 'error', error: (e as Error).message });
       throw e;
     } finally {
@@ -662,13 +667,16 @@ export class ProjectStore extends EventEmitter {
    */
   private async analyzeIntoCache(asset: MediaAsset): Promise<Analysis> {
     const id = asset.id;
-    const work = join(this.paths.analysing, `${id}-${newStepId()}`);
+    // in the media's folder, which says its analysis is not finished until analyze() removes it
+    const run = `${process.pid}-${newStepId()}`;
+    const work = join(this.paths.analysisPending(id), run);
     const files = [
       { key: 'proxy', temp: join(work, 'proxy.mp4'), final: this.paths.proxy(id) },
       { key: 'waveform', temp: join(work, 'waveform.json'), final: this.paths.waveform(id) },
       { key: 'filmstrip', temp: join(work, 'filmstrip.jpg'), final: this.paths.filmstrip(id) },
       { key: 'filmstripMeta', temp: join(work, 'filmstrip.json'), final: this.paths.filmstripMeta(id) },
     ] as const;
+    liveAnalysisRuns.add(run);
     try {
       await mkdir(work, { recursive: true });
       const temp = Object.fromEntries(files.map((f) => [f.key, f.temp])) as Record<(typeof files)[number]['key'], string>;
@@ -682,7 +690,61 @@ export class ProjectStore extends EventEmitter {
     } finally {
       // the passes have ended (a stopped FFmpeg has exited), so nothing holds these files open
       await rm(work, { recursive: true, force: true }).catch(() => undefined);
+      liveAnalysisRuns.delete(run);
     }
+  }
+
+  /** The media's analysis is finished, failed, or no longer wanted: nothing marks it as interrupted. */
+  private async endAnalysisPending(mediaId: string) {
+    // not recursive: a run of another process may still be writing in it
+    await rmdir(this.paths.analysisPending(mediaId)).catch(() => undefined);
+  }
+
+  /**
+   * Media whose analysis was interrupted: queued or running when its project closed, or when its process
+   * was killed (its folder is still in .cache/analysing). Removes what their runs left there. Leaves out
+   * media still being analysed, in this process or another, and forgets media no longer in the project.
+   * The studio server queues these when it opens the project. Never-analysed media (imported without
+   * analysis) and media whose analysis failed have no folder, and are left as they are.
+   */
+  interruptedAnalyses(): string[] {
+    let ids: string[];
+    try {
+      ids = readdirSync(this.paths.analysing);
+    } catch {
+      return [];
+    }
+    const interrupted: string[] = [];
+    for (const id of ids) {
+      const pending = this.paths.analysisPending(id);
+      let runs: string[];
+      try {
+        runs = readdirSync(pending);
+      } catch {
+        continue;
+      }
+      let live = this.analyzing.has(id);
+      for (const run of runs) {
+        const pid = Number(run.split('-')[0]);
+        if (pid === process.pid ? liveAnalysisRuns.has(run) : Number.isInteger(pid) && pid > 0 && processAlive(pid)) {
+          live = true;
+          continue;
+        }
+        try {
+          rmSync(join(pending, run), { recursive: true, force: true });
+        } catch {
+          // still held open (on Windows, by an FFmpeg its killed process left running): not yet
+          live = true;
+        }
+      }
+      if (live) continue;
+      if (!this.project.media.some((m) => m.id === id)) {
+        rmSync(pending, { recursive: true, force: true });
+        continue;
+      }
+      interrupted.push(id);
+    }
+    return interrupted;
   }
 
   /**
@@ -698,6 +760,8 @@ export class ProjectStore extends EventEmitter {
     if (asset && facesWanted(undefined) && (asset.kind === 'video' || asset.kind === 'image') && !this.queuedFaces.has(mediaId)) {
       this.queuedFaces.set(mediaId, this.markFacesPending(mediaId));
     }
+    // queued, and not finished until analyze() says so: if the project closes first, the next open queues it again
+    mkdirSync(this.paths.analysisPending(mediaId), { recursive: true });
     const place = { taken: false };
     this.queuedAnalyses.set(mediaId, [...(this.queuedAnalyses.get(mediaId) ?? []), place]);
     return () => {
@@ -713,7 +777,9 @@ export class ProjectStore extends EventEmitter {
       const token = this.queuedFaces.get(mediaId);
       this.queuedFaces.delete(mediaId);
       if (token) void this.endFacesPending(mediaId, token);
-      const why = this.project.media.some((m) => m.id === mediaId) ? 'the project was closed' : 'it was removed from the project';
+      const removed = !this.project.media.some((m) => m.id === mediaId);
+      if (removed) void this.endAnalysisPending(mediaId);
+      const why = removed ? 'it was removed from the project' : 'the project was closed';
       if (this.analyzing.delete(mediaId)) this.emit('analysis', { mediaId, status: 'error', error: `Not analysed: ${why}.` });
     };
   }

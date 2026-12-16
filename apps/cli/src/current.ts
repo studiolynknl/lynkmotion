@@ -6,7 +6,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve, win32 } from 'node:path';
 
 /**
  * Lynk Motion's folder for per-user files: the desktop app's data folder (Electron's `userData` for
@@ -14,9 +14,10 @@ import { dirname, join, resolve } from 'node:path';
  */
 export function userConfigDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home = homedir()): string {
   if (env.LYNK_CONFIG_DIR) return env.LYNK_CONFIG_DIR;
-  if (platform === 'win32') return join(env.APPDATA ?? join(home, 'AppData', 'Roaming'), 'Lynk Motion');
-  if (platform === 'darwin') return join(home, 'Library', 'Application Support', 'Lynk Motion');
-  return join(env.XDG_CONFIG_HOME ?? join(home, '.config'), 'Lynk Motion');
+  // the platform's own separators, not the running system's (the desktop app's userDataDir does the same)
+  if (platform === 'win32') return win32.join(env.APPDATA ?? win32.join(home, 'AppData', 'Roaming'), 'Lynk Motion');
+  if (platform === 'darwin') return posix.join(home, 'Library', 'Application Support', 'Lynk Motion');
+  return posix.join(env.XDG_CONFIG_HOME ?? posix.join(home, '.config'), 'Lynk Motion');
 }
 
 export function currentProjectFile(env: NodeJS.ProcessEnv = process.env): string {

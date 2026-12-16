@@ -876,7 +876,9 @@ function editableTranscript(st: State, mediaId: string): Transcript {
   const tr = st.transcripts[mediaId];
   if (!tr) fail('NOT_FOUND', `No transcript for ${mediaId}.`, 'Transcribe first: `lynk transcribe <project> <mediaId>`.');
   if (!st.changedTranscripts.has(mediaId)) {
-    st.transcripts[mediaId] = structuredClone(tr);
+    // A transcript is flat (scalars and a list of flat words), so this copies all of it, about ten times
+    // faster than structuredClone: an edit in a 6,000-word transcript copies it each time.
+    st.transcripts[mediaId] = { ...tr, words: tr.words.map((w) => ({ ...w })) };
     st.changedTranscripts.add(mediaId);
   }
   return st.transcripts[mediaId];

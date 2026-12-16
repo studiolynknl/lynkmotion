@@ -1,5 +1,6 @@
 import { fork } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { constants as osConstants, getPriority } from 'node:os';
 import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -51,6 +52,22 @@ describe('user data folder', () => {
     const { userConfigDir } = await import('@lynkmotion/cli/current');
     for (const [platform, env, home] of [['win32', { APPDATA: 'C:\\Users\\a\\AppData\\Roaming' }, 'C:\\Users\\a'], ['darwin', {}, '/Users/a'], ['linux', {}, '/home/a'], ['linux', { XDG_CONFIG_HOME: '/cfg' }, '/home/a']] as const) {
       expect(userConfigDir(env, platform, home)).toBe(userDataDir(platform, env, home));
+    }
+  });
+
+  it('is spelled with the separators of the platform asked for, whatever system the code runs on', async () => {
+    const { userDataDir } = await import('../src/paths.ts');
+    const { userConfigDir } = await import('@lynkmotion/cli/current');
+    const cases = [
+      ['win32', { APPDATA: 'C:\\Users\\a\\AppData\\Roaming' }, 'C:\\Users\\a', 'C:\\Users\\a\\AppData\\Roaming\\Lynk Motion'],
+      ['win32', {}, 'C:\\Users\\a', 'C:\\Users\\a\\AppData\\Roaming\\Lynk Motion'],
+      ['darwin', {}, '/Users/a', '/Users/a/Library/Application Support/Lynk Motion'],
+      ['linux', {}, '/home/a', '/home/a/.config/Lynk Motion'],
+      ['linux', { XDG_CONFIG_HOME: '/cfg' }, '/home/a', '/cfg/Lynk Motion'],
+    ] as const;
+    for (const [platform, env, home, want] of cases) {
+      expect(userDataDir(platform, env, home), platform).toBe(want);
+      expect(userConfigDir(env, platform, home), platform).toBe(want);
     }
   });
 });
@@ -569,6 +586,8 @@ describe('studio server process', () => {
       expect(server.dir).toBe(dir);
       expect(server.pid).toBeTypeOf('number');
       expect(server.pid).not.toBe(process.pid);
+      // project work yields the CPU to the window (the FFmpeg and Chromium it starts inherit this)
+      expect(getPriority(server.pid!)).toBe(osConstants.priority.PRIORITY_BELOW_NORMAL);
       const state = await (await fetch(`${server.url}/api/state`)).json() as { project: { name: string } };
       expect(state.project.name).toBe('Klant video');
       // the Connect dialog shows the config main computed

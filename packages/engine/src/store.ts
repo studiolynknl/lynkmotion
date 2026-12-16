@@ -29,6 +29,28 @@ interface Snapshot { project: Project; transcripts: Record<string, Transcript | 
 interface Step { id: string; snap: Snapshot }
 
 /**
+ * The JSON text of each transcript object, made once. Transcripts are never changed in place (ops edit a
+ * copy), so an object's text stays valid: the transcript an edit replaces was written as text by the
+ * edit before, and its undo step reuses that text instead of serialising 6,000 words again; undo and redo
+ * write back transcripts whose text is known.
+ */
+const transcriptTexts = new WeakMap<Transcript, string>();
+function transcriptText(t: Transcript): string {
+  let text = transcriptTexts.get(t);
+  if (text === undefined) {
+    text = JSON.stringify(t, null, 2);
+    transcriptTexts.set(t, text);
+  }
+  return text;
+}
+
+/** A step's file: what JSON.stringify(snap) gives, with each transcript as its known text. */
+function snapshotText(snap: Snapshot): string {
+  const transcripts = Object.entries(snap.transcripts).map(([id, t]) => `${JSON.stringify(id)}:${t ? transcriptText(t) : 'null'}`);
+  return `{"project":${JSON.stringify(snap.project)},"transcripts":{${transcripts.join(',')}}}`;
+}
+
+/**
  * .cache/undo.json: the ids of the steps on each stack, for revision `at`. It stays small, so it is written
  * with every edit before the lock is released. A file without this version is ignored (version 1 held
  * every transcript in every step).
@@ -352,7 +374,7 @@ export class ProjectStore extends EventEmitter {
       for (const s of [...this.undoStack, ...this.redoStack]) {
         if (this.stepsOnDisk.has(s.id)) continue;
         // written before undo.json names it, so a reader never finds a half-written step
-        await writeFile(this.stepPath(s.id), JSON.stringify(s.snap));
+        await writeFile(this.stepPath(s.id), snapshotText(s.snap));
       }
       const file: UndoFile = { version: UNDO_VERSION, at: this.undoAt, undo: this.undoStack.map((s) => s.id), redo: this.redoStack.map((s) => s.id) };
       this.undoSig = await writeAtomic(this.paths.undo, JSON.stringify(file));
@@ -397,7 +419,7 @@ export class ProjectStore extends EventEmitter {
     this.lastWrittenRevision = this.project.revision;
     for (const id of changedTranscripts) {
       const t = this.transcripts[id];
-      if (t) await writeAtomic(this.paths.transcript(id), JSON.stringify(t, null, 2));
+      if (t) await writeAtomic(this.paths.transcript(id), transcriptText(t));
       else await rm(this.paths.transcript(id), { force: true });
     }
   }
@@ -786,7 +808,7 @@ export class ProjectStore extends EventEmitter {
     const t = TranscriptSchema.parse({ ...transcript, mediaId });
     await this.serial(async () => {
       await mkdir(this.paths.transcripts, { recursive: true });
-      await writeAtomic(this.paths.transcript(mediaId), JSON.stringify(t, null, 2));
+      await writeAtomic(this.paths.transcript(mediaId), transcriptText(t));
       this.transcripts[mediaId] = t;
       this.emitChange('ops', source, [mediaId]);
     });

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
 
 /**
  * Environment variables that point the engine at the tools bundled with the app
@@ -39,9 +39,10 @@ export function testHook(env: NodeJS.ProcessEnv, name: 'LYNK_DESKTOP_USER_DATA' 
 export function userDataDir(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, home: string): string {
   const test = testHook(env, 'LYNK_DESKTOP_USER_DATA');
   if (test) return test;
-  if (platform === 'win32') return join(env.APPDATA ?? join(home, 'AppData', 'Roaming'), 'Lynk Motion');
-  if (platform === 'darwin') return join(home, 'Library', 'Application Support', 'Lynk Motion');
-  return join(env.XDG_CONFIG_HOME ?? join(home, '.config'), 'Lynk Motion');
+  // the platform's own separators, not the running system's, so the answer is the same wherever it is computed
+  if (platform === 'win32') return win32.join(env.APPDATA ?? win32.join(home, 'AppData', 'Roaming'), 'Lynk Motion');
+  if (platform === 'darwin') return posix.join(home, 'Library', 'Application Support', 'Lynk Motion');
+  return posix.join(env.XDG_CONFIG_HOME ?? posix.join(home, '.config'), 'Lynk Motion');
 }
 
 export interface Resources {

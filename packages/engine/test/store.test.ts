@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { ProjectStore, probe } from '../src/index.ts';
 import { longTranscriptProject, median, tempDir, testMedia } from './fixtures.ts';
@@ -14,7 +15,8 @@ const REPO = resolve(import.meta.dirname, '..', '..', '..');
  * resolves once the child has printed `text`; the child can read lines from `lines`.
  */
 function inChild(dir: string, body: string, stay: boolean) {
-  const code = `const { ProjectStore } = await import(${JSON.stringify(ENGINE)});
+  // a file URL: on Windows import() reads D:\… as a URL with the scheme d:
+  const code = `const { ProjectStore } = await import(${JSON.stringify(pathToFileURL(ENGINE).href)});
 const { createInterface } = await import('node:readline');
 const lines = createInterface({ input: process.stdin });
 const store = await ProjectStore.open(${JSON.stringify(dir)});
@@ -336,6 +338,15 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     expect(s.transcripts[b].words[0].text).toBe('new');
     expect(events.at(-1)).toEqual([a]);
     s.close();
+
+    // another process reads the steps from their files: the same transcripts come back
+    const other = await ProjectStore.open(dir);
+    expect(await other.undo('test')).toBe(true);
+    expect(other.transcripts[a]).toEqual({ ...s.transcripts[a], words: s.transcripts[a].words.map((w, i) => (i === 0 ? { ...w, text: 'so' } : w)) });
+    expect(JSON.parse(readFileSync(join(dir, 'transcripts', `${a}.json`), 'utf8'))).toEqual(other.transcripts[a]);
+    expect(await other.redo('test')).toBe(true);
+    expect(other.transcripts[a]).toEqual(s.transcripts[a]);
+    other.close();
   });
 
   it('undo of a change made outside lynk removes a transcript that change added, and redo brings it back', async () => {
@@ -477,6 +488,7 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
       for (let i = 0; i < 20; i++) {
         times.push(await timed(() => s.apply([{ op: 'transcript.editWord', mediaId: mediaIds[i % 3], wordId: `w_${200 + i}`, text: `edit${i}` }], { source: 'test' })));
       }
+      console.log(`edit with three 6,000-word transcripts: median ${median(times).toFixed(1)} ms over ${times.length} edits`);
       expect(median(times)).toBeLessThan(50);
       s.close();
     }, 600_000);
@@ -487,6 +499,7 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
       const redos: number[] = [];
       for (let i = 0; i < 20; i++) undos.push(await timed(() => s.undo('test')));
       for (let i = 0; i < 20; i++) redos.push(await timed(() => s.redo('test')));
+      console.log(`undo and redo with three 6,000-word transcripts: median ${median(undos).toFixed(1)} ms and ${median(redos).toFixed(1)} ms`);
       expect(median(undos)).toBeLessThan(50);
       expect(median(redos)).toBeLessThan(50);
       s.close();

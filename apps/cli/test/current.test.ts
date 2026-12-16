@@ -45,10 +45,11 @@ describe('current project file', () => {
   it('lives in the user config folder, the same one the desktop app uses for its data', () => {
     expect(currentProjectFile()).toBe(join(config, 'current-project.json'));
     const env = { XDG_CONFIG_HOME: '/x' } as NodeJS.ProcessEnv;
-    expect(userConfigDir(env, 'linux', '/home/a')).toBe(join('/x', 'Lynk Motion'));
-    expect(userConfigDir({}, 'linux', '/home/a')).toBe(join('/home/a', '.config', 'Lynk Motion'));
-    expect(userConfigDir({}, 'darwin', '/Users/a')).toBe(join('/Users/a', 'Library', 'Application Support', 'Lynk Motion'));
-    expect(userConfigDir({ APPDATA: 'C:\\R' }, 'win32', 'C:\\U')).toBe(join('C:\\R', 'Lynk Motion'));
+    // spelled as on that platform, whatever system the test runs on
+    expect(userConfigDir(env, 'linux', '/home/a')).toBe('/x/Lynk Motion');
+    expect(userConfigDir({}, 'linux', '/home/a')).toBe('/home/a/.config/Lynk Motion');
+    expect(userConfigDir({}, 'darwin', '/Users/a')).toBe('/Users/a/Library/Application Support/Lynk Motion');
+    expect(userConfigDir({ APPDATA: 'C:\\R' }, 'win32', 'C:\\U')).toBe('C:\\R\\Lynk Motion');
   });
 
   it('names the open project while its process runs, and clears only its own entry', async () => {

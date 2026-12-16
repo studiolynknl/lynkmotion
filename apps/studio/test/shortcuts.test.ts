@@ -57,6 +57,19 @@ describe('shortcuts', () => {
     press('k');
   });
 
+  it('J while paused at 0 does nothing', () => {
+    useStudio.setState({ project, stage: 'editing', exportOpen: false, dialog: null, playing: false, rate: 1, time: 0 });
+    press('j');
+    expect(state()).toEqual({ playing: false, rate: 1 });
+    expect(useStudio.getState().time).toBe(0);
+    // nor does playing backwards from 0 by any other way
+    useStudio.getState().setRate(-1);
+    useStudio.getState().setPlaying(true);
+    expect(useStudio.getState().playing).toBe(false);
+    expect(useStudio.getState().time).toBe(0);
+    useStudio.getState().setRate(1);
+  });
+
   it('J from the end plays backwards from the end; L from the end starts again at 0', () => {
     useStudio.setState({ project, stage: 'editing', exportOpen: false, dialog: null, playing: false, rate: 1, time: 10 });
     press('j');

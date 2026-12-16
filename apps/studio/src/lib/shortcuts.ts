@@ -10,10 +10,14 @@ function isTyping(e: KeyboardEvent) {
 /** The J/K/L shuttle's rates: L steps up, J steps down, backwards at normal speed at the bottom. */
 const SHUTTLE = [-1, 1, 2, 4];
 
-/** One step along the shuttle: from a pause J plays backwards and L forwards, while playing they change the rate. */
+/**
+ * One step along the shuttle: from a pause J plays backwards and L forwards, while playing they change the
+ * rate. J paused at 0 does nothing: there is nothing to play backwards.
+ */
 function shuttle(step: -1 | 1) {
   const s = useStudio.getState();
   if (!s.playing) {
+    if (step < 0 && s.time <= 1e-3) return;
     s.setRate(step);
     s.setPlaying(true);
     return;

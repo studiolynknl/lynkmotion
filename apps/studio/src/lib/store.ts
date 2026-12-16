@@ -148,13 +148,12 @@ export const useStudio = create<Studio>((set, get) => ({
   },
   setPlaying(playing) {
     const p = get().project;
-    // Playing from where it would stop at once starts again from the other end: forwards from the end
-    // starts at 0, backwards from 0 starts at the end. Backwards from the end plays.
+    // Forwards from the end starts again at 0. Backwards from 0 does nothing (there is nothing before it);
+    // backwards from the end plays.
     if (playing && p) {
-      const end = projectDuration(p);
       const { time, rate } = get();
-      if (rate >= 0 && time >= end - 1e-3) set({ time: 0 });
-      else if (rate < 0 && time <= 1e-3) set({ time: end });
+      if (rate < 0 && time <= 1e-3) return;
+      if (rate >= 0 && time >= projectDuration(p) - 1e-3) set({ time: 0 });
     }
     set({ playing });
   },

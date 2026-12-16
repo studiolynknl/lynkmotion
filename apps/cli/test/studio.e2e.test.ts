@@ -1729,15 +1729,15 @@ describe('start screen: Wat wil je maken? (e2e)', () => {
       // once the video is analysed: a frame of it, blurred, behind the screen with the dim over it
       await expect.poll(() => p.isVisible('[data-testid=backdrop] .backdrop-frame'), { timeout: 30_000 }).toBe(true);
       expect(await p.locator('[data-testid=backdrop] .backdrop-dim').count()).toBe(1);
-      // drawn from her video: the copy is not empty
-      const lit = await p.evaluate(() => {
+      // drawn from her video: the copy is not empty. The blur draws it once the shown canvas has a size
+      // (its resize observer, at the next rendering step), which can come after it stops being hidden.
+      await expect.poll(() => p.evaluate(() => {
         const c = document.querySelector<HTMLCanvasElement>('[data-testid=backdrop] .backdrop-frame')!;
         const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
         let n = 0;
         for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
         return n;
-      });
-      expect(lit).toBeGreaterThan(0);
+      }), { timeout: 10_000 }).toBeGreaterThan(0);
       expect(await stageOf(p)).toBe('waiting');
     } finally {
       await p.close();

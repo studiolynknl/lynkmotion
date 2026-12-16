@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
@@ -277,19 +278,39 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
 
   it('closing the project stops the face step\'s FFmpeg and waits for it to exit', async () => {
     const s = await ProjectStore.init(tempDir(), { name: 'Gezichten' });
-    const media = await s.importMedia(longTalkVideo(), { analyze: false });
-    await s.analyze(media.id, { faces: false });
-    // without its proxy, the face step samples the 1080x1920 source: seconds of decoding
-    rmSync(s.paths.proxy(media.id), { force: true });
-    expect(childProcesses()).toEqual([]);
-    const faces = s.analyze(media.id, { faces: 'only' });
-    faces.catch(() => undefined);
-    await vi.waitFor(() => expect(childProcesses().filter((p) => /ffmpeg/i.test(p))).toHaveLength(1), { timeout: 20_000, interval: 50 });
-    await s.close();
-    expect(childProcesses()).toEqual([]);
-    await faces.catch(() => undefined);
-    // the job did not finish: its marker stays, so the next open finds the faces
-    expect(existsSync(s.paths.facesPending(media.id))).toBe(true);
+    try {
+      const media = await s.importMedia(longTalkVideo(), { analyze: false });
+      await s.analyze(media.id, { faces: false });
+      // without its proxy, the face step samples the 1080x1920 source: seconds of decoding
+      rmSync(s.paths.proxy(media.id), { force: true });
+      expect(childProcesses()).toEqual([]);
+      // The face step's FFmpeg writes its frames into a lynk-faces-* folder of its own. Watch that
+      // folder, not the process list: on Windows one look at the process list takes a PowerShell
+      // start and a CIM query, about as long as this FFmpeg runs, so the list can miss it altogether.
+      const earlier = new Set(readdirSync(tmpdir()));
+      const sampled = () => {
+        for (const name of readdirSync(tmpdir())) {
+          if (!name.startsWith('lynk-faces-') || earlier.has(name)) continue;
+          try {
+            return readdirSync(join(tmpdir(), name)).length;
+          } catch { /* removed meanwhile */ }
+        }
+        return 0;
+      };
+      const faces = s.analyze(media.id, { faces: 'only' });
+      faces.catch(() => undefined);
+      await vi.waitFor(() => expect(sampled()).toBeGreaterThan(0), { timeout: 20_000, interval: 20 });
+      // still sampling: fewer than the 128 frames of 64 s at 2 a second
+      expect(sampled()).toBeLessThan(128);
+      await s.close();
+      expect(childProcesses()).toEqual([]);
+      await faces.catch(() => undefined);
+      // the job did not finish: its marker stays, so the next open finds the faces
+      expect(existsSync(s.paths.facesPending(media.id))).toBe(true);
+    } finally {
+      // also when an expectation failed: an open project keeps its render and face browsers
+      await s.close();
+    }
   });
 
   it('does not write anything when a batch fails', async () => {

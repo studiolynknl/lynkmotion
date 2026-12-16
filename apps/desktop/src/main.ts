@@ -401,8 +401,16 @@ function registerIpc() {
   ipcMain.handle('lynk:set-auto-update', (e, on: unknown) => {
     if (!trusted(e) || typeof on !== 'boolean') return null;
     const s = setAutoUpdate(userData, on);
-    // an update downloaded before she switched it off is not installed on quit (and is again once on)
-    updates?.setEnabled(on);
+    // an update downloaded before she switched it off is not installed on quit (and is again once on),
+    // except on macOS once Squirrel.Mac has it: then she is told it is still installed when she quits
+    const r = updates?.setEnabled(on);
+    if (r?.installsOnQuit && win) {
+      void dialog.showMessageBox(win, {
+        type: 'info',
+        message: `Lynk Motion ${r.installsOnQuit} is already downloaded`,
+        detail: 'macOS installs it when you close the app. Automatic updates are off from the next version on.',
+      });
+    }
     if (on) void updates?.check();
     return s.autoUpdate;
   });

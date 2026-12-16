@@ -255,6 +255,44 @@ describe('updates', () => {
     expect(asked.quit()).toBe(true);
   });
 
+  it('on macOS, keeps an update from Squirrel.Mac while switched off and says so when Squirrel already has one', async () => {
+    // as electron-updater's MacUpdater does: when a download finishes it emits update-downloaded and then,
+    // only if autoInstallOnAppQuit is on at that moment, hands the file to Squirrel.Mac, which installs it
+    // when the app quits whatever the flag says afterwards
+    class MacLikeUpdater extends FakeUpdater {
+      staged: string | null = null;
+      finishDownload(version: string) {
+        this.emit('update-downloaded', { version });
+        if (this.autoInstallOnAppQuit) this.staged = version;
+      }
+      quit() { return this.staged !== null; }
+    }
+    let on = true;
+    const updater = new MacLikeUpdater();
+    const u = startUpdates({ updater, isPackaged: true, platform: 'darwin', notify: () => {}, enabled: () => on });
+    await new Promise((r) => setImmediate(r));
+    // switched off while the download runs: Squirrel never gets it, nothing is installed on quit
+    updater.emit('update-available', { version: '0.4.0' });
+    on = false;
+    expect(u.setEnabled(false)).toEqual({});
+    updater.finishDownload('0.4.0');
+    expect(updater.quit()).toBe(false);
+
+    // downloaded while on: Squirrel has it, so switching off cannot stop it and main is told which version
+    on = true;
+    expect(u.setEnabled(true)).toEqual({});
+    updater.finishDownload('0.5.0');
+    on = false;
+    expect(u.setEnabled(false)).toEqual({ installsOnQuit: '0.5.0' });
+    expect(updater.quit()).toBe(true);
+
+    // on Windows and Linux the flag is read at quit, so nothing is reported
+    const win = new MacLikeUpdater();
+    const w = startUpdates({ updater: win, isPackaged: true, platform: 'win32', notify: () => {}, enabled: () => true });
+    win.emit('update-downloaded', { version: '0.5.0' });
+    expect(w.setEnabled(false)).toEqual({});
+  });
+
   it('reports a failed check instead of throwing', async () => {
     const updater = new FakeUpdater();
     updater.fail = true;

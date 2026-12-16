@@ -21,9 +21,13 @@ export type UpdateEvent =
  * With `autoInstall: false` (a macOS build without a Developer ID, which Squirrel.Mac refuses to
  * update) a new version is only announced, for the user to download.
  * With `enabled()` returning false (auto-update switched off in Instellingen) there is no check on
- * start, and nothing is installed when the app quits, also not an update downloaded before she switched
- * it off (main calls `setEnabled` when she does). Help › Check for updates still works, and the update
- * she asked for that way is installed on quit.
+ * start, and nothing is installed when the app quits (main calls `setEnabled` when she switches it).
+ * Help › Check for updates still works, and the update she asked for that way is installed on quit.
+ * An update downloaded before she switched it off: on Windows and Linux electron-updater reads
+ * autoInstallOnAppQuit at quit, so it is not installed. On macOS electron-updater hands the file to
+ * Squirrel.Mac the moment the download finishes (when autoInstallOnAppQuit is on then), and Squirrel.Mac
+ * installs it when the app quits; nothing can take it back. `setEnabled(false)` then returns that
+ * version as `installsOnQuit`, so main can tell her.
  */
 export function startUpdates(opts: {
   updater: Updater;
@@ -31,9 +35,13 @@ export function startUpdates(opts: {
   autoInstall?: boolean;
   notify: (e: UpdateEvent) => void;
   enabled?: () => boolean;
+  platform?: NodeJS.Platform;
 }) {
   const { updater, isPackaged, notify } = opts;
   const autoInstall = opts.autoInstall ?? true;
+  // macOS: the version Squirrel.Mac has been given, which it installs at quit whatever the flag says
+  const handsOffAtDownload = (opts.platform ?? process.platform) === 'darwin';
+  let withSquirrel: string | null = null;
   let manual = false;
   let errorReported = false;
   const check = async (o: { manual?: boolean } = {}) => {
@@ -54,7 +62,11 @@ export function startUpdates(opts: {
     updater.autoInstallOnAppQuit = autoInstall && opts.enabled?.() !== false;
     updater.on('update-available', (info) => notify({ type: autoInstall ? 'available' : 'download', version: info.version }));
     updater.on('update-not-available', () => notify({ type: 'none', manual }));
-    updater.on('update-downloaded', (info) => notify({ type: 'ready', version: info.version }));
+    updater.on('update-downloaded', (info) => {
+      // MacUpdater emits this and then reads autoInstallOnAppQuit in the same tick to decide the hand-off
+      if (handsOffAtDownload && updater.autoInstallOnAppQuit) withSquirrel = info.version;
+      notify({ type: 'ready', version: info.version });
+    });
     updater.on('error', (e) => {
       errorReported = true;
       notify({ type: 'error', message: e.message, manual });
@@ -62,9 +74,14 @@ export function startUpdates(opts: {
     // switched off in Instellingen: no check on start; Help › Check for updates still works
     setImmediate(() => { if (opts.enabled?.() !== false) void check(); });
   }
-  /** Automatic updates switched on or off in Instellingen: an update already downloaded follows it at quit. */
-  const setEnabled = (on: boolean) => {
-    if (isPackaged) updater.autoInstallOnAppQuit = autoInstall && on;
+  /**
+   * Automatic updates switched on or off in Instellingen: an update already downloaded follows it at quit,
+   * except on macOS once Squirrel.Mac has it: switched off, that version comes back as `installsOnQuit`.
+   */
+  const setEnabled = (on: boolean): { installsOnQuit?: string } => {
+    if (!isPackaged) return {};
+    updater.autoInstallOnAppQuit = autoInstall && on;
+    return !on && withSquirrel ? { installsOnQuit: withSquirrel } : {};
   };
   return { check, setEnabled };
 }

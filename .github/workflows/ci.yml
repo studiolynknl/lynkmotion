@@ -45,8 +45,18 @@ jobs:
       - name: Build the studio
         run: pnpm build
 
+      # The files with timing bounds and the heaviest ones get a step of their own, one file at a time,
+      # so they do not starve each other or the rest (see vitest.config.ts)
       - name: Test
         run: pnpm test
+        env:
+          LYNK_TEST_GROUP: parallel
+
+      - name: Test the timing and heavy files, one at a time
+        if: success() || failure()
+        run: pnpm test
+        env:
+          LYNK_TEST_GROUP: serial
 
 
   test-windows:
@@ -82,5 +92,15 @@ jobs:
       - name: Build the studio
         run: pnpm build
 
+      # The files with timing bounds and the heaviest ones get a step of their own, one file at a time,
+      # so they do not starve each other or the rest (see vitest.config.ts)
       - name: Test
         run: pnpm test
+        env:
+          LYNK_TEST_GROUP: parallel
+
+      - name: Test the timing and heavy files, one at a time
+        if: success() || failure()
+        run: pnpm test
+        env:
+          LYNK_TEST_GROUP: serial

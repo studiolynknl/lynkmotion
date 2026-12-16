@@ -170,6 +170,27 @@ async function emptyProject(name: string): Promise<string> {
   return dir;
 }
 
+/**
+ * Wait for the studio's waiting screen; when it does not come, say what the window shows instead and
+ * what the app logged (server output and errors), so a failure on a CI machine can be read from its log.
+ */
+async function waitForStudio(page: Page, userData: string, timeout = 30_000) {
+  const t0 = Date.now();
+  try {
+    await page.waitForSelector('[data-testid=waiting-screen]', { timeout });
+  } catch (e) {
+    const shows = await page.evaluate(() => ({
+      url: location.href,
+      splash: !!document.querySelector('.splash'),
+      stage: document.querySelector('.app')?.getAttribute('data-stage') ?? null,
+      text: document.body?.innerText.slice(0, 300) ?? '',
+    })).catch((err: Error) => ({ error: err.message }));
+    let log = '';
+    try { log = readFileSync(join(userData, 'logs', 'main.log'), 'utf8').split('\n').slice(-40).join('\n'); } catch { /* no log */ }
+    throw new Error(`${(e as Error).message}\nafter ${Date.now() - t0} ms the window shows ${JSON.stringify(shows)}\nmain.log:\n${log}`);
+  }
+}
+
 const testids = (page: Page, selector: string) => page.locator(selector).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.testid ?? ''));
 
 describe('welcome screen', () => {
@@ -381,10 +402,11 @@ describe('studio server process', () => {
 
   it('runs the studio server in a utility process, and goes back to the start screen with a message when it crashes', async () => {
     const dir = await emptyProject('Breekbaar');
-    const { app, page } = await launch(withRecent([dir]), {}, 'nl');
+    const userData = withRecent([dir]);
+    const { app, page } = await launch(userData, {}, 'nl');
     try {
       await page.locator('[data-testid=recent-item]', { hasText: 'Breekbaar' }).click();
-      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      await waitForStudio(page, userData);
       const pids = await app.evaluate(({ app: a }) => ({ main: process.pid, server: a.getAppMetrics().find((m) => m.type === 'Utility' && m.name === 'Lynk Motion studio server')?.pid }));
       expect(pids.server).toBeTypeOf('number');
       expect(pids.server).not.toBe(pids.main);
@@ -401,7 +423,7 @@ describe('studio server process', () => {
       expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).toBe('Lynk Motion');
       // the project opens again
       await page.locator('[data-testid=recent-item]', { hasText: 'Breekbaar' }).click();
-      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      await waitForStudio(page, userData);
     } finally {
       await app.close();
     }

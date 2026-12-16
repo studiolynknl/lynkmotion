@@ -446,6 +446,23 @@ describe('assistant loop', () => {
     store.close();
   }, 120_000);
 
+  it('a reply whose loop throws ends the assistant\'s plan as stopped', async () => {
+    const store = await project();
+    const events: ChatEvent[] = [];
+    // the second answer is not a turn result at all: the loop itself throws reading it
+    const chat = createChat({
+      store,
+      provider: () => scripted([tools(call('report_progress', { steps: ['Titel', 'Muziek'], current: 0 })), () => null as never]),
+      broadcast: (e) => events.push(e),
+    });
+    expect(chat.send('Maak een video')).toMatchObject({ replyId: expect.any(String) });
+    await chat.idle();
+    expect(events).toContainEqual({ type: 'error', code: 'failed' });
+    expect(store.progress).toMatchObject({ steps: ['Titel', 'Muziek'], done: false, stopped: true, source: 'assistant' });
+    await chat.close();
+    store.close();
+  });
+
   it('long tools refresh progressAt', async () => {
     const store = await project();
     await store.apply([textClip(store, 'c_lang')], { source: 'studio' });

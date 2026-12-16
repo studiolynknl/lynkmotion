@@ -169,6 +169,10 @@ export function createChat(opts: {
       // the loop itself failed (not the provider): the reply ends as failed
       console.warn(`[lynk] the assistant's reply failed: ${(e as Error).message}`);
       reply.error ??= 'failed';
+      // the loop never reached its own end, where it stops the plan
+      try {
+        if (store.progress?.source === 'assistant') store.stopProgress();
+      } catch { /* the project was closed meanwhile: the next open stops it */ }
       reply.revisionAfter = store.project.revision;
       reply.changed = reply.revisionAfter !== reply.revisionBefore;
       opts.broadcast({ type: 'error', code: 'failed' });

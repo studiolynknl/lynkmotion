@@ -13,7 +13,7 @@ import { replyPlan } from '../../studio/src/lib/chat.ts';
 import { deriveStage } from '../../studio/src/lib/stage.ts';
 import { evaluateStage, onEvent, resetJourney, useStudio } from '../../studio/src/lib/store.ts';
 import { createProvider, type ChatMessage, type Provider, type ToolCall, type TurnRequest, type TurnResult } from '../src/assistant/providers.ts';
-import { boundHistory, capResult, CHARS_PER_TOKEN, estimateTokens, fitMessages, HISTORY_CHARS, REQUEST_TOKENS, RESULT_CHARS } from '../src/assistant/budget.ts';
+import { boundHistory, capResult, CHARS_PER_TOKEN, estimateTokens, fitMessages, HISTORY_CHARS, replaceOlderReads, REQUEST_TOKENS, RESULT_CHARS } from '../src/assistant/budget.ts';
 import { memoryKeyStore } from '../src/assistant/keys.ts';
 import { runReply, MAX_TOOL_ROUNDS, type ChatEvent } from '../src/assistant/loop.ts';
 import { createChat } from '../src/assistant/chat-store.ts';
@@ -100,6 +100,45 @@ describe('what the assistant sends the model (budget.ts)', () => {
     // the newest result stays whole, however small the budget
     fitMessages(messages, 10);
     expect(messages.at(-1)).toEqual({ role: 'tool', results: [{ callId: 'c', text: 'z'.repeat(30_000) }] });
+  });
+
+  it('two get_context ranges asked for in one round both reach the model', () => {
+    const messages: ChatMessage[] = [
+      { role: 'user', text: 'Wat zegt ze?' },
+      { role: 'assistant', text: '', calls: [{ id: 'a', name: 'get_context', input: { from: 0, to: 600 } }, { id: 'b', name: 'get_context', input: { from: 600, to: 1200 } }] },
+      { role: 'tool', results: [{ callId: 'a', text: 'eerste tien minuten' }, { callId: 'b', text: 'tweede tien minuten' }] },
+      // a later round with another range, no edit in between: the earlier ranges stay too
+      { role: 'assistant', text: '', calls: [{ id: 'c', name: 'get_context', input: { from: 1200, to: 1800 } }] },
+      { role: 'tool', results: [{ callId: 'c', text: 'derde tien minuten' }] },
+    ];
+    replaceOlderReads(messages);
+    const texts = messages.flatMap((m) => (m.role === 'tool' ? m.results.map((r) => r.text!) : []));
+    expect(texts).toEqual(['eerste tien minuten', 'tweede tien minuten', 'derde tien minuten']);
+    // the same call twice in one round replaces nothing either
+    const same: ChatMessage[] = [
+      { role: 'assistant', text: '', calls: [{ id: 'd', name: 'get_context', input: {} }, { id: 'e', name: 'get_context', input: {} }] },
+      { role: 'tool', results: [{ callId: 'd', text: 'een' }, { callId: 'e', text: 'twee' }] },
+    ];
+    replaceOlderReads(same);
+    expect((same[1] as { results: { text?: string }[] }).results.map((r) => r.text)).toEqual(['een', 'twee']);
+  });
+
+  it('a repeat of the same read in a later round replaces the older result', () => {
+    const messages: ChatMessage[] = [
+      { role: 'user', text: 'Knip de stilte weg' },
+      { role: 'assistant', text: '', calls: [{ id: 'a', name: 'get_context', input: { from: 0, to: 600 } }, { id: 'p', name: 'get_project', input: {} }] },
+      { role: 'tool', results: [{ callId: 'a', text: 'voor de knip' }, { callId: 'p', text: '{"oud":true}' }] },
+      { role: 'assistant', text: '', calls: [{ id: 'x', name: 'apply_ops', input: { ops: [] } }] },
+      { role: 'tool', results: [{ callId: 'x', text: 'ok' }] },
+      // the same range (words: false is the default) and the same get_project
+      { role: 'assistant', text: '', calls: [{ id: 'b', name: 'get_context', input: { from: 0, to: 600, words: false, catalogue: false } }, { id: 'q', name: 'get_project', input: {} }] },
+      { role: 'tool', results: [{ callId: 'b', text: 'na de knip' }, { callId: 'q', text: '{"nieuw":true}' }] },
+    ];
+    replaceOlderReads(messages);
+    const texts = messages.flatMap((m) => (m.role === 'tool' ? m.results.map((r) => r.text!) : []));
+    expect(texts[0]).toMatch(/^\[An older get_context result, left out: a newer one follows/);
+    expect(texts[1]).toMatch(/^\[An older get_project result, left out: a newer one follows/);
+    expect(texts.slice(2)).toEqual(['ok', 'na de knip', '{"nieuw":true}']);
   });
 
   it('a result is cut to RESULT_CHARS with a note', () => {
@@ -683,9 +722,10 @@ describe('assistant loop', () => {
         ? body.messages.flatMap((m: any) => (Array.isArray(m.content) ? m.content : [])).filter((b: any) => b.type === 'tool_result').map((b: any) => (Array.isArray(b.content) ? b.content.map((c: any) => c.text ?? '').join('') : b.content))
         : body.input.filter((i: any) => i.type === 'function_call_output').map((i: any) => (typeof i.output === 'string' ? i.output : i.output.map((c: any) => c.text ?? '').join(''))));
       const last = texts(requests.at(-1)!.body);
-      // only the newest read is sent; the three older reads are a one-line note each
-      expect(last.filter((t) => t.startsWith('# Long'))).toHaveLength(1);
-      expect(last.filter((t) => /^\[An older get_context result/.test(t))).toHaveLength(3);
+      // the first read, repeated after the cut, is a one-line note; the read with every word, the repeat and the range stay
+      expect(last.filter((t) => t.startsWith('# Long'))).toHaveLength(3);
+      expect(last.filter((t) => /^\[An older get_context result/.test(t))).toHaveLength(1);
+      expect(texts(requests.at(-1)!.body)[0]).toMatch(/^\[An older get_context result/);
       // the first read was cut to fit, and says how to fetch the rest
       const first = texts(requests[1].body).at(-1)!;
       expect(first.length).toBeLessThanOrEqual(RESULT_CHARS);

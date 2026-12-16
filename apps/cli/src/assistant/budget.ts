@@ -12,7 +12,7 @@
  * - before each request, the oldest results make way (a one-line note each) while the messages of the
  *   reply are over MESSAGES_CHARS.
  */
-import type { ChatMessage, ToolOutcome } from './providers.ts';
+import type { ChatMessage, ToolCall, ToolOutcome } from './providers.ts';
 
 /** The estimate of characters per token, here and in the tests. */
 export const CHARS_PER_TOKEN = 4;
@@ -85,29 +85,51 @@ const leftOut = (r: ToolOutcome, text: string): ToolOutcome => ({ callId: r.call
 const replacedNote = (name: string) =>
   `[An older ${name} result, left out: a newer one follows.${name === 'get_context' ? ' Call get_context with from and to for any part you need.' : ''}]`;
 
+/** JSON with its keys sorted, so the same arguments in another order give the same text. */
+function stable(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+  if (v && typeof v === 'object') {
+    return `{${Object.keys(v).sort().filter((k) => (v as Record<string, unknown>)[k] !== undefined).map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(v ?? null);
+}
+
+/** What a read asked for: get_context by its range and words, any other read by all its arguments. */
+function readKey(name: string, input: unknown): string {
+  const a = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  return `${name} ${name === 'get_context' ? stable([a.from ?? null, a.to ?? null, !!a.words]) : stable(a)}`;
+}
+
 /**
- * Each reading tool's newest result stays; its older results in `messages` become a one-line note. A
- * result that failed replaces nothing.
+ * A read's result becomes a one-line note once a later round repeats the same read (the same tool with
+ * the same arguments, see readKey): the newer one supersedes it. Reads of other ranges stay, and so do
+ * results from the same round as the newer one. A result that failed replaces nothing.
  */
 export function replaceOlderReads(messages: ChatMessage[]): void {
-  const names = callNames(messages);
-  const newest = new Map<string, string>();
-  for (const m of messages) {
-    if (m.role !== 'tool') continue;
+  const calls = new Map<string, ToolCall>();
+  for (const m of messages) if (m.role === 'assistant') for (const c of m.calls) calls.set(c.id, c);
+  const keyOf = (r: ToolOutcome) => {
+    const c = calls.get(r.callId);
+    return c && READS.has(c.name) ? readKey(c.name, c.input) : undefined;
+  };
+  // the index of the newest tool message with a successful result for each read
+  const newest = new Map<string, number>();
+  messages.forEach((m, i) => {
+    if (m.role !== 'tool') return;
     for (const r of m.results) {
-      const name = names.get(r.callId);
-      if (name && READS.has(name) && !r.isError) newest.set(name, r.callId);
+      const key = keyOf(r);
+      if (key && !r.isError) newest.set(key, i);
     }
-  }
-  for (const m of messages) {
-    if (m.role !== 'tool') continue;
+  });
+  messages.forEach((m, i) => {
+    if (m.role !== 'tool') return;
     m.results = m.results.map((r) => {
-      const name = names.get(r.callId);
-      if (!name || !newest.has(name) || newest.get(name) === r.callId || r.isError) return r;
-      const note = replacedNote(name);
+      const key = keyOf(r);
+      if (!key || r.isError || (newest.get(key) ?? -1) <= i) return r;
+      const note = replacedNote(calls.get(r.callId)!.name);
       return r.text === note ? r : leftOut(r, note);
     });
-  }
+  });
 }
 
 /** How many characters a message counts for. */

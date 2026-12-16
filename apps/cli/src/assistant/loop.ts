@@ -126,7 +126,7 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
         if (c.name === 'report_progress' && !out.isError) yield { type: 'progress' };
       }
       messages.push({ role: 'tool', results });
-      // a newer read of the project replaces the older ones: the edits since made them stale
+      // a later round that repeats a read (same tool, same arguments) replaces its older result, now stale
       replaceOlderReads(messages);
       if (signal.aborted) {
         stopped = true;

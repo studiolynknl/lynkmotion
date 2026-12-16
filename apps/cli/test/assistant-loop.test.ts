@@ -11,14 +11,15 @@ import { closeRenderers, ProjectStore, type ChangeEvent } from '@lynkmotion/engi
 import { longTranscriptProject, median, tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { deriveStage } from '../../studio/src/lib/stage.ts';
 import { evaluateStage, onEvent, resetJourney, useStudio } from '../../studio/src/lib/store.ts';
-import { createProvider, type Provider, type ToolCall, type TurnRequest, type TurnResult } from '../src/assistant/providers.ts';
+import { createProvider, type ChatMessage, type Provider, type ToolCall, type TurnRequest, type TurnResult } from '../src/assistant/providers.ts';
+import { boundHistory, capResult, CHARS_PER_TOKEN, estimateTokens, fitMessages, HISTORY_CHARS, REQUEST_TOKENS, RESULT_CHARS } from '../src/assistant/budget.ts';
 import { memoryKeyStore } from '../src/assistant/keys.ts';
 import { runReply, MAX_TOOL_ROUNDS, type ChatEvent } from '../src/assistant/loop.ts';
 import { createChat } from '../src/assistant/chat-store.ts';
 import { inputSchema } from '../src/assistant/wire.ts';
 import { currentProjectFile, writeCurrentProject } from '../src/current.ts';
 import { startStudioServer } from '../src/server.ts';
-import { anthropicError, startFakeApi } from './fake-providers.ts';
+import { anthropicError, startFakeApi, type Reply } from './fake-providers.ts';
 
 afterAll(async () => { await closeRenderers(); });
 beforeEach(() => resetJourney());
@@ -80,6 +81,44 @@ function studioFollows(store: ProjectStore) {
   });
   return { stages, tick: (now: number) => { evaluateStage(now); note(); } };
 }
+
+describe('what the assistant sends the model (budget.ts)', () => {
+  const result = (id: string, text: string): ChatMessage[] => [
+    { role: 'assistant', text: '', calls: [{ id, name: 'get_reference', input: {} }] },
+    { role: 'tool', results: [{ callId: id, text }] },
+  ];
+
+  it('the oldest results make way, as one-line notes, while the messages are over their budget', () => {
+    const messages: ChatMessage[] = [{ role: 'user', text: 'Hoi' }, ...result('a', 'x'.repeat(30_000)), ...result('b', 'y'.repeat(30_000)), ...result('c', 'z'.repeat(30_000))];
+    fitMessages(messages, 70_000);
+    const texts = messages.flatMap((m) => (m.role === 'tool' ? m.results.map((r) => r.text!) : []));
+    expect(texts[0]).toMatch(/^\[An older get_reference result, left out to keep the conversation short/);
+    expect(texts[1]).toBe('y'.repeat(30_000));
+    expect(texts[2]).toBe('z'.repeat(30_000));
+    // the newest result stays whole, however small the budget
+    fitMessages(messages, 10);
+    expect(messages.at(-1)).toEqual({ role: 'tool', results: [{ callId: 'c', text: 'z'.repeat(30_000) }] });
+  });
+
+  it('a result is cut to RESULT_CHARS with a note', () => {
+    const out = capResult({ text: 'a'.repeat(RESULT_CHARS * 3) });
+    expect(out.text!.length).toBe(RESULT_CHARS);
+    expect(out.text).toMatch(/\[… 80000 more characters of this result left out\. Ask for less/);
+    expect(capResult({ text: 'kort' })).toEqual({ text: 'kort' });
+  });
+
+  it('the earlier conversation keeps its newest messages within HISTORY_CHARS and starts with hers', () => {
+    const history: ChatMessage[] = Array.from({ length: 41 }, (_, i) => (i % 2
+      ? { role: 'user', text: `Vraag ${i}` }
+      : { role: 'assistant', text: `Antwoord ${i} `.repeat(600), calls: [] }));
+    const kept = boundHistory(history);
+    expect(kept[0].role).toBe('user');
+    expect(kept.at(-1)).toMatchObject({ role: 'assistant', text: expect.stringContaining('Antwoord 40') });
+    expect(kept.reduce((n, m) => n + (m.role === 'tool' ? 0 : m.text.length), 0)).toBeLessThanOrEqual(HISTORY_CHARS);
+    expect(kept.length).toBeLessThan(history.length);
+    for (const m of kept) if (m.role === 'assistant') expect(m.text.length).toBeLessThanOrEqual(4_000);
+  });
+});
 
 describe('assistant loop', () => {
   it('a reply that calls apply_ops edits with source assistant and counts as agent activity', async () => {
@@ -512,6 +551,75 @@ describe('assistant loop', () => {
       await api.close();
     }
   }, 600_000);
+
+  it.each(['claude', 'chatgpt'] as const)('%s: every request stays under 60k tokens on three 6,000-word sources fully on the timeline', async (id) => {
+    // the long-interview fixture with each 40-minute source whole on the timeline: 18,000 words in the context
+    const { store, mediaIds } = await longTranscriptProject(tempDir(), 6000, { full: true });
+    const api = await startFakeApi();
+    const provider = createProvider(id, { key: id === 'claude' ? 'sk-ant-test-budget' : 'sk-proj-test-budget', baseURL: api.url, maxRetries: 0 });
+    let n = 0;
+    const ask = (name: string, input: unknown): Reply => {
+      n++;
+      return id === 'claude'
+        ? { sse: { id: `msg_${n}`, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'tool_use', id: `toolu_${n}`, name, input }], stop_reason: 'tool_use', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 5 } } }
+        : { status: 200, json: { id: `resp_${n}`, object: 'response', created_at: 1, model: 'gpt-6.3-astra', status: 'completed', incomplete_details: null, error: null, output: [{ type: 'function_call', id: `fc_${n}`, call_id: `call_${n}`, name, arguments: JSON.stringify(input), status: 'completed' }], parallel_tool_calls: true, tool_choice: 'auto', tools: [] } };
+    };
+    const say = (text: string): Reply => (id === 'claude'
+      ? { sse: { id: 'msg_end', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 5 } } }
+      : { status: 200, json: { id: 'resp_end', object: 'response', created_at: 1, model: 'gpt-6.3-astra', status: 'completed', incomplete_details: null, error: null, output: [{ type: 'message', id: 'msg_end', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] }], parallel_tool_calls: true, tool_choice: 'auto', tools: [] } });
+    // reads the context twice (the second time every word), cuts, reads again, and asks for the rest by range
+    api.queue(
+      ask('get_context', {}),
+      ask('get_context', { words: true }),
+      ask('apply_ops', { ops: [{ op: 'timeline.removeRange', start: 60, end: 120 }] }),
+      ask('get_context', {}),
+      ask('get_context', { from: 3600, to: 3700 }),
+      say('Ik heb een minuut weggeknipt.'),
+    );
+    // her earlier conversation: 40 long messages, as POST /api/chat allows them (20,000 characters each)
+    const history = Array.from({ length: 40 }, (_, i): ChatMessage => (i % 2
+      ? { role: 'assistant', text: `Antwoord ${i} `.repeat(1_500).slice(0, 20_000), calls: [] }
+      : { role: 'user', text: `Vraag ${i} `.repeat(2_000).slice(0, 20_000) }));
+    try {
+      const events = await collect(runReply({ store, provider, history, text: 'Knip de tweede minuut eruit', signal: new AbortController().signal }));
+      expect(events.at(-1)).toMatchObject({ type: 'done', changed: true });
+      expect(events.some((e) => e.type === 'error')).toBe(false);
+      // a minute of the first source is gone
+      expect(store.project.tracks[0].clips.reduce((sum, c) => sum + c.duration, 0)).toBe(3 * 2400 - 60);
+      const requests = api.seen.filter((s) => s.method === 'POST');
+      expect(requests).toHaveLength(6);
+      const tokens = requests.map((s) => estimateTokens(JSON.stringify(s.body)));
+      console.log(`${id}: estimated tokens per request (characters / ${CHARS_PER_TOKEN}): ${tokens.join(', ')}`);
+      for (const t of tokens) expect(t).toBeLessThan(REQUEST_TOKENS);
+
+      // what each request carried of the project: its results of get_context, as text
+      const texts = (body: any): string[] => (id === 'claude'
+        ? body.messages.flatMap((m: any) => (Array.isArray(m.content) ? m.content : [])).filter((b: any) => b.type === 'tool_result').map((b: any) => (Array.isArray(b.content) ? b.content.map((c: any) => c.text ?? '').join('') : b.content))
+        : body.input.filter((i: any) => i.type === 'function_call_output').map((i: any) => (typeof i.output === 'string' ? i.output : i.output.map((c: any) => c.text ?? '').join(''))));
+      const last = texts(requests.at(-1)!.body);
+      // only the newest read is sent; the three older reads are a one-line note each
+      expect(last.filter((t) => t.startsWith('# Long'))).toHaveLength(1);
+      expect(last.filter((t) => /^\[An older get_context result/.test(t))).toHaveLength(3);
+      // the first read was cut to fit, and says how to fetch the rest
+      const first = texts(requests[1].body).at(-1)!;
+      expect(first.length).toBeLessThanOrEqual(RESULT_CHARS);
+      expect(first).toMatch(/more sentences from \d+:\d\d \(\d+\.\d\d s\) left out: ask with a range, from: \d+\.\d\d/);
+      // the range asked for came back: the sentences of the second hour, with their word ids
+      const ranged = last.at(-1)!;
+      expect(ranged).toContain('(only from 3600.00 to 3700.00)');
+      expect(ranged).toMatch(/\[36\d\d\.\d\d–/);
+      expect(ranged).not.toMatch(/\[1\d\.\d\d–/);
+      // her earlier messages fit their own budget: the newest of them, shortened, and her new message whole
+      const firstBody = JSON.stringify(requests[0].body);
+      expect(firstBody).toContain('Knip de tweede minuut eruit');
+      expect(firstBody).toContain('Vraag 38');
+      expect(firstBody).not.toContain('Vraag 0 ');
+      expect(estimateTokens(firstBody)).toBeLessThan(15_000);
+    } finally {
+      store.close();
+      await api.close();
+    }
+  }, 120_000);
 
   it('stop cancels an export the assistant started', async () => {
     const store = await project();

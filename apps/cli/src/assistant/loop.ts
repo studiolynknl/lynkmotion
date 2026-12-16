@@ -8,6 +8,7 @@ import { newId } from '@lynkmotion/core';
 import type { ChangeEvent, ProjectStore } from '@lynkmotion/engine';
 import type { RenderHost } from '../actions.ts';
 import { ASSISTANT_IMAGE_WIDTH, assistantTools, runTool, type ToolContext, type ToolDef } from '../tools.ts';
+import { boundHistory, capResult, fitMessages, replaceOlderReads, RESULT_CHARS } from './budget.ts';
 import { ProviderError, type ProviderErrorCode } from './keys.ts';
 import { systemPrompt, type Lang } from './prompt.ts';
 import type { ChatMessage, Provider, ToolOutcome, TurnResult } from './providers.ts';
@@ -59,13 +60,15 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
   const maxRounds = opts.maxRounds ?? MAX_TOOL_ROUNDS;
   const tools: ToolDef[] = assistantTools();
   const system = systemPrompt(opts.lang);
-  const messages: ChatMessage[] = [...(opts.history ?? []), { role: 'user', text: opts.text }];
+  // the earlier conversation within its budget, and what she wrote now (see budget.ts)
+  const messages: ChatMessage[] = [...boundHistory(opts.history ?? []), { role: 'user', text: opts.text }];
   const ctx: ToolContext = {
     source: 'assistant',
     open: async () => store,
     host: opts.host,
     signal,
     maxImageWidth: ASSISTANT_IMAGE_WIDTH,
+    maxTextChars: RESULT_CHARS,
     heartbeatMs: opts.heartbeatMs,
   };
 
@@ -91,6 +94,8 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
         break;
       }
       let r: TurnResult;
+      // the oldest results make way while the reply has grown past its budget
+      fitMessages(messages);
       try {
         r = await provider.turn({ system, tools, messages, signal });
       } catch (e) {
@@ -122,11 +127,13 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
         yield { type: 'tool', name: c.name, status: 'start' };
         // a tool she sees starting runs to its end (an export is cancelled by the signal)
         const out = t ? await runTool(t, ctx, c.input) : { text: `Error: there is no tool called ${c.name}.`, isError: true };
-        results.push({ callId: c.id, ...out });
+        results.push({ callId: c.id, ...capResult(out) });
         yield { type: 'tool', name: c.name, status: out.isError ? 'error' : 'done' };
         if (c.name === 'report_progress' && !out.isError) yield { type: 'progress' };
       }
       messages.push({ role: 'tool', results });
+      // a newer read of the project replaces the older ones: the edits since made them stale
+      replaceOlderReads(messages);
       if (signal.aborted) {
         stopped = true;
         break;

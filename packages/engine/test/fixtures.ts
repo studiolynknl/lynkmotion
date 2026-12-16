@@ -134,15 +134,17 @@ const WORDS = ['so', 'today', 'we', 'look', 'at', 'three', 'ways', 'to', 'cut', 
 /**
  * A project like a long interview edit: three 40-minute sources, each with a 6,000-word transcript,
  * and a clip of each on the main track. Built with the store's own API, so it works on any version.
+ * The clips are 20 s each; `full`: each source lies whole on the timeline (3 × 40 minutes), so every
+ * word of the three transcripts is in the context.
  */
-export async function longTranscriptProject(dir: string, words = 6000) {
+export async function longTranscriptProject(dir: string, words = 6000, opts: { full?: boolean } = {}) {
   const { ProjectStore } = await import('../src/index.ts');
   const s = await ProjectStore.init(dir, { name: 'Long' });
   const ids = ['m_long1', 'm_long2', 'm_long3'];
   const main = s.project.tracks[0].id;
   const r = await s.apply(ids.flatMap((id, i) => [
     { op: 'media.add', asset: { id, kind: 'video', path: `media/${id}.mp4`, name: `${id}.mp4`, probe: { duration: 2400, width: 1080, height: 1920, fps: 30, hasVideo: true, hasAudio: true } } },
-    { op: 'clip.add', trackId: main, clip: { type: 'video', mediaId: id, start: i * 20, in: 0, duration: 20 } },
+    { op: 'clip.add', trackId: main, clip: { type: 'video', mediaId: id, start: i * (opts.full ? 2400 : 20), in: 0, duration: opts.full ? 2400 : 20 } },
   ]), { source: 'test' });
   if (!r.ok) throw new Error(r.error.message);
   for (const id of ids) {

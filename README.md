@@ -43,7 +43,7 @@ The AI uses the same tools as an MCP agent (see [AGENTS.md](AGENTS.md)), and its
 
 - **Cost.** The provider bills each use to your own account with them. Lynk Motion charges nothing and sees no payment. What a video costs depends on the provider's prices and how much the AI does.
 - **Your key stays on your computer.** The desktop app encrypts it with the operating system's keychain. In the browser (`lynk studio`) the server keeps it in `keys.json` in your user settings folder, readable only by you; `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` win when they are set. The page never receives the key: the model calls run in the Lynk Motion server process. The key never goes into the project folder, the chat history or a log.
-- **What is sent.** Your messages, a text description of the project (the transcript, the clips and their times) and the frames the AI renders to check its work go to the provider you chose. Your video files are not sent to it. (Media goes to a transcription or cut-out provider only when you or the AI use one; see [Providers and keys](#providers-and-keys).)
+- **What is sent.** Your messages, a text description of the project (the transcript, the clips and their times) and the frames the AI renders to check its work go to the provider you chose. On a long project the AI reads the transcript a part at a time, so one request stays under about 60,000 tokens. Your video files are not sent to it. (Media goes to a transcription or cut-out provider only when you or the AI use one; see [Providers and keys](#providers-and-keys).)
 
 The conversation is kept per project, in `.cache/chat.json`. [docs/desktop.md](docs/desktop.md#settings) describes the settings in more detail.
 

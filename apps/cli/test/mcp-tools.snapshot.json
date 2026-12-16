@@ -55,6 +55,20 @@
           "catalogue": {
             "description": "Include presets, templates, fonts and scenes (default true).",
             "type": "boolean"
+          },
+          "from": {
+            "description": "Only the spoken text and silences from this time on: seconds (1.5) or a timecode (\"00:00:01:15\", \"0:01.5\"). Default: the start.",
+            "type": [
+              "number",
+              "string"
+            ]
+          },
+          "to": {
+            "description": "Only the spoken text and silences before this time. Default: the end.",
+            "type": [
+              "number",
+              "string"
+            ]
           }
         },
         "$schema": "http://json-schema.org/draft-07/schema#"

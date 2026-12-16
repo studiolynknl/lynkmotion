@@ -3,6 +3,7 @@ import {
   applyOps, buildCaptionPages, generateContext, OP_NAMES, ANIMATION_PRESET_NAMES, CAPTION_STYLE_PRESETS,
   projectJsonSchema, referenceMarkdown, timelineSilences, timelineWords,
 } from '../src/index.ts';
+import { toClock } from '../src/time.ts';
 import { fixtureAnalysis, fixtureProject, fixtureTranscript } from './fixtures.ts';
 
 describe('timelineWords', () => {
@@ -60,6 +61,50 @@ describe('generateContext', () => {
   it('lists every word with ids when asked', () => {
     const ctx = generateContext(fixtureProject(), { transcripts: { m_v: fixtureTranscript() } }, { words: true });
     expect(ctx).toContain('w_3 ');
+  });
+
+  it('lists only the spoken text and silences between from and to', () => {
+    const data = { transcripts: { m_v: fixtureTranscript() }, analysis: { m_v: fixtureAnalysis() } };
+    const all = generateContext(fixtureProject(), data);
+    expect(all).toContain('2.00–3.00, 8.00–9.00');
+    // c_b plays source 10–15 at 5–10 on the timeline: its words are w_20 to w_29
+    const part = generateContext(fixtureProject(), data, { from: 5, to: 10 });
+    expect(part).toContain('(w_20…w_23)');
+    expect(part).not.toContain('(w_0…');
+    expect(part).toContain('8.00–9.00');
+    expect(part).not.toContain('2.00–3.00');
+    expect(part).toContain('from 5.00 to 10.00');
+    // the clips stay whole: their ids are needed for any edit
+    expect(part).toContain('- c_a video');
+    const words = generateContext(fixtureProject(), data, { words: true, from: 0, to: 1 });
+    expect(words).toContain('w_0 0.00 word0');
+    expect(words).not.toContain('w_2 ');
+  });
+
+  it('stops the spoken text at maxChars and says where the rest starts and how to ask for it', () => {
+    const data = { transcripts: { m_v: fixtureTranscript() } };
+    const all = generateContext(fixtureProject(), data, { catalogue: false });
+    // unchanged when it fits
+    expect(generateContext(fixtureProject(), data, { catalogue: false, maxChars: all.length })).toBe(all);
+    // one character too many: the last sentences make way for the note
+    const maxChars = all.length - 1;
+    const short = generateContext(fixtureProject(), data, { catalogue: false, maxChars });
+    expect(short.length).toBeLessThanOrEqual(maxChars);
+    expect(short).toContain('(w_0…w_7)');
+    const note = /\(… (\d+) more sentences from (\d+:\d\d) \((\d+\.\d\d) s\) left out: ask with a range, from: (\d+\.\d\d)\.\)/.exec(short);
+    expect(note).not.toBeNull();
+    const [, n, clock, at, again] = note!;
+    expect(at).toBe(again);
+    expect(toClock(Number(at))).toBe(clock);
+    // the sentences left out are exactly those the range asks for
+    const rest = generateContext(fixtureProject(), data, { catalogue: false, from: Number(at) });
+    const restLines = rest.split('\n').filter((l) => /^\[\d/.test(l));
+    expect(restLines).toHaveLength(Number(n));
+    for (const l of restLines) expect(all).toContain(l);
+    for (const l of restLines) expect(short).not.toContain(l);
+    const words = generateContext(fixtureProject(), data, { catalogue: false, words: true, maxChars: all.length });
+    expect(words.length).toBeLessThanOrEqual(all.length);
+    expect(words).toMatch(/\(… \d+ more words from \d+:\d\d \(\d+\.\d\d s\) left out: ask with a range, from: \d+\.\d\d\.\)/);
   });
 });
 

@@ -6,7 +6,7 @@
  */
 import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
-import { MAX_ETA_SECONDS, referenceMarkdown } from '@lynkmotion/core';
+import { MAX_ETA_SECONDS, parseTime, referenceMarkdown } from '@lynkmotion/core';
 import { ProjectStore } from '@lynkmotion/engine';
 import {
   applyOpsAction, contextAction, cutoutAction, exportAction, formatOpError, frameAction, importAction,
@@ -47,6 +47,8 @@ export interface ToolContext {
   signal?: AbortSignal;
   /** The widest image a tool may return (the assistant's: 540 px). */
   maxImageWidth?: number;
+  /** The most characters of text a result should hold (the assistant's): get_context fits its spoken text to it. */
+  maxTextChars?: number;
   /** How often a long tool reports the open plan again (default HEARTBEAT_MS). */
   heartbeatMs?: number;
   /** A project was created (create_project): the MCP server makes it its default. */
@@ -136,8 +138,17 @@ export const TOOLS: ToolDef[] = [
       project,
       words: z.boolean().optional().describe('Also list every timeline word with its id and time (for word-level cuts and caption fixes).'),
       catalogue: z.boolean().optional().describe('Include presets, templates, fonts and scenes (default true).'),
+      from: time.optional().describe('Only the spoken text and silences from this time on: seconds (1.5) or a timecode ("00:00:01:15", "0:01.5"). Default: the start.'),
+      to: time.optional().describe('Only the spoken text and silences before this time. Default: the end.'),
     },
-    run: async (ctx, a) => text(contextAction(await ctx.open(a.project), { words: a.words, catalogue: a.catalogue })),
+    async run(ctx, a) {
+      const s = await ctx.open(a.project);
+      const fps = s.project.settings.fps;
+      return text(contextAction(s, {
+        words: a.words, catalogue: a.catalogue, maxChars: ctx.maxTextChars,
+        from: a.from === undefined ? undefined : parseTime(a.from, fps), to: a.to === undefined ? undefined : parseTime(a.to, fps),
+      }));
+    },
   }),
 
   tool({

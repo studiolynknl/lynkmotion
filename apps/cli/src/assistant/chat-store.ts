@@ -46,7 +46,7 @@ export type StoredMessage = StoredUserMessage | StoredReply;
 /** A message as the studio gets it: a reply says whether its "Ongedaan maken" works now. */
 export type ChatMessageView = StoredUserMessage | (StoredReply & { undoable: boolean });
 
-/** The replies the model sees again: enough to follow the conversation, well under its context. */
+/** The messages the model may see again; the loop keeps them within their own budget (see budget.ts). */
 const HISTORY_MESSAGES = 40;
 
 /** How long closing the project waits for the running tool before it closes anyway. */

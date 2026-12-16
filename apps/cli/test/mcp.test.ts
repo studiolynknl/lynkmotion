@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
-import { tempDir } from '../../../packages/engine/test/fixtures.ts';
+import { longTranscriptProject, tempDir } from '../../../packages/engine/test/fixtures.ts';
+import { contextAction } from '../src/actions.ts';
 import { currentProjectFile, writeCurrentProject, clearCurrentProject } from '../src/current.ts';
 import { createMcpServer } from '../src/mcp.ts';
 import { assistantTools } from '../src/tools.ts';
@@ -83,6 +84,26 @@ describe('MCP server', () => {
     const before = JSON.parse(readFileSync(join(import.meta.dirname, 'mcp-tools.snapshot.json'), 'utf8')) as { instructions: string; tools: unknown[] };
     expect(client.getInstructions()).toBe(before.instructions);
     expect((await client.listTools()).tools).toEqual(before.tools);
+    await client.close();
+  });
+
+  it('get_context over MCP stays whole on a long project; from and to ask for a part', async () => {
+    // the assistant's budget is the assistant's: an agent outside the app gets the whole context, as before
+    const dir = tempDir();
+    const { store } = await longTranscriptProject(dir, 6000, { full: true });
+    const whole = contextAction(store);
+    store.close();
+    const server = createMcpServer({ project: dir });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test', version: '0' });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const got = await client.callTool({ name: 'get_context', arguments: {} });
+    expect((got.content as TextContent[])[0].text).toBe(whole);
+    expect(whole.length).toBeGreaterThan(100_000);
+    const part = await client.callTool({ name: 'get_context', arguments: { from: '1:00:00', to: 3700 } });
+    const text = (part.content as TextContent[])[0].text;
+    expect(text).toContain('(only from 3600.00 to 3700.00)');
+    expect(text.length).toBeLessThan(10_000);
     await client.close();
   });
 

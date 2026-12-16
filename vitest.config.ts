@@ -11,6 +11,7 @@ export const SERIAL_FILES = [
   'packages/engine/test/export.test.ts',
   'apps/desktop/test/app.e2e.test.ts',
   'apps/cli/test/studio.e2e.test.ts',
+  'apps/cli/test/assistant-undo-timing.test.ts',
 ];
 
 const group = process.env.LYNK_TEST_GROUP;

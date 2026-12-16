@@ -438,7 +438,9 @@ describe('studio server', () => {
       const state = await (await fetch(`${srv.url}/api/state`)).json() as { analyzing: string[] };
       expect(state.analyzing).toContain(id);
       await expect.poll(() => !!srv.store.analysis[id], { timeout: 120_000 }).toBe(true);
-      expect(srv.store.analyzing.has(id)).toBe(false);
+      // the store keeps the analysis, then clears its pending mark on disk, then lets go of the file:
+      // under load a look can fall in between
+      await expect.poll(() => srv.store.analyzing.has(id), { timeout: 10_000 }).toBe(false);
       expect((await probe(paths.proxy(id))).duration).toBeCloseTo(64, 0);
       for (const f of [paths.filmstrip(id), paths.filmstripMeta(id), paths.waveform(id)]) expect(existsSync(f), f).toBe(true);
       // nothing marks it as interrupted any more

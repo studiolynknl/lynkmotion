@@ -1630,7 +1630,7 @@ describe('playback with 200 cuts (e2e)', () => {
       await setRate(1);
       const again = await sample(800);
       for (const [name, r] of Object.entries({ normal, fast, held, again })) {
-        expect(r.n, name).toBeGreaterThan(2);
+        expect(r.n, name).toBeGreaterThanOrEqual(5);
         expect(r.worst, `${name}: line off the playhead by ${r.worst.toFixed(3)} s`).toBeLessThan(frame);
       }
       expect(normal.moved).toBeGreaterThan(0.6);
@@ -1684,7 +1684,7 @@ describe('playback with 200 cuts (e2e)', () => {
       await pc.keyboard.press('k');
       expect(await pc.evaluate(() => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().playing)).toBe(false);
       for (const [name, r] of Object.entries({ fast, back })) {
-        expect(r.n, name).toBeGreaterThan(2);
+        expect(r.n, name).toBeGreaterThanOrEqual(5);
         expect(r.worst, `${name}: line off the playhead by ${r.worst.toFixed(3)} s`).toBeLessThan(1 / 30);
       }
       expect(fast.moved).toBeGreaterThan(1);

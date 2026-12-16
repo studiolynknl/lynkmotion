@@ -93,6 +93,11 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
         stopped = true;
         break;
       }
+      // checked before the request: a request after the last round would be paid for and its calls thrown away
+      if (rounds >= maxRounds) {
+        error = 'limit';
+        break;
+      }
       let r: TurnResult;
       // the oldest results make way while the reply has grown past its budget
       fitMessages(messages);
@@ -110,11 +115,6 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
         break;
       }
       if (r.stop !== 'tools' || !r.calls.length) break;
-      if (rounds >= maxRounds) {
-        // its calls never run, so they are never sent back (see wire.ts answeredCalls)
-        error = 'limit';
-        break;
-      }
       rounds++;
       // every call gets a result in the next message, also when it did not run
       const results: ToolOutcome[] = [];

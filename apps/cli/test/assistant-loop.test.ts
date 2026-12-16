@@ -340,8 +340,8 @@ describe('assistant loop', () => {
     expect(store.project.name).toBe(names[29]);
     expect(MAX_TOOL_ROUNDS).toBe(30);
     expect(ran).toBe(30);
-    // the 31st request asked for more tools: they do not run, and the reply ends with code limit
-    expect(provider.requests).toHaveLength(31);
+    // no 31st request: it would be paid for and its calls thrown away; the reply ends with code limit
+    expect(provider.requests).toHaveLength(30);
     expect(events.filter((e) => e.type === 'tool' && e.status === 'done')).toHaveLength(30);
     expect(events.at(-2)).toEqual({ type: 'error', code: 'limit' });
     expect(events.at(-1)).toMatchObject({ type: 'done', changed: true });

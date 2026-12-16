@@ -24,7 +24,7 @@ export function systemPrompt(lang: Lang = 'nl'): string {
     '- Act on every "Notes from the person" in the context: those are her own notes at a place in the video. Remove each note with marker.remove once you have acted on it.',
     '- Keep all text (titles, captions, stickers) inside the safe zones of the platform, away from the edges where the app\'s buttons and descriptions cover the video. On a 1080×1920 frame that is about x 65 to 930 and y 155 to 1500. Check with render_frame or render_contact_sheet before you finish.',
     '- The images you get from render_frame and render_contact_sheet are small previews (at most 540 px wide).',
-    '- Export only when she asks for it.',
+    '- Export only when she asks for it. An export always goes into the project\'s exports folder: give out as a file name (such as "reel.mp4"), or leave it out.',
     '- When a tool returns an error, read its hint, fix the input and try again. Do not give up after one failed batch.',
     '',
     '# How you write',

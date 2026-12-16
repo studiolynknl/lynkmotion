@@ -19,6 +19,7 @@ import { runReply, MAX_TOOL_ROUNDS, type ChatEvent } from '../src/assistant/loop
 import { createChat } from '../src/assistant/chat-store.ts';
 import { inputSchema } from '../src/assistant/wire.ts';
 import { currentProjectFile, writeCurrentProject } from '../src/current.ts';
+import { assistantTools, runTool, TOOLS } from '../src/tools.ts';
 import { startStudioServer } from '../src/server.ts';
 import { anthropicError, startFakeApi, type Reply } from './fake-providers.ts';
 
@@ -757,6 +758,38 @@ describe('assistant loop', () => {
     expect(events.filter((e) => e.type === 'tool')).toEqual([{ type: 'tool', name: 'export', status: 'start' }, { type: 'tool', name: 'export', status: 'done' }]);
     expect(existsSync(join(store.paths.exports, 'mine.mp4'))).toBe(true);
     expect(existsSync(join(process.cwd(), 'mine.mp4'))).toBe(false);
+    store.close();
+  }, 120_000);
+
+  it('the assistant\'s export stays in the project\'s exports folder: an absolute path or one with .. is refused', async () => {
+    const store = await project();
+    await store.apply([textClip(store, 'c_kort', 'Kort')], { source: 'studio' });
+    const outside = join(tempDir('lynk-elders-'), 'weg.mp4');
+    const tool = assistantTools().find((t) => t.name === 'export')!;
+    const ctx = { source: 'assistant', open: async () => store };
+    for (const out of [outside, '../weg.mp4', 'sub/../../weg.mp4', '..']) {
+      const r = await runTool(tool, ctx, { preset: 'tiktok', quality: 'small', out, range: { start: 0, end: 0.5 } });
+      expect(r.isError).toBe(true);
+      // the model reads what to do: give a file name
+      expect(r.text).toMatch(/^Error: .*exports folder.*file name/);
+    }
+    expect(existsSync(outside)).toBe(false);
+    expect(existsSync(join(store.dir, 'weg.mp4'))).toBe(false);
+    // a plain name, and a name in a folder of exports/, are fine
+    const ok = await runTool(tool, ctx, { preset: 'tiktok', quality: 'small', out: 'reel/kort.mp4', range: { start: 0, end: 0.5 } });
+    expect(ok.isError).toBeFalsy();
+    expect(existsSync(join(store.paths.exports, 'reel', 'kort.mp4'))).toBe(true);
+    store.close();
+  }, 120_000);
+
+  it('MCP\'s export still takes any path an outside agent gives', async () => {
+    const store = await project();
+    await store.apply([textClip(store, 'c_kort', 'Kort')], { source: 'studio' });
+    const out = join(tempDir('lynk-mcp-out-'), 'buiten.mp4');
+    const tool = TOOLS.find((t) => t.name === 'export')!;
+    const r = await runTool(tool, { source: 'mcp', open: async () => store }, { preset: 'tiktok', quality: 'small', out, range: { start: 0, end: 0.5 } });
+    expect(r.isError).toBeFalsy();
+    expect(existsSync(out)).toBe(true);
     store.close();
   }, 120_000);
 

@@ -4,7 +4,8 @@
  * is already open). A tool runs the same shared action either way, so an agent outside the app and the
  * assistant inside it get the same behaviour and the same messages.
  */
-import { isAbsolute, resolve } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve, win32 } from 'node:path';
 import { z } from 'zod';
 import { MAX_ETA_SECONDS, parseTime, referenceMarkdown } from '@lynkmotion/core';
 import { ProjectStore } from '@lynkmotion/engine';
@@ -95,13 +96,24 @@ async function withHeartbeat<T>(store: ProjectStore, ctx: ToolContext, fn: () =>
 }
 
 /**
- * Where an export goes. A relative path from the assistant is read against the project's exports/
- * folder (the studio server's working folder means nothing to her); from MCP, against the caller's
- * working folder as before. An absolute path is used as given.
+ * Where an export goes. The assistant's export always goes into the project's exports/ folder: its `out`
+ * is a file name there (a folder inside it is fine). An absolute path, or one that leads out of the
+ * folder with `..`, is refused, since text in her footage reaches the model and could ask for any file.
+ * From MCP, `out` is read against the caller's working folder as before, and an absolute path is used
+ * as given.
  */
 function exportOut(store: ProjectStore, ctx: ToolContext, out: string | undefined): string | undefined {
   if (!out) return undefined;
-  return ctx.source === 'assistant' && !isAbsolute(out) ? resolve(store.paths.exports, out) : resolve(out);
+  if (ctx.source !== 'assistant') return resolve(out);
+  const exports = resolve(store.paths.exports);
+  const file = resolve(exports, out);
+  const inside = relative(exports, file);
+  if (isAbsolute(out) || win32.isAbsolute(out) || !inside || inside.startsWith('..') || isAbsolute(inside)) {
+    throw new Error(`out "${out}" leads outside the project's exports folder, where every export goes. Give a file name, such as "reel.mp4".`);
+  }
+  // a folder inside exports/ is made when it is not there yet
+  mkdirSync(dirname(file), { recursive: true });
+  return file;
 }
 
 /** Contact sheet cells narrow enough for the whole sheet to fit `max` px (8 px between and around them). */
@@ -263,8 +275,9 @@ export const TOOLS: ToolDef[] = [
     },
     async run(ctx, a) {
       const s = await ctx.open(a.project);
+      const out = exportOut(s, ctx, a.out);
       const r = await withHeartbeat(s, ctx, () => exportAction(s, {
-        preset: a.preset ?? 'tiktok', quality: a.quality, targetSizeMB: a.targetSizeMB, out: exportOut(s, ctx, a.out), range: a.range, signal: ctx.signal,
+        preset: a.preset ?? 'tiktok', quality: a.quality, targetSizeMB: a.targetSizeMB, out, range: a.range, signal: ctx.signal,
       }, undefined, ctx.host));
       return json({ file: r.file, sizeMB: +(r.size / 1048576).toFixed(2), duration: r.duration, bitrateKbps: r.bitrateKbps, width: r.width, height: r.height, fps: r.fps, preset: r.preset, warnings: r.warnings });
     },

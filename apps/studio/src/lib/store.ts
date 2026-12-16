@@ -30,6 +30,8 @@ interface Studio {
    */
   time: number;
   playing: boolean;
+  /** Playback rate: timeline seconds per second (1 normal, 0 holds, negative backwards). The clock follows it. */
+  rate: number;
   selection: string[];
   /** Pixels per second on the timeline. */
   zoom: number;
@@ -72,6 +74,7 @@ interface Studio {
   setTime(t: number): void;
   startNote(): void;
   setPlaying(p: boolean): void;
+  setRate(rate: number): void;
   togglePlay(): void;
   select(ids: string[]): void;
   setZoom(z: number): void;
@@ -97,6 +100,7 @@ export const useStudio = create<Studio>((set, get) => ({
   jobs: {},
   time: 0,
   playing: false,
+  rate: 1,
   selection: [],
   zoom: 80,
   snapping: true,
@@ -143,6 +147,9 @@ export const useStudio = create<Studio>((set, get) => ({
     const p = get().project;
     if (playing && p && get().time >= projectDuration(p) - 1e-3) set({ time: 0 });
     set({ playing });
+  },
+  setRate(rate) {
+    set({ rate });
   },
   togglePlay() {
     get().setPlaying(!get().playing);
@@ -329,4 +336,9 @@ const identity = (t: number) => t;
 /** The playhead time: exact when paused, at most `hz` updates per second while playing. */
 export function usePlayheadTime(hz: number): number {
   return usePlayheadValue(identity, hz);
+}
+
+// Test hook: the e2e tests drive the clock and read the playhead only when the page is opened with ?lynk-test.
+if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('lynk-test')) {
+  Object.assign(window, { __lynk: { useStudio, playhead } });
 }

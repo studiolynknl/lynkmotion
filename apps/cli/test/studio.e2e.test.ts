@@ -1522,7 +1522,8 @@ describe('playback with 200 cuts (e2e)', () => {
         },
       };
     });
-    await pc.goto(cs.url);
+    // ?lynk-test exposes the store and the playhead to the page's scripts (window.__lynk).
+    await pc.goto(`${cs.url}/?lynk-test`);
     await pc.waitForSelector('[data-testid=clip-c_long]', { state: 'attached' });
     await waitForStableCanvas(pc);
   });
@@ -1582,6 +1583,59 @@ describe('playback with 200 cuts (e2e)', () => {
     });
     expect(Object.keys(bySource).length).toBe(1);
     for (const [src, n] of Object.entries(bySource)) expect(n, src).toBeLessThanOrEqual(2);
+    // Not made and dropped at every cut either: two video elements in all.
+    const made = await pc.evaluate(() => (window as unknown as { __media: HTMLMediaElement[] }).__media.filter((m) => m instanceof HTMLVideoElement).length);
+    expect(made).toBeLessThanOrEqual(2);
+  });
+
+  it('the playhead line stays with the clock when it holds or runs at another rate', async () => {
+    type Lynk = { playhead: { get(): number }; useStudio: { getState(): { playing: boolean; setRate(r: number): void; setPlaying(p: boolean): void } } };
+    const setRate = (r: number) => pc.evaluate((x) => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().setRate(x), r);
+    /** For `ms`, after every animation frame: how far the line is from playhead.get() (seconds), and how far the playhead moved. */
+    const sample = (ms: number) => pc.evaluate((span) => new Promise<{ worst: number; n: number; moved: number }>((resolve) => {
+      const { playhead } = (window as unknown as { __lynk: Lynk }).__lynk;
+      const line = document.querySelector('[data-testid=playhead]')!;
+      const content = document.querySelector('[data-testid=timeline] .tl-content')!;
+      const zoom = Number((document.querySelector('input.zoom') as HTMLInputElement).value);
+      const first = playhead.get();
+      const end = performance.now() + span;
+      let worst = 0;
+      let n = 0;
+      const step = () => requestAnimationFrame(() => setTimeout(() => {
+        // The line is 1.5 px wide and centred on its position.
+        const x = line.getBoundingClientRect().x + 0.75 - content.getBoundingClientRect().x;
+        worst = Math.max(worst, Math.abs(x / zoom - playhead.get()));
+        n++;
+        if (performance.now() < end) step();
+        else resolve({ worst, n, moved: playhead.get() - first });
+      }, 0));
+      step();
+    }), ms);
+    const frame = 1 / 30;
+    await seekTo(1);
+    try {
+      await pc.click('[data-testid=play]');
+      const normal = await sample(1000);
+      await setRate(2);
+      const fast = await sample(1000);
+      await setRate(0);
+      await pc.waitForTimeout(500);
+      const held = await sample(600);
+      await setRate(1);
+      const again = await sample(800);
+      for (const [name, r] of Object.entries({ normal, fast, held, again })) {
+        expect(r.n, name).toBeGreaterThan(2);
+        expect(r.worst, `${name}: line off the playhead by ${r.worst.toFixed(3)} s`).toBeLessThan(frame);
+      }
+      expect(normal.moved).toBeGreaterThan(0.6);
+      expect(fast.moved).toBeGreaterThan(1.4);
+      expect(Math.abs(held.moved)).toBeLessThan(1e-6);
+      expect(again.moved).toBeGreaterThan(0.4);
+    } finally {
+      await setRate(1);
+      await pc.evaluate(() => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().setPlaying(false));
+      await pc.waitForTimeout(300);
+    }
   });
 
   it('playing does not re-render the clips', async () => {

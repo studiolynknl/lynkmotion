@@ -248,8 +248,12 @@ export class PreviewEngine {
     return out;
   }
 
-  /** Draw the frame at t. While paused, waits until every video is exactly at its source time. */
-  async render(t: number, playing: boolean): Promise<void> {
+  /**
+   * Draw the frame at t. While paused, waits until every video is exactly at its source time. While
+   * playing, the media plays at `rate` times its clip's speed; at a rate of 0 or below (held, or
+   * backwards) the media cannot play, so it is paused and set to each frame's time without waiting.
+   */
+  async render(t: number, playing: boolean, rate = 1): Promise<void> {
     const project = this.project;
     if (!project) return;
     const token = ++this.token;
@@ -258,7 +262,7 @@ export class PreviewEngine {
     const videoNodes = nodes.filter((n) => n.clip.type === 'video');
     const uses = this.uses(project, t, videoNodes);
     const assigned = this.assign(uses);
-    const cued = playing ? this.preroll(project, t, uses, assigned) : new Set<Slot>();
+    const cued = playing && rate > 0 ? this.preroll(project, t, uses, assigned) : new Set<Slot>();
     for (const [id, u] of uses) {
       if (u.gain === undefined) continue;
       const el = assigned.get(id)!.el;
@@ -285,17 +289,24 @@ export class PreviewEngine {
       else spare.add(key);
     }
 
-    if (playing) {
+    if (playing && rate > 0) {
       for (const [id, u] of uses) {
         const el = assigned.get(id)!.el;
-        if (Math.abs(el.playbackRate - u.speed) > 1e-3) el.playbackRate = u.speed;
+        const speed = u.speed * rate;
+        if (Math.abs(el.playbackRate - speed) > 1e-3) el.playbackRate = speed;
         if (el.paused) {
           // A cued element is already at (or a frame before) this time: seeking again would stall it.
           if (Math.abs(el.currentTime - u.time) > 2 / fps) el.currentTime = u.time;
           el.play().catch(() => undefined);
-        } else if (Math.abs(el.currentTime - u.time) > 0.25) {
+        } else if (Math.abs(el.currentTime - u.time) > 0.25 * Math.max(1, rate)) {
           el.currentTime = u.time;
         }
+      }
+    } else if (playing) {
+      for (const [id, u] of uses) {
+        const el = assigned.get(id)!.el;
+        if (!el.paused) el.pause();
+        if (Math.abs(el.currentTime - u.time) > 0.5 / fps) el.currentTime = u.time;
       }
     } else {
       await Promise.all([...uses].map(([id, u]) => {

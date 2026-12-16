@@ -4,6 +4,7 @@
  * emits the same ops an agent would send.
  */
 import { clipEnd, type Project, type VisualClip } from '@lynkmotion/core';
+import { playhead } from '../lib/playhead.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
 import { useStrings } from '../strings/index.ts';
 import { ColorField, NumberField, Row, Section, Select, Toggle } from './fields.tsx';
@@ -50,11 +51,10 @@ export function trackUnderPlayhead(project: Project, time: number) {
 const EDGES = ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'] as const;
 const TRANSFORM_KEYS = ['x', 'y', 'scale', 'scaleX', 'scaleY', 'rotation'] as const;
 
-/** Reset and align buttons for any clip with a transform. */
-export function FramingButtons({ clip, time }: { clip: VisualClip; time: number }) {
+/** Reset and align buttons for any clip with a transform. They act at the playhead at the moment of the click. */
+export function FramingButtons({ clip }: { clip: VisualClip }) {
   const s = useStrings(); const S = s.inspector;
   const apply = useStudio((s) => s.apply);
-  const inside = time >= clip.start - 1e-6 && time < clipEnd(clip) - 1e-6;
   const keyed = (k: string) => !!clip.keyframes?.[k as keyof typeof clip.keyframes]?.length;
   const reset = () => void apply([
     ...TRANSFORM_KEYS.filter(keyed).map((property) => ({ op: 'keyframe.remove', clipId: clip.id, property })),
@@ -63,6 +63,8 @@ export function FramingButtons({ clip, time }: { clip: VisualClip; time: number 
   const align = (edge: (typeof EDGES)[number]) => {
     const axis = edge === 'left' || edge === 'hcenter' || edge === 'right' ? 'x' : 'y';
     // An animated axis gets a keyframe at the playhead (clip-local time) instead of moving every keyframe.
+    const time = playhead.get();
+    const inside = time >= clip.start - 1e-6 && time < clipEnd(clip) - 1e-6;
     const at = keyed(axis) && inside ? snapToFrame(time - clip.start) : undefined;
     void apply([{ op: 'clip.align', id: clip.id, to: 'frame', edge, ...(at !== undefined ? { at } : {}) }]);
   };

@@ -4,7 +4,7 @@ import {
   applyOps, boundsOf, clipEnd, clipViewport, coverage, evaluateClip, findClip, nodeBox, projectDuration, sizeFor, sourceDisplaySize,
   transformValueAt, type ImageClip, type Point, type Project, type Rect, type VideoClip, type VisualClip,
 } from '@lynkmotion/core';
-import { playhead } from '../lib/playhead.ts';
+import { playhead, type Motion } from '../lib/playhead.ts';
 import { PreviewEngine } from '../preview/engine.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
 import { cropDrag, dragTransform, gestureOps, handlePoints, panClamp, snap, type CropStart, type DragStart, type Handle, type TransformValues } from '../lib/handles.ts';
@@ -220,27 +220,41 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
     return () => { cancelled = true; };
   }, [shown, analysis, fonts, time, playing, box.w, box.h, measured]);
 
-  // Playback clock.
+  // Playback clock. It runs from an anchor (position, moment, rate) and publishes every new anchor, so the
+  // timeline's playhead line can move with it on the compositor.
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine || !playing) return;
     let raf = 0;
-    let last = performance.now();
-    let t = useStudio.getState().time;
     let stopped = false;
+    let anchor: Motion = { from: useStudio.getState().time, at: performance.now(), rate: useStudio.getState().rate };
+    playhead.setMotion(anchor);
+    const at = (now: number) => Math.min(duration, Math.max(0, anchor.from + (anchor.rate * (now - anchor.at)) / 1000));
+    // A new rate takes effect when it is set: anchor again from where the clock is at that moment.
+    const offRate = useStudio.subscribe((s, prev) => {
+      if (stopped || s.rate === prev.rate || s.rate === anchor.rate) return;
+      const now = performance.now();
+      anchor = { from: at(now), at: now, rate: s.rate };
+      playhead.setMotion(anchor);
+      playhead.set(anchor.from);
+    });
     void engine.setProject(project, analysis, fonts).then(() => engine.resize(box.w, box.h, window.devicePixelRatio || 1));
     // The clock writes the playhead, not the store: only what shows the playhead follows it.
     const tick = (now: number) => {
       if (stopped || !useStudio.getState().playing) return;
-      t += (now - last) / 1000;
-      last = now;
-      if (t >= duration) {
+      const rate = useStudio.getState().rate;
+      if (rate !== anchor.rate) {
+        anchor = { from: at(now), at: now, rate };
+        playhead.setMotion(anchor);
+      }
+      const t = at(now);
+      if ((anchor.rate > 0 && t >= duration) || (anchor.rate < 0 && t <= 0)) {
         useStudio.getState().setPlaying(false);
-        useStudio.getState().setTime(snapToFrame(duration));
+        useStudio.getState().setTime(snapToFrame(anchor.rate > 0 ? duration : 0));
         return;
       }
       playhead.set(t);
-      void engine.render(t, true).then(() => {
+      void engine.render(t, true, anchor.rate).then(() => {
         canvasRef.current?.dispatchEvent(new Event(FRAME_EVENT));
         // The selection outline and face boxes follow the drawn frame.
         if (!stopped && overlayRef.current) force((n) => n + 1);
@@ -250,11 +264,13 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
     raf = requestAnimationFrame(tick);
     return () => {
       stopped = true;
+      offRate();
       cancelAnimationFrame(raf);
       engine.pauseAll();
-      const at = snapToFrame(playhead.get());
-      playhead.set(at);
-      useStudio.setState({ time: at });
+      playhead.setMotion(null);
+      const t = snapToFrame(playhead.get());
+      playhead.set(t);
+      useStudio.setState({ time: t });
     };
   }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
 

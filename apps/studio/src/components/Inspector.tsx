@@ -4,6 +4,7 @@ import {
   type AnimatableProperty, type Clip,
 } from '@lynkmotion/core';
 import { resolveTextStyle } from '@lynkmotion/renderer';
+import { playhead } from '../lib/playhead.ts';
 import { selectedClip, usePlayheadTime, usePlayheadValue, useStudio } from '../lib/store.ts';
 import { useStrings } from '../strings/index.ts';
 import { ColorField, KeyframeButton, NumberField, Row, Section, Select, TextField, Toggle } from './fields.tsx';
@@ -13,8 +14,21 @@ import { FramingButtons, LayoutButtons, LayoutSection, trackUnderPlayhead } from
 
 const presetsOfKind = (kind: string) => Object.entries(ANIMATION_PRESETS).filter(([, p]) => p.kind === kind).map(([n]) => n);
 
-/** While playing, values at the playhead (keyframes, the caption word) update this many times per second. */
+/**
+ * While playing, the values shown at the playhead (keyframed numbers, the caption word) update this many
+ * times per second. Edits and clicks always use the playhead at the moment of the action.
+ */
 const PLAYING_HZ = 10;
+
+/** Clip-local time at timeline time t, inside the clip. */
+const localAt = (clip: Clip, t: number) => Math.min(Math.max(0, t - clip.start), clip.duration);
+
+/** The properties of `clip` with a keyframe at timeline time t (within half a frame), as "x,opacity". */
+function keyedAt(clip: Clip | null, t: number, fps: number): string {
+  if (!clip || !('keyframes' in clip)) return '';
+  const local = localAt(clip, t);
+  return Object.entries(clip.keyframes ?? {}).filter(([, kfs]) => kfs?.some((k) => Math.abs(k.t - local) < 0.5 / fps)).map(([p]) => p).join(',');
+}
 
 export function Inspector() {
   const s = useStrings(); const S = s.inspector;
@@ -23,6 +37,9 @@ export function Inspector() {
   const time = usePlayheadTime(PLAYING_HZ);
   const apply = useStudio((s) => s.apply);
   const sel = selectedClip({ project, selection });
+  // Which diamonds show "a keyframe here": checked on every playhead change, renders only when it changes,
+  // so it stays exact while playing.
+  const keyedHere = usePlayheadValue((t) => keyedAt(sel?.clip ?? null, t, project.settings.fps), 0);
   if (!sel) {
     // Layout still works without a single selection: on the selected media clips, or on the track under the playhead.
     const media = project.tracks.flatMap((t) => t.clips).filter((c) => selection.includes(c.id) && (c.type === 'video' || c.type === 'image')).map((c) => c.id);
@@ -43,16 +60,19 @@ export function Inspector() {
   const fps = project.settings.fps;
   const { width: W, height: H } = project.settings;
   const update = (set: Record<string, unknown>) => apply([{ op: 'clip.update', id: clip.id, set }]);
-  const local = Math.min(Math.max(0, time - clip.start), clip.duration);
-  const inside = time >= clip.start - 1e-6 && time <= clipEnd(clip) + 1e-6;
+  const local = localAt(clip, time);
+  const insideAt = (t: number) => t >= clip.start - 1e-6 && t <= clipEnd(clip) + 1e-6;
+  const inside = insideAt(time);
+  const keyed = new Set(keyedHere ? keyedHere.split(',') : []);
 
   // Keyframed numeric property: value at the playhead, plus a diamond to toggle a key there.
   const kfProp = (prop: AnimatableProperty, base: number, opts: { step?: number; min?: number; max?: number; precision?: number; suffix?: string } = {}) => {
     const kfs = 'keyframes' in clip ? clip.keyframes?.[prop] ?? [] : [];
-    const v = kfs.length ? interpolateKeyframes(kfs, local) ?? base : base;
-    const at = kfs.find((k) => Math.abs(k.t - local) < 0.5 / fps);
+    const valueAt = (l: number) => (kfs.length ? interpolateKeyframes(kfs, l) ?? base : base);
+    const v = valueAt(local);
     const commit = (nv: number) => {
-      if (kfs.length || at) void apply([{ op: 'keyframe.set', clipId: clip.id, property: prop, t: +local.toFixed(4), value: nv }]);
+      const l = localAt(clip, playhead.get());
+      if (kfs.length) void apply([{ op: 'keyframe.set', clipId: clip.id, property: prop, t: +l.toFixed(4), value: nv }]);
       else if (prop === 'opacity') void update({ opacity: nv });
       else if (['brightness', 'contrast', 'saturate', 'blur'].includes(prop)) void update({ filters: { [prop]: nv } });
       else if (prop === 'width' || prop === 'height') void update({ [prop]: nv });
@@ -62,9 +82,12 @@ export function Inspector() {
       <span className="kf-field">
         <NumberField value={v} onCommit={commit} {...opts} testId={`insp-${prop}`} />
         {'keyframes' in clip && (
-          <KeyframeButton active={!!at} has={kfs.length > 0} onClick={() => {
-            if (!inside) return;
-            void apply([at ? { op: 'keyframe.remove', clipId: clip.id, property: prop, t: at.t } : { op: 'keyframe.set', clipId: clip.id, property: prop, t: +local.toFixed(4), value: v }]);
+          <KeyframeButton active={keyed.has(prop)} has={kfs.length > 0} onClick={() => {
+            const t = playhead.get();
+            if (!insideAt(t)) return;
+            const l = localAt(clip, t);
+            const at = kfs.find((k) => Math.abs(k.t - l) < 0.5 / fps);
+            void apply([at ? { op: 'keyframe.remove', clipId: clip.id, property: prop, t: at.t } : { op: 'keyframe.set', clipId: clip.id, property: prop, t: +l.toFixed(4), value: valueAt(l) }]);
           }} />
         )}
       </span>
@@ -152,7 +175,7 @@ export function Inspector() {
           <Row label={S.scale}>{kfProp('scale', clip.transform.scale, { step: 0.01, min: 0, precision: 2 })}</Row>
           <Row label={S.rotation}>{kfProp('rotation', clip.transform.rotation, { step: 1, precision: 1, suffix: '°' })}</Row>
           <Row label={S.opacity}>{kfProp('opacity', clip.opacity, { step: 0.01, min: 0, max: 1, precision: 2 })}</Row>
-          {clip.type !== 'captions' && <FramingButtons clip={clip} time={time} />}
+          {clip.type !== 'captions' && <FramingButtons clip={clip} />}
         </Section>
       )}
 

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { clipEnd, findMedia, projectDuration, snapTime, toShortTime, toTimecode, type Clip, type Project, type Track } from '@lynkmotion/core';
 import { api } from '../lib/api.ts';
 import { cssVar } from '../lib/cssVar.ts';
@@ -160,29 +160,32 @@ const ClipView = memo(function ClipView({ project, track, clip, zoom, selected, 
 });
 
 /**
- * The playhead line. Nothing else on the timeline renders for it. Paused, a direct style write moves it
- * on every seek and scrub. While playing, a compositor animation moves it at one second per second from
- * where playback started, anchored to the same clock as the viewer's: changing a transform from script
- * every frame makes the browser layerize the whole page again, which with hundreds of clips took most of
- * a frame. While playing, the timeline also scrolls to keep it in view.
+ * The playhead line. Nothing else on the timeline renders for it. While the clock holds or is stopped, a
+ * direct style write moves it on every playhead change (seek, scrub). While the clock runs, a compositor
+ * animation moves it, anchored to the clock's published motion (position, moment, rate) and anchored
+ * again at every change of it, so it shows what `playhead.get()` says without a write every frame:
+ * changing a transform from script every frame makes the browser layerize the whole page again, which
+ * with hundreds of clips took most of a frame. While running, the timeline scrolls to keep it in view.
  */
 function Playhead({ zoom, duration, scrollRef }: { zoom: number; duration: number; scrollRef: React.RefObject<HTMLDivElement | null> }) {
   const ref = useRef<HTMLDivElement>(null);
-  const playing = useStudio((s) => s.playing);
+  const motion = useSyncExternalStore(playhead.subscribeMotion, playhead.motion);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const place = (t: number) => { el.style.transform = `translateX(${t * zoom}px)`; };
-    if (!playing) {
+    if (!motion || motion.rate === 0 || duration <= 0) {
       place(playhead.get());
       return playhead.subscribe(place);
     }
-    const from = Math.min(playhead.get(), duration);
-    place(from);
-    const run = el.animate([{ transform: `translateX(${from * zoom}px)` }, { transform: `translateX(${duration * zoom}px)` }], {
-      duration: Math.max(1, (duration - from) * 1000), easing: 'linear', fill: 'forwards',
+    place(playhead.get());
+    // Position over the whole project: the animation's time is timeline milliseconds.
+    const run = el.animate([{ transform: 'translateX(0px)' }, { transform: `translateX(${duration * zoom}px)` }], {
+      duration: duration * 1000, easing: 'linear', fill: 'both',
     });
-    run.startTime = performance.now();
+    run.playbackRate = motion.rate;
+    // currentTime = (now - startTime) * rate, which is motion.from at motion.at.
+    run.startTime = motion.at - (motion.from * 1000) / motion.rate;
     const follow = (t: number) => {
       const sc = scrollRef.current;
       if (!sc) return;
@@ -195,7 +198,7 @@ function Playhead({ zoom, duration, scrollRef }: { zoom: number; duration: numbe
       run.cancel();
       place(playhead.get());
     };
-  }, [zoom, duration, playing, scrollRef]);
+  }, [zoom, duration, motion, scrollRef]);
   return <div className="playhead" ref={ref} data-testid="playhead"><div className="playhead-cap" /></div>;
 }
 

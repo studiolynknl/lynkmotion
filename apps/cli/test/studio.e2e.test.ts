@@ -2836,6 +2836,36 @@ describe('settings: Algemeen and AI-assistent (e2e)', () => {
     await connect.waitFor({ state: 'detached' });
     expect(await ps.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe('settings-open');
   });
+
+  it('Sleutel verwijderen takes her key off this computer: no key, and a field for a new one', async () => {
+    // her key, saved (as the tests above leave it)
+    const post = (path: string, body: unknown) => fetch(`${sp.srv.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect((await post('/api/assistant/provider', { provider: 'claude' })).status).toBe(200);
+    expect((await post('/api/assistant/key', { provider: 'claude', key: KEY })).status).toBe(200);
+    const dlg = await openSettings('AI-assistent');
+    await dlg.locator('[data-testid=settings-key-hint]', { hasText: HINT }).waitFor();
+    // a quiet action next to the hint
+    const remove = dlg.getByRole('button', { name: 'Sleutel verwijderen' });
+    expect(await remove.isVisible()).toBe(true);
+    expect(await remove.getAttribute('class')).toContain('ghost');
+    await remove.click();
+    const field = keyField(dlg, 'Sleutel van Anthropic');
+    await field.waitFor();
+    expect(await field.inputValue()).toBe('');
+    expect(await dlg.locator('[data-testid=settings-key-hint]').count()).toBe(0);
+    expect(await dlg.getByRole('button', { name: 'Sleutel verwijderen' }).count()).toBe(0);
+    // gone from keys.json; the backend says there is no key
+    expect(JSON.parse(readFileSync(join(keysDir, 'keys.json'), 'utf8')).claude).toBeUndefined();
+    expect(readFileSync(join(keysDir, 'keys.json'), 'utf8')).not.toContain(KEY);
+    expect((await (await fetch(`${sp.srv.url}/api/assistant`)).json()).status).toBe('missing');
+    // still gone when Settings opens again
+    await closeSettings();
+    const again = await openSettings('AI-assistent');
+    await keyField(again, 'Sleutel van Anthropic').waitFor();
+    expect(await again.locator('[data-testid=settings-key-hint]').count()).toBe(0);
+    expect(pageErrors).toEqual([]);
+    await closeSettings();
+  });
 });
 
 describe('playback with 200 cuts (e2e)', () => {

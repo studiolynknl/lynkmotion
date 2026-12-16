@@ -497,6 +497,14 @@ describe('settings on the start screen', () => {
       await dlg.getByRole('tab', { name: 'AI assistant' }).click();
       await dlg.locator('[data-testid=settings-key-hint]', { hasText: 'sk-proj-••••••••••9b2c' }).waitFor();
       expect(await dlg.getByRole('radio', { name: /ChatGPT/ }).getAttribute('aria-checked')).toBe('true');
+
+      // Remove key: main drops it from settings.json, and the status is no key
+      await dlg.getByRole('button', { name: 'Remove key' }).click();
+      await keyField(dlg, 'OpenAI key').waitFor();
+      expect(await dlg.locator('[data-testid=settings-key-hint]').count()).toBe(0);
+      expect(JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf8')).keys.chatgpt).toBeFalsy();
+      const after = await page.evaluate(() => (window as unknown as { lynkDesktop: { assistant: { get(): Promise<{ status: string; keyHint: string | null }> } } }).lynkDesktop.assistant.get());
+      expect(after).toMatchObject({ status: 'missing', keyHint: null });
       expect(errors).toEqual([]);
     } finally {
       await app.close();

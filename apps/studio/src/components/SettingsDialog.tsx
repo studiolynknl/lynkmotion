@@ -173,6 +173,19 @@ function AssistantSettings({ onConnect, reason }: { onConnect(): void; reason?: 
     else requestAnimationFrame(() => field.current?.focus());
   };
 
+  /** Sleutel verwijderen: the backend forgets the key (an empty key removes it); a field for a new one takes its place. */
+  const remove = async () => {
+    if (savingKey) return;
+    const n = ++latest.current;
+    setSavingKey(true); setError(null);
+    const r = await assistant.setKey(provider, '');
+    if (!live.current) return;
+    setSavingKey(false);
+    if (!answer(n, r)) return;
+    setEditing(false); setTyped(false);
+    requestAnimationFrame(() => (r.ok ? field.current : changeButton.current)?.focus());
+  };
+
   const change = () => {
     setEditing(true); setError(null); setTyped(false);
     // the field takes the hint's place: focus it once it is there
@@ -230,7 +243,10 @@ function AssistantSettings({ onConnect, reason }: { onConnect(): void; reason?: 
                 <Icon name="key" size={18} />
                 <span className="ui-key-hint" data-testid="settings-key-hint">{showHint && info.keyHint ? <KeyHint hint={info.keyHint} /> : ''}</span>
               </span>
-              <button ref={changeButton} type="button" className="btn" onClick={change} disabled={!showHint} data-testid="settings-key-change">{S.change}</button>
+              <button ref={changeButton} type="button" className="btn" onClick={change} disabled={!showHint || savingKey} data-testid="settings-key-change">{S.change}</button>
+              {showHint && (
+                <button type="button" className="btn ghost" onClick={() => void remove()} disabled={savingKey} data-testid="settings-key-remove">{S.removeKey}</button>
+              )}
             </div>
           </>
         ) : (

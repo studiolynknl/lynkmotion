@@ -285,7 +285,7 @@ export const en = {
     providerQuestion: 'Which AI edits your video?', providerGroup: 'Provider',
     providers: { claude: { name: 'Claude', by: 'By Anthropic' }, chatgpt: { name: 'ChatGPT', by: 'By OpenAI' } },
     keyLabel: { claude: 'Anthropic key', chatgpt: 'OpenAI key' },
-    keyPlaceholder: 'Paste your key here', change: 'Change', save: 'Save', cancel: 'Cancel', retry: 'Try again',
+    keyPlaceholder: 'Paste your key here', change: 'Change', removeKey: 'Remove key', save: 'Save', cancel: 'Cancel', retry: 'Try again',
     keyStatus: {
       checking: 'Checking your key…',
       ok: 'Works. Saved on this computer.',

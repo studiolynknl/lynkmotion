@@ -18,7 +18,6 @@
   },
   "dependencies": {
     "@lynkmotion/cli": "workspace:*",
-    "@lynkmotion/core": "workspace:*",
     "@lynkmotion/engine": "workspace:*",
     "electron-updater": "^6.6.2",
     "playwright-core": "1.63.0"

@@ -1,13 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { setSafeZones, useSafeZones } from '../lib/prefs.ts';
 import {
   applyOps, boundsOf, clipEnd, clipViewport, coverage, evaluateClip, findClip, nodeBox, projectDuration, sizeFor, sourceDisplaySize,
-  toTimecode, transformValueAt, type ImageClip, type Point, type Project, type Rect, type VideoClip, type VisualClip,
+  transformValueAt, type ImageClip, type Point, type Project, type Rect, type VideoClip, type VisualClip,
 } from '@lynkmotion/core';
+import { playhead, type Motion } from '../lib/playhead.ts';
 import { PreviewEngine } from '../preview/engine.ts';
+import { modKey } from '../lib/platform.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
 import { cropDrag, dragTransform, gestureOps, handlePoints, panClamp, snap, type CropStart, type DragStart, type Handle, type TransformValues } from '../lib/handles.ts';
-import { Icon } from './Icon.tsx';
-import { strings } from '../strings.ts';
+import { useStrings } from '../strings/index.ts';
+import { NoteBubble } from './Notes.tsx';
+import { FRAME_EVENT } from './shell/Backdrop.tsx';
 
 /** Platform UI covers these parts of a 9:16 frame (caption bar, buttons, profile row). */
 const SAFE_ZONE = { left: 0.06, right: 0.14, top: 0.08, bottom: 0.22 };
@@ -91,13 +95,18 @@ function dragStartFor(project: Project, clip: VisualClip, t: number, corners: re
   return { x: v('x'), y: v('y'), scale: v('scale'), scaleX: v('scaleX'), scaleY: v('scaleY'), rotation: v('rotation'), anchorX: clip.transform.anchorX, anchorY: clip.transform.anchorY, w, h };
 }
 
-export function Viewer() {
+export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | null) => void } = {}) {
+  const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const analysis = useStudio((s) => s.analysis);
   const fonts = useStudio((s) => s.fonts);
+  const sceneVersions = useStudio((s) => s.sceneVersions);
+  /** The paused playhead (the store's time); while playing, `now` below is the frame on screen. */
   const time = useStudio((s) => s.time);
   const playing = useStudio((s) => s.playing);
   const selection = useStudio((s) => s.selection);
+  /** While Claude works and during the handover her video is watch only: no clicks, drags or keys. */
+  const watchOnly = useStudio((s) => s.stage !== 'editing');
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -107,7 +116,7 @@ export function Viewer() {
   /** Offset of the frame's centre from the stage's centre, in screen pixels (zoomed views only). */
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [cropMode, setCropMode] = useState(false);
-  const [safe, setSafe] = useState(true);
+  const safe = useSafeZones();
   const [faces, setFaces] = useState(false);
   const spaceRef = useRef<{ held: boolean; used: boolean }>({ held: false, used: false });
   const panRef = useRef<{ x: number; y: number; pan: { x: number; y: number } } | null>(null);
@@ -115,10 +124,20 @@ export function Viewer() {
   const [gesture, setGesture] = useState<Gesture | null>(null);
   const [dragProject, setDragProject] = useState<Project | null>(null);
   const [, force] = useState(0);
+  /** Counts the images that loaded after a paused frame was drawn without them: each draws it again. */
+  const [lateImages, setLateImages] = useState(0);
+  /** While playing, the viewer renders again for each drawn frame only when it outlines something. */
+  const overlayRef = useRef(false);
+  overlayRef.current = selection.length > 0 || faces;
+  /** The time of the frame on screen: the paused playhead, or while playing the live one. */
+  const now = playing ? playhead.get() : time;
   const shown = dragProject ?? project;
-  const { width: W, height: H, fps } = project.settings;
+  const { width: W, height: H } = project.settings;
   const duration = projectDuration(project);
-  const fitK = Math.max(1e-3, Math.min((stage.w - 32) / W, (stage.h - 32) / H));
+  // The video fits the stage with a small margin: height-driven for portrait, never overflowing.
+  /** The stage has a size: until then the frame is not shown (a 0×0 stage would give a 1×1 box). */
+  const measured = stage.w > 0 && stage.h > 0;
+  const fitK = Math.max(1e-3, Math.min((stage.w - 16) / W, (stage.h - 16) / H));
   const box = zoom === 'fit'
     ? { w: Math.max(1, Math.floor(W * fitK)), h: Math.max(1, Math.floor(H * fitK)) }
     : { w: W * zoom, h: H * zoom };
@@ -134,16 +153,20 @@ export function Viewer() {
 
   useEffect(() => {
     engineRef.current = new PreviewEngine(canvasRef.current!);
-    return () => engineRef.current?.dispose();
-  }, []);
+    engineRef.current.onLateImage = () => setLateImages((n) => n + 1);
+    onCanvas?.(canvasRef.current);
+    return () => { onCanvas?.(null); engineRef.current?.dispose(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Track the space the frame is shown in.
+  // Track the space the frame is shown in: measured before the first paint, then on every resize.
   useLayoutEffect(() => {
     const el = wrapRef.current!;
-    const ro = new ResizeObserver(() => {
+    const measure = () => {
       const r = el.getBoundingClientRect();
-      setStage({ w: r.width, h: r.height });
-    });
+      setStage((prev) => (prev.w === r.width && prev.h === r.height ? prev : { w: r.width, h: r.height }));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -186,49 +209,75 @@ export function Viewer() {
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
-  // Render paused frames whenever something changes.
+  // Render paused frames whenever something changes (not before the stage has a size).
   useEffect(() => {
     const engine = engineRef.current;
-    if (!engine || playing) return;
+    if (!engine || playing || !measured) return;
     let cancelled = false;
     (async () => {
-      await engine.setProject(shown, analysis, fonts);
+      await engine.setProject(shown, analysis, fonts, sceneVersions);
       if (cancelled) return;
       engine.resize(box.w, box.h, window.devicePixelRatio || 1);
       await engine.render(time, false);
+      // the time of the paused frame on the canvas, for whoever follows its frame event (the tests)
+      if (!cancelled && canvasRef.current) canvasRef.current.dataset.frame = String(time);
+      canvasRef.current?.dispatchEvent(new Event(FRAME_EVENT));
       if (!cancelled) force((n) => n + 1);
     })();
     return () => { cancelled = true; };
-  }, [shown, analysis, fonts, time, playing, box.w, box.h]);
+  }, [shown, analysis, fonts, sceneVersions, time, playing, box.w, box.h, measured, lateImages]);
 
-  // Playback clock.
+  // Playback clock. It runs from an anchor (position, moment, rate) and publishes every new anchor, so the
+  // timeline's playhead line can move with it on the compositor.
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine || !playing) return;
     let raf = 0;
-    let last = performance.now();
-    let t = useStudio.getState().time;
     let stopped = false;
-    void engine.setProject(project, analysis, fonts).then(() => engine.resize(box.w, box.h, window.devicePixelRatio || 1));
+    let anchor: Motion = { from: useStudio.getState().time, at: performance.now(), rate: useStudio.getState().rate };
+    playhead.setMotion(anchor);
+    const at = (now: number) => Math.min(duration, Math.max(0, anchor.from + (anchor.rate * (now - anchor.at)) / 1000));
+    // A new rate takes effect when it is set: anchor again from where the clock is at that moment.
+    const offRate = useStudio.subscribe((s, prev) => {
+      if (stopped || s.rate === prev.rate || s.rate === anchor.rate) return;
+      const now = performance.now();
+      anchor = { from: at(now), at: now, rate: s.rate };
+      playhead.setMotion(anchor);
+      playhead.set(anchor.from);
+    });
+    void engine.setProject(project, analysis, fonts, sceneVersions).then(() => engine.resize(box.w, box.h, window.devicePixelRatio || 1));
+    // The clock writes the playhead, not the store: only what shows the playhead follows it.
     const tick = (now: number) => {
-      if (stopped) return;
-      t += (now - last) / 1000;
-      last = now;
-      if (t >= duration) {
+      if (stopped || !useStudio.getState().playing) return;
+      const rate = useStudio.getState().rate;
+      if (rate !== anchor.rate) {
+        anchor = { from: at(now), at: now, rate };
+        playhead.setMotion(anchor);
+      }
+      const t = at(now);
+      if ((anchor.rate > 0 && t >= duration) || (anchor.rate < 0 && t <= 0)) {
         useStudio.getState().setPlaying(false);
-        useStudio.getState().setTime(snapToFrame(duration));
+        useStudio.getState().setTime(snapToFrame(anchor.rate > 0 ? duration : 0));
         return;
       }
-      useStudio.setState({ time: t });
-      void engine.render(t, true);
+      playhead.set(t);
+      void engine.render(t, true, anchor.rate).then(() => {
+        canvasRef.current?.dispatchEvent(new Event(FRAME_EVENT));
+        // The selection outline and face boxes follow the drawn frame.
+        if (!stopped && overlayRef.current) force((n) => n + 1);
+      });
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => {
       stopped = true;
+      offRate();
       cancelAnimationFrame(raf);
       engine.pauseAll();
-      useStudio.setState({ time: snapToFrame(useStudio.getState().time) });
+      playhead.setMotion(null);
+      const t = snapToFrame(playhead.get());
+      playhead.set(t);
+      useStudio.setState({ time: t });
     };
   }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -243,8 +292,9 @@ export function Viewer() {
   const editable = (clipId: string): { clip: VisualClip } | { reason: string } | null => {
     const f = findClip(project, clipId);
     if (!f || f.clip.type === 'audio') return null;
-    if (f.track.locked) return { reason: strings.viewer.locked };
-    if (time < f.clip.start - 1e-6 || time >= clipEnd(f.clip) - 1e-6) return { reason: strings.viewer.outsideClip };
+    if (f.track.locked) return { reason: s.viewer.locked };
+    const t = playhead.get();
+    if (t < f.clip.start - 1e-6 || t >= clipEnd(f.clip) - 1e-6) return { reason: s.viewer.outsideClip };
     return { clip: f.clip };
   };
   const notice = (message: string) => useStudio.setState({ error: { message, at: Date.now() } });
@@ -258,9 +308,10 @@ export function Viewer() {
     e.stopPropagation();
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
     stageRef.current?.focus({ preventScroll: true });
-    const start = dragStartFor(project, ok.clip, time, drawn.corners);
+    const t = playhead.get();
+    const start = dragStartFor(project, ok.clip, t, drawn.corners);
     const g: Gesture = {
-      clipId, handle, from: toProject(e), start, localTime: snapToFrame(time - ok.clip.start),
+      clipId, handle, from: toProject(e), start, localTime: snapToFrame(t - ok.clip.start),
       bounds: boundsOf(drawn.corners), moved: false, values: {}, guides: {},
     };
     const clip = ok.clip;
@@ -365,7 +416,7 @@ export function Viewer() {
     if (g.moved && g.crop && g.ops) {
       const r = await useStudio.getState().apply(g.ops);
       const keyed = clip && 'keyframes' in clip && (['x', 'y', 'scale'] as const).some((k) => clip.keyframes[k]?.length);
-      if (r && keyed) notice(strings.viewer.cropKeyframes);
+      if (r && keyed) notice(s.viewer.cropKeyframes);
     } else if (g.moved && clip && 'transform' in clip) {
       const values: TransformValues = { ...g.values };
       if (values.x !== undefined) values.x = Math.round(values.x * 10) / 10;
@@ -397,7 +448,7 @@ export function Viewer() {
     e.preventDefault();
     e.stopPropagation();
     if ('reason' in ok) { notice(ok.reason); return; }
-    const lt = snapToFrame(time - ok.clip.start);
+    const lt = snapToFrame(playhead.get() - ok.clip.start);
     const step = e.shiftKey ? 10 : 1;
     const values: TransformValues = dir[0] ? { x: transformValueAt(project, ok.clip, 'x', lt) + dir[0] * step } : { y: transformValueAt(project, ok.clip, 'y', lt) + dir[1] * step };
     void useStudio.getState().apply(gestureOps(ok.clip, values, lt));
@@ -439,7 +490,7 @@ export function Viewer() {
   const shownHandles = cropping ? HANDLES.filter((h) => h !== 'rotate') : HANDLES;
   const extent = cropping && single ? (() => {
     const c = findClip(shown, single.clipId)?.clip;
-    return croppable(c as VisualClip | undefined) ? sourceExtent(shown, c as Croppable, time) : null;
+    return croppable(c as VisualClip | undefined) ? sourceExtent(shown, c as Croppable, now) : null;
   })() : null;
   const quad = (pts: readonly Point[]) => `M${pts.map((c) => `${c.x},${c.y}`).join('L')}Z`;
 
@@ -450,7 +501,7 @@ export function Viewer() {
       const c = findClip(shown, b.clipId)?.clip;
       if (c?.type !== 'video') continue;
       const fa = analysis[c.mediaId]?.faces;
-      const m = fa?.frames.length ? sourceMapper(shown, c, time) : null;
+      const m = fa?.frames.length ? sourceMapper(shown, c, now) : null;
       if (!fa || !m) continue;
       let best = fa.frames[0];
       for (const f of fa.frames) if (Math.abs(f.t - m.sourceTime) < Math.abs(best.t - m.sourceTime)) best = f;
@@ -465,21 +516,22 @@ export function Viewer() {
     if (!ok) return;
     if ('reason' in ok) { notice(ok.reason); return; }
     // Keep the zoom the clip has now (clip.reframe sets scale = cover × zoom).
-    const zoomNow = Math.max(1, transformValueAt(project, faceClip, 'scale', snapToFrame(time - faceClip.start)));
+    const t = playhead.get();
+    const zoomNow = Math.max(1, transformValueAt(project, faceClip, 'scale', snapToFrame(t - faceClip.start)));
     void useStudio.getState().apply([follow
       ? { op: 'clip.reframe', id: faceClip.id, follow: 'face', zoom: zoomNow }
-      : { op: 'clip.reframe', id: faceClip.id, focus: 'face', zoom: zoomNow, at: snapToFrame(time - faceClip.start) }]);
+      : { op: 'clip.reframe', id: faceClip.id, focus: 'face', zoom: zoomNow, at: snapToFrame(t - faceClip.start) }]);
   };
 
   return (
-    <section className="viewer">
+    <section className="viewer" data-testid="viewer">
       <div
-        className={`viewer-stage ${zoom !== 'fit' ? 'zoomed' : ''}`} ref={(el) => { wrapRef.current = el; stageRef.current = el; }} tabIndex={0} data-testid="viewer-stage"
+        className={`viewer-stage ${zoom !== 'fit' ? 'zoomed' : ''}`} ref={(el) => { wrapRef.current = el; stageRef.current = el; }} tabIndex={watchOnly ? -1 : 0} inert={watchOnly} data-testid="viewer-stage"
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPointerDownCapture={onStagePointerDown} onPointerMove={onStagePointerMove} onPointerUp={onStagePointerUp} onPointerCancel={onStagePointerUp}
       >
-        <div className="frame" style={{ width: box.w, height: box.h, left: frameLeft, top: frameTop }} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
+        <div className="frame" style={{ width: box.w, height: box.h, left: frameLeft, top: frameTop, visibility: measured ? undefined : 'hidden' }} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
           <canvas ref={canvasRef} data-testid="viewer-canvas" style={{ width: box.w, height: box.h }} onPointerDown={onCanvasPointerDown} />
-          <svg className="overlay" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+          <svg className="overlay" data-panel="tools" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
             {safe && vertical && (
               <rect className="safe" x={W * SAFE_ZONE.left} y={H * SAFE_ZONE.top} width={W * (1 - SAFE_ZONE.left - SAFE_ZONE.right)} height={H * (1 - SAFE_ZONE.top - SAFE_ZONE.bottom)} />
             )}
@@ -496,53 +548,41 @@ export function Viewer() {
                 {shownHandles.map((h) => (
                   h === 'rotate'
                     ? <circle key={h} className="handle rotate" data-testid="handle-rotate" cx={handles.rotate.x} cy={handles.rotate.y} r={5 * k} onPointerDown={(e) => begin(e, single.clipId, 'rotate')} />
-                    : <rect key={h} className={`handle h-${h}`} data-testid={`handle-${h}`} x={handles[h].x - 4.5 * k} y={handles[h].y - 4.5 * k} width={9 * k} height={9 * k} onPointerDown={(e) => begin(e, single.clipId, h)} />
+                    : <rect key={h} className={`handle h-${h}`} data-testid={`handle-${h}`} x={handles[h].x - 4 * k} y={handles[h].y - 4 * k} width={8 * k} height={8 * k} onPointerDown={(e) => begin(e, single.clipId, h)} />
                 ))}
               </g>
             )}
           </svg>
         </div>
       </div>
-      <div className="transport">
-        <div className="transport-left">
-          <button className={`chip ${safe ? 'on' : ''}`} onClick={() => setSafe(!safe)} title={strings.viewer.safeZoneHint}>{strings.viewer.safeZone}</button>
-          <button
-            className={`chip ${cropping ? 'on' : ''}`} data-testid="crop-mode" disabled={!canCrop}
-            title={canCrop ? strings.viewer.cropHint : strings.viewer.cropUnavailable} onClick={() => setCropMode(!cropMode)}
-          >{strings.viewer.crop}</button>
-          <button className={`chip ${faces ? 'on' : ''}`} data-testid="faces-toggle" title={strings.viewer.facesHint} onClick={() => {
-            if (!faces && selectedClip?.type === 'video' && !analysis[selectedClip.mediaId]?.faces) notice(strings.viewer.noFaces);
-            setFaces(!faces);
-          }}>{strings.viewer.faces}</button>
-          {faces && faceClip && (
-            <>
-              <button className="chip" data-testid="centre-face" title={strings.viewer.centreFaceHint} onClick={() => reframe(false)}>{strings.viewer.centreFace}</button>
-              <button className="chip" data-testid="follow-face" title={strings.viewer.followFaceHint} onClick={() => reframe(true)}>{strings.viewer.followFace}</button>
-            </>
-          )}
-          <select
-            className="zoom-select" data-testid="zoom" title={strings.viewer.zoomHint} value={String(zoom)}
-            onChange={(e) => {
-              const v = e.target.value === 'fit' ? 'fit' : (Number(e.target.value) as ViewZoom);
-              const r = wrapRef.current!.getBoundingClientRect();
-              zoomAt(v, r.left + r.width / 2, r.top + r.height / 2);
-              e.target.blur();
-            }}
-          >
-            {ZOOMS.map((z) => <option key={String(z)} value={String(z)}>{z === 'fit' ? strings.viewer.zoomFit : `${z * 100}%`}</option>)}
-          </select>
-        </div>
-        <div className="transport-buttons">
-          <button className="icon-btn" title={strings.viewer.toStart} onClick={() => useStudio.getState().setTime(0)}><Icon name="start" /></button>
-          <button className="icon-btn" title={strings.viewer.prevFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time - 1 / fps))}><Icon name="stepBack" /></button>
-          <button className="icon-btn play" title={strings.viewer.play} data-testid="play" onClick={() => useStudio.getState().togglePlay()}><Icon name={playing ? 'pause' : 'play'} /></button>
-          <button className="icon-btn" title={strings.viewer.nextFrame} onClick={() => useStudio.getState().setTime(snapToFrame(time + 1 / fps))}><Icon name="stepFwd" /></button>
-          <button className="icon-btn" title={strings.viewer.toEnd} onClick={() => useStudio.getState().setTime(duration)}><Icon name="end" /></button>
-        </div>
-        <div className="timecode mono" data-testid="timecode">
-          <span className="now">{toTimecode(time, fps)}</span>
-          <span className="dim"> / {toTimecode(duration, fps)}</span>
-        </div>
+      {measured && <NoteBubble right={Math.max(8, stage.w - (frameLeft + box.w) + 12)} top={Math.max(8, frameTop + 12)} />}
+      <div className="stage-tools glass" role="group" aria-label={s.viewer.tools} data-testid="stage-tools" data-panel="tools">
+        <button type="button" className="chip" aria-pressed={safe} onClick={() => setSafeZones(!safe)} title={s.viewer.safeZoneHint} data-testid="safe-zone-toggle">{s.viewer.safeZone}</button>
+        <button
+          type="button" className="chip" aria-pressed={cropping} data-testid="crop-mode" disabled={!canCrop}
+          title={canCrop ? s.viewer.cropHint : s.viewer.cropUnavailable} onClick={() => setCropMode(!cropMode)}
+        >{s.viewer.crop}</button>
+        <button type="button" className="chip" aria-pressed={faces} data-testid="faces-toggle" title={s.viewer.facesHint} onClick={() => {
+          if (!faces && selectedClip?.type === 'video' && !analysis[selectedClip.mediaId]?.faces) notice(s.viewer.noFaces);
+          setFaces(!faces);
+        }}>{s.viewer.faces}</button>
+        {faces && faceClip && (
+          <>
+            <button type="button" className="chip" data-testid="centre-face" title={s.viewer.centreFaceHint} onClick={() => reframe(false)}>{s.viewer.centreFace}</button>
+            <button type="button" className="chip" data-testid="follow-face" title={s.viewer.followFaceHint} onClick={() => reframe(true)}>{s.viewer.followFace}</button>
+          </>
+        )}
+        <select
+          className="zoom-select tabular" data-testid="zoom" title={s.viewer.zoomHint(modKey())} aria-label={s.viewer.zoomHint(modKey())} value={String(zoom)}
+          onChange={(e) => {
+            const v = e.target.value === 'fit' ? 'fit' : (Number(e.target.value) as ViewZoom);
+            const r = wrapRef.current!.getBoundingClientRect();
+            zoomAt(v, r.left + r.width / 2, r.top + r.height / 2);
+            e.target.blur();
+          }}
+        >
+          {ZOOMS.map((z) => <option key={String(z)} value={String(z)}>{z === 'fit' ? s.viewer.zoomFit : `${z * 100}%`}</option>)}
+        </select>
       </div>
     </section>
   );

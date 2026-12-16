@@ -20,9 +20,20 @@ export function projectPaths(dir: string) {
     waveform: (id: string) => join(dir, '.cache', 'waveforms', `${id}.json`),
     filmstrip: (id: string) => join(dir, '.cache', 'filmstrips', `${id}.jpg`),
     filmstripMeta: (id: string) => join(dir, '.cache', 'filmstrips', `${id}.json`),
+    /** Present while a process is finding faces for the media (its pid and when it started). */
+    facesPending: (id: string) => join(dir, '.cache', 'faces', `${id}.pending`),
     tmp: join(dir, '.cache', 'tmp'),
+    /**
+     * A folder per media whose analysis is wanted and not finished (queued, running, or interrupted), with
+     * a folder per run in it (`<pid>-<step>`) where the run writes its files until they move into place.
+     */
+    analysing: join(dir, '.cache', 'analysing'),
+    analysisPending: (id: string) => join(dir, '.cache', 'analysing', id),
     /** Undo/redo snapshots shared by every process that edits the project (CLI, MCP, studio). */
     undo: join(dir, '.cache', 'undo.json'),
+    progress: join(dir, '.cache', 'progress.json'),
+    /** Who wrote project.json last (source and a hash of the file), so other processes can name the writer. */
+    lastEdit: join(dir, '.cache', 'last-edit.json'),
   };
 }
 

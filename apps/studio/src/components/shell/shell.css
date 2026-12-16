@@ -1,0 +1,39 @@
+.topbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-4);
+  height: var(--topbar-height);
+  padding: 0 var(--space-4);
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(var(--blur-glass));
+  backdrop-filter: blur(var(--blur-glass));
+  border-bottom: 1px solid var(--glass-edge);
+  color: var(--text);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.topbar--solid { background: var(--bg-100); }
+.topbar button, .topbar a, .topbar input, .topbar select { -webkit-app-region: no-drag; }
+.topbar-left { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.topbar-sep { color: var(--text-dim-glass); }
+.topbar-project { color: var(--text-dim-glass); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.topbar-center { display: flex; align-items: center; gap: var(--space-1); }
+.topbar-right { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); min-width: 0; }
+.topbar-busy { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-dim-glass); font-size: 12px; }
+.topbar-icon-btn {
+  display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0;
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-dim-glass);
+  transition: background var(--duration-fast), color var(--duration-fast);
+}
+.topbar-icon-btn:hover:not(:disabled) { background: var(--glass-edge); color: var(--text); }
+.topbar-icon-btn:disabled { opacity: 0.4; cursor: default; }
+.topbar-export {
+  height: 32px; padding: 0 var(--space-4); border: 0; border-radius: var(--radius-pill);
+  background: var(--accent); color: var(--accent-ink); font-size: 13px; font-weight: 600; white-space: nowrap;
+}
+.topbar-export:hover { filter: brightness(1.06); }
+
+.status-line { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-dim-glass); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text-dim-glass); }
+.status-line.is-live .status-dot { width: 8px; height: 8px; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-tint); }

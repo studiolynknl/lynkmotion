@@ -57,6 +57,6 @@ Animation, text and caption presets live in `packages/core/src/presets.ts`, temp
 
 ## Commits and pull requests
 
-Keep commits focused and write messages that say what changed and why. Open pull requests against `main`. CI runs the typecheck and the full test suite on Ubuntu with FFmpeg and Chromium.
+Keep commits focused and write messages that say what changed and why. Open pull requests against `main`. CI runs the typecheck and the full test suite on Ubuntu and Windows with FFmpeg and Chromium. It runs the files with timing bounds and the heaviest ones (listed in `vitest.config.ts`) in a step of their own, one at a time; `LYNK_TEST_GROUP=parallel pnpm test` and then `LYNK_TEST_GROUP=serial pnpm test` do the same locally.
 
 By contributing you agree that your work is released under the [MIT licence](LICENSE).

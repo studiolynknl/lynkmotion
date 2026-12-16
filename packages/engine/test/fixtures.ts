@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -98,4 +98,99 @@ export function faceVideo() {
   const portrait = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'portrait.jpg');
   return cached('face.mp4', (out) => ff(['-loop', '1', '-i', portrait, '-t', '2', '-r', '25',
     '-vf', 'scale=-2:720,pad=1280:720:(ow-iw)/2:0:color=gray,format=yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', out]));
+}
+
+const WORDS = ['so', 'today', 'we', 'look', 'at', 'three', 'ways', 'to', 'cut', 'a', 'reel', 'that', 'people', 'actually', 'watch', 'until', 'the', 'end.'];
+
+/**
+ * A project like a long interview edit: three 40-minute sources, each with a 6,000-word transcript,
+ * and a clip of each on the main track. Built with the store's own API, so it works on any version.
+ */
+export async function longTranscriptProject(dir: string, words = 6000) {
+  const { ProjectStore } = await import('../src/index.ts');
+  const s = await ProjectStore.init(dir, { name: 'Long' });
+  const ids = ['m_long1', 'm_long2', 'm_long3'];
+  const main = s.project.tracks[0].id;
+  const r = await s.apply(ids.flatMap((id, i) => [
+    { op: 'media.add', asset: { id, kind: 'video', path: `media/${id}.mp4`, name: `${id}.mp4`, probe: { duration: 2400, width: 1080, height: 1920, fps: 30, hasVideo: true, hasAudio: true } } },
+    { op: 'clip.add', trackId: main, clip: { type: 'video', mediaId: id, start: i * 20, in: 0, duration: 20 } },
+  ]), { source: 'test' });
+  if (!r.ok) throw new Error(r.error.message);
+  for (const id of ids) {
+    await s.saveTranscript(id, {
+      format: 'lynkmotion.transcript', version: 1, mediaId: id, provider: 'test', language: 'en',
+      words: Array.from({ length: words }, (_, k) => ({ id: `w_${k + 1}`, text: WORDS[k % WORDS.length], start: k * 0.4, end: k * 0.4 + 0.3, confidence: 0.93 })),
+    });
+  }
+  return { store: s, mediaIds: ids };
+}
+
+export function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+}
+
+/**
+ * The processes this test process started that are still running, as "pid name" (`ps` on Linux and
+ * macOS, CIM on Windows). Only direct children: what this process spawned and did not stop.
+ */
+export function childProcesses(): string[] {
+  if (process.platform === 'win32') {
+    const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+      `Get-CimInstance Win32_Process -Filter "ParentProcessId=${process.pid}" | ForEach-Object { "$($_.ProcessId) $($_.Name)" }`], { encoding: 'utf8' });
+    return out.split(/\r?\n/).filter(Boolean).filter((l) => !/ (powershell|conhost)(\.exe)?$/i.test(l));
+  }
+  return execFileSync('ps', ['-A', '-o', 'pid=,ppid=,comm='], { encoding: 'utf8' }).split('\n').map((l) => l.trim().split(/\s+/))
+    .filter(([, ppid, comm]) => ppid === String(process.pid) && comm && !/(^|\/)ps$/.test(comm)).map(([pid, , comm]) => `${pid} ${comm}`);
+}
+
+/** 1080x1920 30fps 64 s with a 440 Hz tone, the source for the 200-cut playback project. */
+export function longTalkVideo() {
+  return cached('long-talk.mp4', (out) => ff(['-f', 'lavfi', '-i', 'testsrc2=size=1080x1920:rate=30:duration=64', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=64',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', out]));
+}
+
+/**
+ * 128x128 at 30 fps, 40 s, no audio, where every frame shows its own number N: the left half has
+ * luma 16 + 4·(N mod 50), the right half 16 + 8·floor(N / 50) (limited range). Lossless, a keyframe
+ * every second. Read it back with `codedFrame`.
+ */
+export function frameCodedVideo() {
+  return cached('frame-coded.mp4', (out) => ff(['-f', 'lavfi', '-i', 'nullsrc=size=128x128:rate=30:duration=40',
+    '-vf', "geq=lum='if(lt(X,W/2),16+4*mod(N,50),16+8*floor(N/50))':cb=128:cr=128,format=yuv420p", '-c:v', 'libx264', '-qp', '0', '-g', '30', out]));
+}
+
+/** The frame number `frameCodedVideo` shows, from limited-range luma sampled in its left and right halves. */
+export function codedFrame(left: number, right: number): number {
+  return Math.round((right - 16) / 8) * 50 + Math.round((left - 16) / 4);
+}
+
+/** Chromium processes started under process `root`, by pid: browsers and their helpers (Linux, from /proc). */
+export function chromiumUnder(root = process.pid): Map<number, string> {
+  const parent = new Map<number, number>();
+  const comm = new Map<number, string>();
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const stat = readFileSync(`/proc/${name}/stat`, 'utf8');
+      const close = stat.lastIndexOf(')');
+      parent.set(Number(name), Number(stat.slice(close + 2).split(' ')[1]));
+      comm.set(Number(name), stat.slice(stat.indexOf('(') + 1, close));
+    } catch { /* gone meanwhile */ }
+  }
+  const under = (pid: number): boolean => {
+    for (let p = parent.get(pid); p && p > 1; p = parent.get(p)) if (p === root) return true;
+    return false;
+  };
+  return new Map([...comm].filter(([pid, c]) => /chrom/i.test(c) && under(pid)));
+}
+
+/** Whether process `pid` still runs (Linux; a zombie waiting to be reaped has ended). */
+export function running(pid: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat[stat.lastIndexOf(')') + 2] !== 'Z';
+  } catch {
+    return false;
+  }
 }

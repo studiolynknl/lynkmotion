@@ -98,6 +98,7 @@ When the studio is open, edits from an agent appear in it live, and you can undo
 | `lynk project <dir>` | Print `project.json`. |
 | `lynk ops <dir> '<json>'` | Apply an atomic batch of ops. Also `--file ops.json` or `-` for stdin. |
 | `lynk undo <dir>` / `lynk redo <dir>` | Undo or redo the last batch. |
+| `lynk progress <dir> --steps "A\|B\|C" --current 0` | Tell the person your plan and advance the current step (`--done`, `--eta <seconds>`). Kept in `.cache/progress.json`, not in the project. |
 | `lynk frame <dir> <time>` | Render one frame as PNG, exactly as the export will look. |
 | `lynk sheet <dir>` | Contact sheet: a grid of frames with timecodes. |
 | `lynk export <dir>` | Render and encode an MP4 (`--preset`, `--quality`, `--target-size`, `--range`, `-o`). |
@@ -107,13 +108,13 @@ When the studio is open, edits from an agent appear in it live, and you can undo
 | `lynk presets` | Export platforms and quality levels. |
 | `lynk providers` | Which transcription and cut-out providers are configured. |
 | `lynk studio [dir]` | Open the editor in your browser, with live sync. |
-| `lynk mcp [dir]` | Run the MCP server on stdio. |
+| `lynk mcp [dir]` | Run the MCP server on stdio. Without a folder, tools edit the project open in the studio. |
 
 Most commands take `--json` for machine-readable output. Times can be written as seconds (`1.5`), `"1.5s"`, a timecode (`"00:00:01:15"`) or `"m:ss.s"`.
 
 ## Export
 
-Exports are H.264 High profile, yuv420p, tagged BT.709, AAC-LC 48 kHz, with `+faststart` so the video starts playing before it has fully downloaded. The encoder runs x264 `preset slow` with a quality target (CRF) and a bitrate cap, so simple footage gets a small file and busy footage keeps its detail:
+Exports are H.264 High profile, yuv420p, tagged BT.709, AAC-LC 48 kHz, with `+faststart` so the video starts playing before it has fully downloaded. The encoder runs x264 `preset medium` with a quality target (CRF) and a bitrate cap, so simple footage gets a small file and busy footage keeps its detail:
 
 | quality | CRF | max bitrate at 1080p30 |
 |---|---|---|
@@ -121,7 +122,7 @@ Exports are H.264 High profile, yuv420p, tagged BT.709, AAC-LC 48 kHz, with `+fa
 | `balanced` (default) | 20 | 8 Mb/s |
 | `high` | 18 | 12 Mb/s |
 
-The cap scales with resolution and frame rate. `--target-size 15` runs a two-pass encode that lands under 15 MB, which the `whatsapp` preset does by default. Frames are rendered by the same compositor that draws the studio preview, in parallel headless Chromium workers, and the audio is mixed and loudness-normalised by FFmpeg.
+The cap scales with resolution and frame rate. `--target-size 15` runs a two-pass encode that lands under 15 MB, which the `whatsapp` preset does by default. On a Mac the export uses the hardware encoder (VideoToolbox) instead, aiming at 65% of the bitrate cap and staying under the cap, and falls back to x264 when it cannot start; target-size exports always use x264. `--json` reports the `encoder` that ran. Frames are rendered by the same compositor that draws the studio preview, in parallel headless Chromium workers that each encode their part straight away, and the audio is mixed and loudness-normalised by FFmpeg.
 
 ## Providers and keys
 
@@ -136,7 +137,7 @@ The cap scales with resolution and frame rate. `--target-size 15` runs a two-pas
 
 `LYNK_TRANSCRIBE_PROVIDER` picks the default transcription provider. Media is only sent to a provider when you ask for transcription or cut-out with it.
 
-Face detection needs no provider or key. It runs MediaPipe's face detector (Apache-2.0, bundled with the studio build) in the same headless Chromium that renders exports, on sampled frames: four a second for media up to two minutes, two a second up to ten minutes, one a second beyond that. It runs next to exports rather than queuing behind them. Set `LYNK_FACES=0` to turn it off.
+Face detection needs no provider or key. It runs MediaPipe's face detector (Apache-2.0, bundled with the studio build) in headless Chromium, on sampled frames: two a second for media up to ten minutes, one a second beyond that. In the studio it runs in the background after the rest of the analysis, so the preview comes first; `lynk import` and `import_media` wait for it, and `clip.reframe` and `layout.apply` wait for faces that are still being found. It uses the GPU on macOS (Metal) and Windows (Direct3D 11) and SwiftShader elsewhere, and runs next to exports rather than queuing behind them. Set `LYNK_FACES=0` to turn it off.
 
 ## Repository layout
 

@@ -244,7 +244,12 @@ jobs:
           "$lynk" ops "$reel" --file "$work/ops.json"
           "$lynk" providers --json
           "$lynk" transcribe "$reel" all --provider whisper --language en
-          out=$("$lynk" export "$reel" --json | jq -r '.file')
+          result=$("$lynk" export "$reel" --json)
+          out=$(jq -r '.file' <<< "$result")
+          # h264_videotoolbox where the bundled FFmpeg has it; libx264 with the reason when VideoToolbox failed
+          encoder=$(jq -r '.encoder' <<< "$result")
+          echo "export encoder: $encoder$(jq -r 'if .encoderFallback then " (fallback: \(.encoderFallback))" else "" end' <<< "$result")"
+          [ "$encoder" = h264_videotoolbox ] || [ "$encoder" = libx264 ] || { echo "export did not report its encoder"; exit 1; }
           probe=$("$tools/ffmpeg/ffprobe" -v error -select_streams v:0 -show_entries stream=codec_name,width,height,color_primaries -of csv=p=0 "$out")
           echo "export: $out — $probe"
           [ "$probe" = "h264,1080,1920,bt709" ] || { echo "unexpected export"; exit 1; }

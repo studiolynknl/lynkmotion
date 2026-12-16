@@ -1,7 +1,7 @@
 import { ANIMATION_PRESETS, BUILTIN_SCENES, CAPTION_STYLE_PRESETS, FONT_FAMILIES, TEXT_STYLE_PRESETS } from './presets.ts';
 import { clipEnd, projectDuration } from './project.ts';
 import { TEMPLATES } from './ops/templates.ts';
-import { toTimecode } from './time.ts';
+import { toClock, toTimecode } from './time.ts';
 import { groupSentences, timelineSilences, timelineWords } from './transcript.ts';
 import type { Analysis, Clip, Project, Transcript } from './types.ts';
 import { clipBox, clipViewport, coverage } from './geometry.ts';
@@ -109,7 +109,6 @@ function geometryDetails(project: Project, c: Clip): string {
   return bits.join(' · ');
 }
 
-const mss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
 /** One line per scene segment: how many faces and where (source pixels). */
 function faceLines(a: Analysis): string[] {
@@ -118,7 +117,7 @@ function faceLines(a: Analysis): string[] {
   const of = a.faces.frames.length ? ` (of ${a.probe.width ?? '?'})` : '';
   const lines = segs.slice(0, 12).map((s) => {
     const where = s.faces.map((f) => `${r0(f.x)}–${r0(f.x + f.w)}`).join(', ');
-    return `  - faces ${mss(s.start)}–${mss(s.end)} ${s.faces.length ? `${s.faces.length}× at x ${where}${of}` : 'none'}`;
+    return `  - faces ${toClock(s.start)}–${toClock(s.end)} ${s.faces.length ? `${s.faces.length}× at x ${where}${of}` : 'none'}`;
   });
   if (segs.length > 12) lines.push(`  - … ${segs.length - 12} more scene segments`);
   return lines;
@@ -194,9 +193,15 @@ export function generateContext(
     L.push(silences.map((s) => `${s2(s.start)}–${s2(s.end)}`).join(', '));
   }
 
-  if (project.markers.length) {
+  const notes = project.markers.filter((m) => m.kind === 'note');
+  const plain = project.markers.filter((m) => m.kind !== 'note');
+  if (notes.length) {
+    L.push('', '## Notes from the person');
+    for (const m of notes) L.push(`- ${m.id} ${s2(m.t)} ${m.label}`);
+  }
+  if (plain.length) {
     L.push('', '## Markers');
-    for (const m of project.markers) L.push(`- ${m.id} ${s2(m.t)} ${m.label}`);
+    for (const m of plain) L.push(`- ${m.id} ${s2(m.t)} ${m.label}`);
   }
 
   if (opts.catalogue !== false) {

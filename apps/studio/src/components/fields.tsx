@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './Icon.tsx';
-import { strings } from '../strings.ts';
+import { useStrings } from '../strings/index.ts';
 
 export function Section({ title, children, right }: { title: string; children: ReactNode; right?: ReactNode }) {
   return (
@@ -27,6 +27,7 @@ export function Row({ label, children, wide }: { label: string; children: ReactN
 export function NumberField({ value, onCommit, step = 1, min, max, precision = 2, suffix, testId }: {
   value: number; onCommit: (v: number) => void; step?: number; min?: number; max?: number; precision?: number; suffix?: string; testId?: string;
 }) {
+  const s = useStrings();
   const [text, setText] = useState(fmt(value, precision));
   const focused = useRef(false);
   useEffect(() => { if (!focused.current) setText(fmt(value, precision)); }, [value, precision]);
@@ -54,7 +55,7 @@ export function NumberField({ value, onCommit, step = 1, min, max, precision = 2
   };
   return (
     <span className="num">
-      <span className="scrub" onPointerDown={scrub} title={strings.fields.scrub} />
+      <span className="scrub" onPointerDown={scrub} title={s.fields.scrub} />
       <input value={text} inputMode="decimal" data-testid={testId}
         onFocus={() => { focused.current = true; }}
         onBlur={() => { focused.current = false; commit(); }}
@@ -97,7 +98,7 @@ export function TextField({ value, onCommit, multiline, testId, placeholder }: {
 export function Select<T extends string>({ value, options, onChange, testId }: { value: T | ''; options: readonly (T | { value: T; label: string })[]; onChange: (v: T) => void; testId?: string }) {
   return (
     <select value={value} onChange={(e) => onChange(e.target.value as T)} data-testid={testId} onKeyDown={(e) => e.stopPropagation()}>
-      {value === '' && <option value="">—</option>}
+      {value === '' && <option value="">–</option>}
       {options.map((o) => {
         const v = typeof o === 'string' ? o : o.value;
         const l = typeof o === 'string' ? o : o.label;
@@ -119,17 +120,18 @@ export function ColorField({ value, onChange }: { value: string; onChange: (v: s
 
 export function Toggle({ value, onChange, label }: { value: boolean; onChange: (v: boolean) => void; label?: string }) {
   return (
-    <button type="button" className={`toggle ${value ? 'on' : ''}`} onClick={() => onChange(!value)} aria-pressed={value}>
+    <button type="button" role="switch" className={`toggle ${value ? 'on' : ''}`} onClick={() => onChange(!value)} aria-checked={value}>
       <span className="knob" />{label && <span>{label}</span>}
     </button>
   );
 }
 
 export function KeyframeButton({ active, has, onClick }: { active: boolean; has: boolean; onClick: () => void }) {
+  const s = useStrings();
   return (
-    <button type="button" className={`kf-btn ${active ? 'active' : has ? 'has' : ''}`} onClick={onClick}
-      title={active ? 'Remove keyframe at playhead' : 'Add keyframe at playhead'}>
-      <Icon name="diamond" size={11} />
+    <button type="button" className={`kf-btn ${active ? 'active' : has ? 'has' : ''}`} onClick={onClick} aria-pressed={active}
+      title={active ? s.fields.removeKeyframe : s.fields.addKeyframe} aria-label={active ? s.fields.removeKeyframe : s.fields.addKeyframe}>
+      <Icon name="diamond" size={12} />
     </button>
   );
 }

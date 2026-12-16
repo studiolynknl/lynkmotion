@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import type { Progress } from '@lynkmotion/core';
+import { statusOf } from '../src/lib/status.ts';
+
+const plan = (done = false): Progress => ({ steps: ['a', 'b', 'c'], current: done ? 3 : 1, done, source: 'cli' });
+const base = { stage: 'editing' as const, lastAgentEditAt: null, progress: null, progressAt: null, stoppedAt: null, now: 1_000_000 };
+
+describe('status line', () => {
+  it('is live while Claude works', () => {
+    expect(statusOf({ ...base, stage: 'working' })).toEqual({ kind: 'live' });
+  });
+
+  it('stays live in the editor while a plan is open (she skipped ahead)', () => {
+    expect(statusOf({ ...base, progress: plan(), progressAt: base.now - 5000 })).toEqual({ kind: 'live' });
+  });
+
+  it('stays live in the editor for 30 s after an agent edit', () => {
+    expect(statusOf({ ...base, lastAgentEditAt: base.now - 10_000 })).toEqual({ kind: 'live' });
+    expect(statusOf({ ...base, lastAgentEditAt: base.now - 31_000 })).toEqual({ kind: 'doneAt', at: base.now - 31_000 });
+  });
+
+  it('says where Claude stopped', () => {
+    expect(statusOf({ ...base, progress: plan(), progressAt: base.now - 200_000, stoppedAt: { step: 2, total: 3 } }))
+      .toEqual({ kind: 'stopped', step: 2, total: 3 });
+  });
+
+  it('a finished plan counts as done at its last update', () => {
+    expect(statusOf({ ...base, progress: plan(true), progressAt: base.now - 60_000 })).toEqual({ kind: 'doneAt', at: base.now - 60_000 });
+    expect(statusOf({ ...base, progress: plan(true), progressAt: base.now - 60_000, lastAgentEditAt: base.now - 40_000 }))
+      .toEqual({ kind: 'doneAt', at: base.now - 40_000 });
+  });
+
+  it('a plan marked done after the last edit is done at once, not live for 30 s', () => {
+    expect(statusOf({ ...base, progress: plan(true), progressAt: base.now - 1000, lastAgentEditAt: base.now - 3000 }))
+      .toEqual({ kind: 'doneAt', at: base.now - 1000 });
+    // an edit after the plan finished is new work
+    expect(statusOf({ ...base, progress: plan(true), progressAt: base.now - 5000, lastAgentEditAt: base.now - 1000 })).toEqual({ kind: 'live' });
+  });
+
+  it('a plan that was already stale when the studio opened is done, not live', () => {
+    const at = base.now - 300_000;
+    expect(statusOf({ ...base, progress: plan(), progressAt: at, openedAt: base.now - 1000 })).toEqual({ kind: 'doneAt', at });
+    // one that was fresh at open is still live
+    expect(statusOf({ ...base, progress: plan(), progressAt: base.now - 5000, openedAt: base.now - 1000 })).toEqual({ kind: 'live' });
+  });
+
+  it('has not started without plan or edits', () => {
+    expect(statusOf({ ...base, stage: 'waiting' })).toEqual({ kind: 'notStarted' });
+  });
+});

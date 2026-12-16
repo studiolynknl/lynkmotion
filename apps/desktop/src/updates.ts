@@ -20,8 +20,16 @@ export type UpdateEvent =
  * the app quits. Development builds never check. Failures are reported, never thrown.
  * With `autoInstall: false` (a macOS build without a Developer ID, which Squirrel.Mac refuses to
  * update) a new version is only announced, for the user to download.
+ * With `enabled()` returning false (auto-update switched off in Instellingen) there is no check on
+ * start; Help › Check for updates still works.
  */
-export function startUpdates(opts: { updater: Updater; isPackaged: boolean; autoInstall?: boolean; notify: (e: UpdateEvent) => void }) {
+export function startUpdates(opts: {
+  updater: Updater;
+  isPackaged: boolean;
+  autoInstall?: boolean;
+  notify: (e: UpdateEvent) => void;
+  enabled?: () => boolean;
+}) {
   const { updater, isPackaged, notify } = opts;
   const autoInstall = opts.autoInstall ?? true;
   let manual = false;
@@ -46,7 +54,8 @@ export function startUpdates(opts: { updater: Updater; isPackaged: boolean; auto
       errorReported = true;
       notify({ type: 'error', message: e.message, manual });
     });
-    setImmediate(() => void check());
+    // switched off in Instellingen: no check on start; Help › Check for updates still works
+    setImmediate(() => { if (opts.enabled?.() !== false) void check(); });
   }
   return { check };
 }

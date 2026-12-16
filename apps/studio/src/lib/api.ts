@@ -1,4 +1,5 @@
-import type { Analysis, Project, Transcript } from '@lynkmotion/core';
+import type { Analysis, Progress, Project, Transcript } from '@lynkmotion/core';
+import { t } from '../strings/index.ts';
 
 export interface ExportJob {
   id: string;
@@ -18,16 +19,26 @@ export interface StudioState {
   canRedo: boolean;
   fonts: { family: string; url: string }[];
   jobs: ExportJob[];
+  progress?: Progress | null;
+  progressAt?: number | null;
+  /** Versions (mtimes) of the project's scene files in use: a new one reloads that scene. */
+  sceneVersions?: Record<string, number>;
 }
 
 export interface OpError { opIndex: number; op?: string; code: string; path?: string; message: string; hint?: string }
-export type OpsResult = { ok: true; revision: number; created: string[]; warnings: string[]; project: Project } | { ok: false; error: OpError };
+/** The project is not in the reply: it reaches every client once, in the 'change' broadcast. */
+export type OpsResult = { ok: true; revision: number; created: string[]; warnings: string[] } | { ok: false; error: OpError };
 
 export type ServerEvent =
-  | ({ type: 'hello' } & StudioState)
-  | { type: 'change'; kind: string; source: string; revision: number; project: Project; transcripts: Record<string, Transcript | null>; canUndo: boolean; canRedo: boolean }
-  | { type: 'analysis'; mediaId: string; status: 'running' | 'done' | 'error'; analysis?: Analysis; error?: string }
-  | ({ type: 'export' } & ExportJob);
+  /** `testHooks`: the server runs for the e2e tests (LYNK_STUDIO_TEST=1), see exposeTestHooks. */
+  | ({ type: 'hello'; testHooks?: boolean } & StudioState)
+  | { type: 'change'; kind: string; source: string; revision: number; project: Project; transcripts: Record<string, Transcript | null>; sceneVersions?: Record<string, number>; canUndo: boolean; canRedo: boolean }
+  /** A scene file in use was changed on disk (an agent rewrote it). */
+  | { type: 'scenes'; sceneVersions: Record<string, number> }
+  /** 'faces': face detection finished after the analysis ('done'), and `analysis` now has them. */
+  | { type: 'analysis'; mediaId: string; status: 'running' | 'done' | 'faces' | 'error'; analysis?: Analysis; error?: string }
+  | ({ type: 'export' } & ExportJob)
+  | { type: 'progress'; progress: Progress | null; at: number };
 
 async function post<T>(path: string, body?: unknown): Promise<T> {
   const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -37,19 +48,30 @@ async function post<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export const api = {
-  state: async (): Promise<StudioState> => (await fetch('/api/state')).json(),
+  project: async (): Promise<{ project: Project }> => {
+    const r = await fetch('/api/project');
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  },
   ops: (ops: unknown[]) => post<OpsResult>('/api/ops', { ops, source: 'studio' }),
-  undo: () => post<{ ok: boolean }>('/api/undo'),
-  redo: () => post<{ ok: boolean }>('/api/redo'),
+  /** The project comes in the 'change' broadcast, as for ops. */
+  undo: () => post<{ ok: boolean; revision: number }>('/api/undo'),
+  redo: () => post<{ ok: boolean; revision: number }>('/api/redo'),
   transcribe: (mediaId: string, opts: { provider?: string; language?: string; force?: boolean } = {}) => post<{ ok: boolean }>('/api/transcribe', { mediaId, ...opts }),
   cutout: (mediaId: string) => post<{ ok: boolean; hint: string }>('/api/cutout', { mediaId }),
   startExport: (opts: { preset: string; quality: string; targetSizeMB?: number }) => post<ExportJob>('/api/export', opts),
-  presets: async () => (await fetch('/api/presets')).json() as Promise<{ platforms: { id: string; label: string; aspects: string[]; maxLongSide: number; maxFps: number; targetSizeMB?: number; notes: string }[]; quality: { id: string; crf: number; maxrateKbps: number; label: string }[] }>,
+  presets: async () => (await fetch('/api/presets')).json() as Promise<{ platforms: { id: string; label: string; aspects: string[]; maxLongSide: number; maxFps: number; targetSizeMB?: number; audioKbps: number; notes: string }[]; quality: { id: string; crf: number; maxrateKbps: number; label: string }[] }>,
   async upload(file: File) {
     const r = await fetch('/api/import', { method: 'POST', headers: { 'x-filename': encodeURIComponent(file.name) }, body: file });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data?.error?.message ?? `Upload failed (HTTP ${r.status})`);
+    // an error page from a proxy or a too large body is not JSON
+    const data = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(data?.error?.message ?? t().errors.upload(r.status));
     return data as { ok: true; asset: { id: string } };
+  },
+  agentConfig: async (): Promise<{ config: Record<string, unknown>; command: string }> => {
+    const r = await fetch('/api/agent-config');
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
   },
   waveform: async (mediaId: string): Promise<{ perSecond: number; peaks: number[] } | null> => {
     const r = await fetch(`/api/waveform/${mediaId}`);

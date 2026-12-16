@@ -1,0 +1,16 @@
+/* The Lus only breathes: scale 1 to 1.08 and back, 1600 ms each way. */
+.lynk-mark { display: block; flex: none; }
+
+.lynk-mark--breathing {
+  transform-origin: center;
+  animation: lynk-breathe calc(var(--duration-breath, 1600ms) * 2) var(--ease-in-out, ease-in-out) infinite;
+}
+
+@keyframes lynk-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lynk-mark--breathing { animation: none; }
+}

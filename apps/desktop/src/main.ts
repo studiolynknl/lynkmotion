@@ -1,30 +1,33 @@
 /**
- * Lynk Motion desktop app (Electron main process). It runs the studio server for the open project
- * in-process and shows it in the window. The welcome screen opens or creates projects. Tools
- * bundled with the app (FFmpeg, Chromium, whisper.cpp) are found through LYNK_* variables set
- * before the engine loads.
+ * Lynk Motion desktop app (Electron main process). It starts the studio server for the open project
+ * in a utility process (server-process.ts) and shows it in the window; main itself loads neither the
+ * engine nor the server, so analysis, export and file work never hold up the window. The welcome
+ * screen opens or creates projects. Tools bundled with the app (FFmpeg, Chromium, whisper.cpp) are
+ * found through LYNK_* variables, which the server process gets in its environment.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
-import { platformMenu } from './menu.ts';
-import { applyToolEnv, lynkCommand, toolEnv } from './paths.ts';
-import { addRecent, loadSettings, removeRecent } from './settings.ts';
+import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, utilityProcess, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
+import { editMenu, platformMenu } from './menu.ts';
+import { applyToolEnv, lynkCommand, resolveResources, testHook } from './paths.ts';
+import { agentConfigFor, insideFolder } from './agent.ts';
+import { addRecent, loadSettings, removeRecent, setAutoUpdate, setStudioPrefs } from './settings.ts';
+import { windowOptions } from './window.ts';
+import { TEST_FLAG } from './bridge.ts';
+import { projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
-import type { StudioServer } from '../../cli/src/server.ts';
+import { importPaths, startServerProcess, type ServerProcess } from './server-host.ts';
 
 const HERE = import.meta.dirname;
 const GITHUB = 'https://github.com/studiolynknl/lynkmotion';
 
-if (process.env.LYNK_DESKTOP_USER_DATA) app.setPath('userData', process.env.LYNK_DESKTOP_USER_DATA);
+// the app's own tests give it a data folder of their own (only with LYNK_DESKTOP_TEST=1, see testHook)
+const testUserData = testHook(process.env, 'LYNK_DESKTOP_USER_DATA');
+if (testUserData) app.setPath('userData', testUserData);
 const userData = app.getPath('userData');
-// installed: the app's resources folder; development: tools fetched into apps/desktop/vendor, if any
-const resources = app.isPackaged ? process.resourcesPath : resolve(HERE, '..', 'vendor');
-applyToolEnv(process.env, toolEnv(resources, process.platform, userData));
-if (!process.env.LYNK_STUDIO_DIST) {
-  const dev = resolve(HERE, '..', '..', 'studio', 'dist');
-  if (existsSync(join(dev, 'render.html'))) process.env.LYNK_STUDIO_DIST = dev;
-}
+// the bundled tools and studio, found as the bundled lynk finds them; the server process inherits them
+applyToolEnv(process.env, resolveResources(app.getAppPath(), app.isPackaged, process.env).env);
 
 /** Whether this build installs updates itself; the packaging script records it (false for an unsigned macOS build). */
 function autoUpdates(): boolean {
@@ -46,22 +49,38 @@ function log(message: string) {
 }
 
 let win: BrowserWindow | null = null;
-let server: StudioServer | null = null;
+let server: ServerProcess | null = null;
 let busy = Promise.resolve();
 
 const WELCOME = join(HERE, 'welcome.html');
 
-/** Folder chosen by a test instead of a native dialog. */
-const testPick = () => process.env.LYNK_DESKTOP_TEST_PICK || null;
+/** The app's own end-to-end tests set this; it adds the test-only calls and nothing else. */
+const TESTING = process.env.LYNK_DESKTOP_TEST === '1';
 
-function projectName(dir: string): string {
-  try {
-    const p = JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8')) as { name?: unknown };
-    if (typeof p.name === 'string' && p.name.trim()) return p.name;
-  } catch {
-    // fall back to the folder name
-  }
-  return basename(dir);
+/** Folder chosen by a test instead of a native dialog (only with LYNK_DESKTOP_TEST=1, see testHook). */
+const testPick = () => testHook(process.env, 'LYNK_DESKTOP_TEST_PICK');
+
+/** The welcome screen's language: the one chosen in Instellingen, else the system's (Dutch unless it is English). */
+const lang = () => loadSettings(userData).prefs.lang ?? welcomeLang(app.getLocale());
+
+/** A card's first frame as an image the page can show: one tile cut from the cached filmstrip, read without blocking and cut once. */
+const firstFrameImage = thumbnails((bytes, f) => {
+  const strip = nativeImage.createFromBuffer(bytes);
+  if (strip.isEmpty()) return null;
+  const size = strip.getSize();
+  if (f.x >= size.width) return null;
+  return strip.crop({ x: f.x, y: 0, width: Math.min(f.width, size.width - f.x), height: Math.min(f.height, size.height) }).toDataURL();
+});
+
+/** Names of recent projects for File › Open recent, read in the background; the folder name until then. */
+const menuNames = new Map<string, string>();
+
+function refreshMenuNames(recent: string[]) {
+  void projectNames(recent).then((names) => {
+    const changed = [...names].some(([dir, name]) => menuNames.get(dir) !== name);
+    for (const [dir, name] of names) menuNames.set(dir, name);
+    if (changed) buildMenu();
+  }, (e: Error) => log(`recent names: ${e.message}`));
 }
 
 /** One project change at a time: a double click must not start two servers. */
@@ -74,19 +93,49 @@ function serially<T>(fn: () => Promise<T>): Promise<T> {
 async function stopServer() {
   const s = server;
   server = null;
-  if (s) await s.close();
+  if (s) await s.stop();
 }
 
-async function openProject(dir: string) {
-  if (!existsSync(join(dir, 'project.json'))) {
-    throw new Error(`${dir} has no project.json. Choose a folder made with Lynk Motion, or start a new project.`);
+/** Start the studio server for `dir` in a utility process; `create` makes the project there first. */
+async function startServer(dir: string, create?: { name: string }): Promise<ServerProcess> {
+  const s = await startServerProcess(dir, {
+    fork: (entry, args, options) => utilityProcess.fork(entry, args, options),
+    entry: join(HERE, 'server-process.mjs'),
+    // the tool variables were applied to this process's environment at start-up
+    env: { ...process.env } as Record<string, string>,
+    agentConfig: agentConfigFor(lynkLaunch()),
+    // `lynk mcp` without a folder (the Connect config) reads this file to edit the open project
+    currentProjectFile: join(userData, 'current-project.json'),
+    create,
+    log: (line) => log(`server: ${line}`),
+  });
+  s.on('exit', (code) => void serverExited(s, code));
+  return s;
+}
+
+/** The server process ended without being asked to: back to the start screen, with a message. */
+async function serverExited(s: ServerProcess, code: number | null) {
+  if (server !== s) return;
+  log(`server process exited unexpectedly (code ${code})`);
+  server = null;
+  try {
+    await serially(showWelcome);
+    if (win) await dialog.showMessageBox(win, { type: 'error', message: startStrings(lang()).serverStopped });
+  } catch (e) {
+    log(`after server exit: ${(e as Error).stack ?? e}`);
+  }
+}
+
+async function openProject(dir: string, create?: { name: string }) {
+  if (!create && !existsSync(join(dir, 'project.json'))) {
+    throw new Error(startStrings(lang()).notProject(dir));
   }
   await stopServer();
-  // loaded on first use, after the tool variables are set
-  const { startStudioServer } = await import('../../cli/src/server.ts');
-  server = await startStudioServer({ dir, port: 0 });
+  const t0 = Date.now();
+  server = await startServer(dir, create);
+  log(`opened ${dir}: the server process (pid ${server.pid}) was ready after ${Date.now() - t0} ms`);
   addRecent(userData, dir);
-  win?.setTitle(`${server.store.project.name} — Lynk Motion`);
+  win?.setTitle(`${server.name} · Lynk Motion`);
   await win?.loadURL(server.url);
   buildMenu();
 }
@@ -111,12 +160,10 @@ async function newProject(): Promise<boolean> {
     if (r.canceled || !r.filePath) return false;
     target = r.filePath;
   }
-  if (existsSync(join(target, 'project.json'))) throw new Error(`${target} already holds a project. Use Open project instead.`);
+  if (existsSync(join(target, 'project.json'))) throw new Error(startStrings(lang()).alreadyProject(target));
   mkdirSync(dirname(target), { recursive: true });
-  const { ProjectStore } = await import('@lynkmotion/engine');
-  const store = await ProjectStore.init(target, { name: basename(target) });
-  store.close();
-  await openProject(target);
+  // the server process creates the project, so main never loads the engine
+  await openProject(target, { name: basename(target) });
   return true;
 }
 
@@ -151,11 +198,16 @@ function lynkLaunch(): { command: string; args: string[]; env?: Record<string, s
   return { command: 'node', args: [cli], shell: `node "${cli}"` };
 }
 
+/** Help › Connect: the open studio shows its own "Claude koppelen" dialog; the welcome screen gets the message box. */
 async function connectAgent() {
-  const l = lynkLaunch();
-  const cmd = l.shell;
-  // MCP clients start the server without a shell, so the config names the executable, not the lynk script
-  const config = JSON.stringify({ mcpServers: { lynkmotion: { command: l.command, args: [...l.args, 'mcp'], ...(l.env ? { env: l.env } : {}) } } }, null, 2);
+  const url = win?.webContents.getURL() ?? '';
+  if (win && server && url.startsWith(server.url)) {
+    win.webContents.send('lynk:open-connect');
+    return;
+  }
+  const a = agentConfigFor(lynkLaunch());
+  const cmd = a.command;
+  const config = JSON.stringify(a.config, null, 2);
   const r = await dialog.showMessageBox(win!, {
     type: 'info',
     title: 'Connect an AI agent',
@@ -215,6 +267,8 @@ async function checkForUpdates() {
 
 function buildMenu() {
   const recent = loadSettings(userData).recent;
+  // a rename shows up once read; a file whose mtime did not change is not read again
+  if (recent.length) refreshMenuNames(recent);
   const template: MenuItemConstructorOptions[] = [
     {
       label: 'File',
@@ -224,18 +278,18 @@ function buildMenu() {
         {
           label: 'Open recent',
           submenu: recent.length
-            ? recent.map((dir) => ({ label: `${projectName(dir)}  —  ${dir}`, click: () => void fromMenu(() => openProject(dir)) }))
+            ? recent.map((dir) => ({ label: `${menuNames.get(dir) ?? basename(dir)}  ·  ${dir}`, click: () => void fromMenu(() => openProject(dir)) }))
             : [{ label: 'No recent projects', enabled: false }],
         },
         { label: 'Close project', enabled: !!server, click: () => void fromMenu(showWelcome) },
         { type: 'separator' },
-        { label: 'Show project folder', enabled: !!server, click: () => server && void shell.openPath(server.store.dir) },
+        { label: 'Show project folder', enabled: !!server, click: () => server && void shell.openPath(server.dir) },
         { type: 'separator' },
         { role: 'quit' },
       ],
     },
-    // no undo/redo/select-all accelerators here: the studio uses Ctrl+Z, Ctrl+Y and Ctrl+A itself
-    { label: 'Edit', submenu: [{ role: 'cut' }, { role: 'copy' }, { role: 'paste' }] },
+    // undo, redo and select all: menu roles on macOS (⌘Z, ⇧⌘Z, ⌘A), the studio's own Ctrl+Z, Ctrl+Y and Ctrl+A elsewhere
+    editMenu(process.platform),
     {
       label: 'View',
       submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }],
@@ -263,6 +317,11 @@ function trusted(e: IpcMainInvokeEvent): boolean {
   return url.startsWith('file:') || (!!server && url.startsWith(server.url));
 }
 
+/** IPC from the studio of the open project only (not the welcome screen). */
+function fromStudio(e: IpcMainInvokeEvent): boolean {
+  return !!server && (e.senderFrame?.url ?? '').startsWith(server.url);
+}
+
 type Answer = { ok: true } | { ok: false; canceled?: boolean; error?: string };
 
 async function answer(e: IpcMainInvokeEvent, fn: () => Promise<boolean | void>): Promise<Answer> {
@@ -277,11 +336,14 @@ async function answer(e: IpcMainInvokeEvent, fn: () => Promise<boolean | void>):
 }
 
 function registerIpc() {
-  ipcMain.handle('lynk:info', (e) => {
+  ipcMain.handle('lynk:info', async (e) => {
     if (!trusted(e)) return null;
+    const l = lang();
     return {
       version: app.getVersion(),
-      recent: loadSettings(userData).recent.map((dir) => ({ dir, name: projectName(dir) })),
+      lang: l,
+      strings: welcomeStrings(l),
+      recent: await recentCards(loadSettings(userData).recent, l, Date.now(), (card) => firstFrameImage(card.thumb)),
     };
   });
   ipcMain.handle('lynk:new', (e) => answer(e, newProject));
@@ -291,19 +353,79 @@ function registerIpc() {
     buildMenu();
   }));
   ipcMain.handle('lynk:welcome', (e) => answer(e, showWelcome));
+  ipcMain.handle('lynk:show-item', (e, file: unknown) => {
+    if (!trusted(e) || !server || typeof file !== 'string' || !insideFolder(server.dir, file)) return false;
+    shell.showItemInFolder(resolve(file));
+    return true;
+  });
+  // files she dropped on the studio, imported by path in the server process (no upload)
+  ipcMain.handle('lynk:import', async (e, raw: unknown): Promise<Answer> => {
+    const paths = importPaths(raw);
+    const s = server;
+    if (!fromStudio(e) || !paths || !s) return { ok: false, error: 'Not allowed.' };
+    try {
+      await s.importFiles(paths);
+      return { ok: true };
+    } catch (err) {
+      log(`import failed: ${(err as Error).message}`);
+      return { ok: false, error: (err as Error).message };
+    }
+  });
+  ipcMain.handle('lynk:get-auto-update', (e) => (trusted(e) ? loadSettings(userData).autoUpdate : null));
+  ipcMain.handle('lynk:get-prefs', (e) => (trusted(e) ? loadSettings(userData).prefs : null));
+  ipcMain.handle('lynk:set-prefs', (e, prefs: unknown) => (trusted(e) ? setStudioPrefs(userData, prefs).prefs : null));
+  ipcMain.handle('lynk:set-auto-update', (e, on: unknown) => {
+    if (!trusted(e) || typeof on !== 'boolean') return null;
+    const s = setAutoUpdate(userData, on);
+    if (on) void updates?.check();
+    return s.autoUpdate;
+  });
+  if (TESTING) registerTestIpc();
+}
+
+/**
+ * Test only (LYNK_DESKTOP_TEST=1): measure how long this process's event loop is held up, and note each
+ * hold-up of 40 ms or more: when it ended, how long it took and how much CPU this process used in it
+ * (about as much as the hold-up: main was working; much less: it waited for the disk or for the CPU).
+ */
+function registerTestIpc() {
+  let h: IntervalHistogram | null = null;
+  let tick: ReturnType<typeof setInterval> | null = null;
+  let stalls: { at: string; ms: number; cpuMs: number }[] = [];
+  const ms = (ns: number) => ns / 1e6;
+  ipcMain.handle('lynk:test:loop-delay', (e, cmd: unknown) => {
+    if (!trusted(e)) return null;
+    if (cmd === 'start') {
+      h?.disable();
+      if (tick) clearInterval(tick);
+      h = monitorEventLoopDelay({ resolution: 10 });
+      h.enable();
+      stalls = [];
+      let last = performance.now();
+      let cpu = process.cpuUsage();
+      tick = setInterval(() => {
+        const now = performance.now();
+        const used = process.cpuUsage(cpu);
+        if (now - last >= 40) stalls.push({ at: new Date().toISOString(), ms: Math.round(now - last), cpuMs: Math.round((used.user + used.system) / 1000) });
+        last = now;
+        cpu = process.cpuUsage();
+      }, 5);
+      return true;
+    }
+    if (cmd === 'stop' && h) {
+      h.disable();
+      if (tick) clearInterval(tick);
+      tick = null;
+      const r = { maxMs: ms(h.max), p99Ms: ms(h.percentile(99)), meanMs: ms(h.mean), count: h.count, stalls };
+      h = null;
+      return r;
+    }
+    return null;
+  });
 }
 
 function createWindow() {
-  win = new BrowserWindow({
-    width: 1600,
-    height: 1000,
-    minWidth: 1100,
-    minHeight: 700,
-    title: 'Lynk Motion',
-    backgroundColor: '#0d0e10',
-    show: false,
-    webPreferences: { preload: join(HERE, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
-  });
+  win = new BrowserWindow(windowOptions(process.platform, join(HERE, 'preload.cjs'), TESTING ? [TEST_FLAG] : []));
   win.once('ready-to-show', () => win?.show());
   // the window title names the open project; the pages' own <title> must not replace it
   win.on('page-title-updated', (e) => e.preventDefault());
@@ -342,7 +464,13 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
     if (app.isPackaged) {
       try {
-        updates = startUpdates({ updater: await loadAutoUpdater(), isPackaged: true, autoInstall: autoUpdates(), notify: (e) => void onUpdate(e) });
+        updates = startUpdates({
+          updater: await loadAutoUpdater(),
+          isPackaged: true,
+          autoInstall: autoUpdates(),
+          notify: (e) => void onUpdate(e),
+          enabled: () => loadSettings(userData).autoUpdate,
+        });
       } catch (e) {
         log(`updates unavailable: ${(e as Error).stack ?? e}`);
       }
@@ -358,9 +486,8 @@ if (!app.requestSingleInstanceLock()) {
     e.preventDefault();
     void (async () => {
       try {
+        // the server process closes the project and its renderers before it exits
         await stopServer();
-        const { closeRenderers } = await import('@lynkmotion/engine');
-        await closeRenderers();
       } catch (err) {
         log(`shutdown: ${(err as Error).stack ?? err}`);
       }

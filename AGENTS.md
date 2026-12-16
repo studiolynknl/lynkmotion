@@ -9,7 +9,7 @@ A project is a folder. `project.json` holds the whole edit: settings, media, tra
 ### The loop
 
 1. **Read.** `get_context` (CLI: `lynk context <dir>`) returns a compact Markdown view: media, tracks and clips with ids and times, the spoken text as sentences with word-id ranges, silences, and the catalogue of presets, templates, fonts and scenes. Pass `words: true` (`--words`) when you need every word id for word-level cuts or caption fixes.
-2. **Plan** the edit against the brief. The [editing playbook](docs/agents/editing-playbook.md) describes what makes a short social video work and gives worked op batches.
+2. **Plan** the edit against the brief. The [editing playbook](docs/agents/editing-playbook.md) describes what makes a short social video work and gives worked op batches. Then announce your plan with `report_progress` (`lynk progress <dir> --steps "Cut|Captions|Export" --current 0`) before your first edit, advance `current` after each step, and finish with `done: true` (`--done`). The person sees these steps in the studio.
 3. **Apply** a batch with `apply_ops` (`lynk ops <dir> '<json>'`). A batch is all or nothing and is one undo step. On failure nothing changes, and the error tells you which op failed (`opIndex`), why (`code`), where (`path`) and how to fix it (`hint`). Read the hint, fix that op, and send the batch again.
 4. **Look.** `render_frame` (`lynk frame`) returns a PNG of one moment, drawn by the same renderer as the export. `render_contact_sheet` (`lynk sheet`) shows the whole edit as a grid of frames with timecodes. Check text placement, safe zones and timing before you export.
 5. **Export** with `export` (`lynk export --preset tiktok`). The result reports size, bitrate and warnings, for example an aspect ratio that does not match the platform.
@@ -26,6 +26,7 @@ If the person has the studio open, your edits show up there live, and they can u
 | `get_reference` | `lynk reference` | look up the schema, every op and its fields, the presets |
 | `apply_ops` | `lynk ops` | change the edit |
 | `undo` / `redo` | `lynk undo` / `lynk redo` | step back or forward one batch |
+| `report_progress` | `lynk progress` | tell the person your steps and which one you are on |
 | `import_media` | `lynk import` | add video, audio or images (analysed on import) |
 | `transcribe` | `lynk transcribe` | get a word-level transcript, or import SRT/VTT/JSON |
 | `render_frame` | `lynk frame` | see one frame |

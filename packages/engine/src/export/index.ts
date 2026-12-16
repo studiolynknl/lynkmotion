@@ -1,10 +1,10 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
-import { frameAt, projectDuration } from '@lynkmotion/core';
+import { frameAt, projectDuration, type Project } from '@lynkmotion/core';
 import { cleanEvalError, renderPages, withRenderSession } from '../browser.ts';
-import { ffmpeg, FFMPEG, parseFfmpegTime } from '../ffmpeg.ts';
+import { encoderFor, ffmpeg, FFMPEG, parseFfmpegTime, type H264Encoder } from '../ffmpeg.ts';
 import type { RenderRoutes } from '../http/render-routes.ts';
 import type { ProjectStore } from '../store.ts';
 import { loudnormFilter, measureForLoudnorm, mixAudio } from './audio.ts';
@@ -25,6 +25,10 @@ export interface ExportResult {
   preset: string;
   warnings: string[];
   settings: EncodeSettings;
+  /** The H.264 encoder that made the video. */
+  encoder: H264Encoder;
+  /** Why the platform's encoder was not used, when it failed and libx264 took over. */
+  encoderFallback?: string;
 }
 
 /**
@@ -33,35 +37,165 @@ export interface ExportResult {
  * frames, so output options alone would convert untagged frames as BT.601 and drop the tags.
  */
 const BT709_FRAMES = 'setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv';
+const BT709_TAGS = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'];
 
 function slug(s: string) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'video';
 }
 
+/** VideoToolbox's target bitrate as a share of the quality level's cap: keeps Mac files close to x264 CRF sizes. */
+const VIDEOTOOLBOX_TARGET_SHARE = 0.65;
+
 /**
- * Stream raw I420 frames (BT.709 limited range, converted in the render page)
- * into a lossless intermediate in the final pixel format.
+ * Video options of the final encode. Both encoders make High profile yuv420p with a keyframe every
+ * 2 s and BT.709 limited-range tags. libx264 encodes at the quality level's CRF under its bitrate
+ * cap; VideoToolbox has no CRF, so it gets a share of that bitrate as its target, the bitrate as its
+ * cap, and may use Apple's software encoder where the hardware cannot start (`-allow_sw 1`).
+ * Two-pass target-size encodes add their bitrate per pass.
  */
-function startIntermediate(file: string, s: EncodeSettings) {
-  const proc = spawn(FFMPEG, [
-    '-hide_banner', '-nostdin', '-v', 'error', '-y',
-    '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', `${s.width}x${s.height}`, '-r', String(s.fps), '-i', 'pipe:0',
-    '-vf', BT709_FRAMES, '-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0',
-    '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', file,
-  ]);
-  let err = '';
-  proc.stderr.on('data', (d) => { err += d.toString(); });
-  const done = new Promise<void>((resolve, reject) => {
-    proc.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`frame encoder failed: ${err.trim().split('\n').slice(-3).join(' ')}`))));
-    proc.on('error', reject);
-  });
-  done.catch(() => undefined);
-  return { proc, done };
+export function videoEncoderArgs(s: EncodeSettings, encoder: H264Encoder): string[] {
+  const gop = ['-g', String(Math.round(s.fps * 2))];
+  if (encoder === 'h264_videotoolbox') {
+    return ['-c:v', 'h264_videotoolbox', '-allow_sw', '1', '-profile:v', 'high', '-pix_fmt', 'yuv420p', ...gop,
+      '-b:v', `${Math.round(s.maxrateKbps * VIDEOTOOLBOX_TARGET_SHARE)}k`, '-maxrate', `${s.maxrateKbps}k`, '-bufsize', `${s.bufsizeKbps}k`, ...BT709_TAGS];
+  }
+  const x264 = ['-c:v', 'libx264', '-preset', s.x264Preset, '-profile:v', 'high', '-pix_fmt', 'yuv420p', ...gop,
+    '-keyint_min', String(Math.round(s.fps)), '-bf', '3', ...BT709_TAGS];
+  return s.targetVideoKbps ? x264 : [...x264, '-crf', String(s.crf), '-maxrate', `${s.maxrateKbps}k`, '-bufsize', `${s.bufsizeKbps}k`];
+}
+
+/** A video encoder failed (rather than the render): another encoder may still succeed. */
+class EncoderFailure extends Error {}
+
+/** An FFmpeg process that takes raw I420 frames (BT.709 limited range, converted in the render page) on stdin. */
+class FrameEncoder {
+  readonly proc: ChildProcessWithoutNullStreams;
+  readonly done: Promise<void>;
+  failed: Error | null = null;
+  exited = false;
+  killed = false;
+  /** Rejects the write that waits for 'drain', when FFmpeg exits instead. */
+  private waiting: (() => void) | null = null;
+
+  constructor(args: string[], readonly label: string) {
+    this.proc = spawn(FFMPEG, ['-hide_banner', '-nostdin', '-v', 'error', '-y', ...args]);
+    // EPIPE once FFmpeg has exited; the failure is reported through `done`
+    this.proc.stdin.on('error', () => undefined);
+    let err = '';
+    this.proc.stderr.on('data', (d: Buffer) => { err = (err + d.toString()).slice(-8000); });
+    this.done = new Promise<void>((resolve, reject) => {
+      this.proc.on('close', (code, signal) => {
+        this.exited = true;
+        if (code !== 0) {
+          const tail = err.trim().split('\n').slice(-3).join(' ');
+          this.failed ??= new Error(`${label} failed (${signal ?? `exit ${code}`})${tail ? `: ${tail}` : ''}`);
+        }
+        this.waiting?.();
+        if (this.failed) reject(this.failed);
+        else resolve();
+      });
+      this.proc.on('error', (e) => {
+        this.exited = true;
+        this.failed ??= new Error(`${label} did not start: ${e.message}`);
+        this.waiting?.();
+        reject(this.failed);
+      });
+    });
+    this.done.catch(() => undefined);
+  }
+
+  /** Write one frame; waits while FFmpeg is behind, and throws once it has failed. */
+  async write(data: Buffer) {
+    if (this.exited) throw this.stopped();
+    if (this.proc.stdin.write(data)) return;
+    await new Promise<void>((resolve, reject) => {
+      const drained = () => { this.waiting = null; resolve(); };
+      this.waiting = () => { this.proc.stdin.off('drain', drained); this.waiting = null; reject(this.stopped()); };
+      this.proc.stdin.once('drain', drained);
+    });
+  }
+
+  private stopped() {
+    return this.failed ?? new Error(`${this.label} stopped before the last frame`);
+  }
+
+  async finish() {
+    this.proc.stdin.end();
+    await this.done;
+  }
+
+  kill() {
+    if (this.exited) return;
+    this.killed = true;
+    this.proc.kill('SIGKILL');
+  }
+}
+
+interface Chunk { first: number; count: number; file: string; job: string }
+
+/**
+ * Render frames [chunk.first, +count) of every chunk in its own render page, in parallel, and
+ * stream each chunk's frames in order into its own encoder. On any failure every encoder is
+ * killed and every page has stopped before this throws; a failed encoder throws EncoderFailure.
+ */
+async function renderChunks(
+  store: ProjectStore, project: Project, s: EncodeSettings, start: number, chunks: Chunk[],
+  encoderArgs: (c: Chunk) => string[], label: string, onFrame: () => void,
+  existing?: { routes: RenderRoutes; baseUrl: string },
+) {
+  await withRenderSession(store, async (session) => {
+    const pages = await renderPages(session, chunks.length);
+    const encoders = chunks.map((c) => new FrameEncoder(encoderArgs(c), label));
+    let firstError: unknown = null;
+    const stop = (e: unknown) => {
+      if (firstError) return;
+      firstError = e;
+      for (const enc of encoders) enc.kill();
+    };
+    try {
+      await Promise.allSettled(chunks.map(async (c, k) => {
+        const enc = encoders[k];
+        let next = c.first;
+        session.routes.jobs.set(c.job, {
+          project,
+          write: async (n, data) => {
+            if (n !== next) throw new Error(`frame ${n} out of order (expected ${next})`);
+            if (data.length !== s.width * s.height * 1.5) throw new Error(`frame ${n} has ${data.length} bytes`);
+            await enc.write(data);
+            next++;
+            onFrame();
+          },
+        });
+        try {
+          await pages[k].evaluate(
+            ([j, w, h, fps, t0, first, count]) => (window as unknown as { lynk: { exportFrames: (...a: unknown[]) => Promise<number> } }).lynk.exportFrames(j, w, h, fps, t0, first, count),
+            [c.job, s.width, s.height, s.fps, start, c.first, c.count] as const,
+          );
+          await enc.finish();
+        } catch (e) {
+          stop(enc.failed && !enc.killed ? enc.failed : cleanEvalError(e));
+          throw e;
+        }
+      }));
+      // wait until the encoders have exited: Windows cannot delete files they still hold open
+      await Promise.allSettled(encoders.map((enc) => enc.done));
+    } finally {
+      for (const c of chunks) session.routes.jobs.delete(c.job);
+      session.routes.frames.closeAll();
+    }
+    if (firstError) {
+      const broken = encoders.find((enc) => enc.failed && !enc.killed);
+      if (broken) throw new EncoderFailure(broken.failed!.message);
+      throw firstError;
+    }
+  }, existing);
 }
 
 /**
- * Export the project: FFmpeg audio mix → headless Chromium renders every frame
- * with the editor's compositor → lossless intermediate → final libx264 encode.
+ * Export the project: FFmpeg audio mix, then headless Chromium renders every frame with the
+ * editor's compositor, in parallel chunks that stream straight into the final video encoder;
+ * the chunks are joined without re-encoding and muxed with the audio. Target-size exports
+ * keep libx264 two-pass, which reads the frames twice, from a lossless intermediate.
  */
 export async function exportProject(
   store: ProjectStore,
@@ -91,84 +225,64 @@ export async function exportProject(
     const loud = hasAudio && opts.normalize !== false ? await measureForLoudnorm(wav, s.loudnessTarget) : null;
     onProgress({ stage: 'audio', progress: 1 });
 
-    // 2. video frames: N render pages each stream a contiguous chunk into its own lossless segment
+    // 2. video: N render pages each stream a contiguous chunk into its own encoder
+    const twoPass = !!s.targetVideoKbps;
+    let encoder: H264Encoder = twoPass ? 'libx264' : opts.encoder ?? await encoderFor();
+    let encoderFallback: string | undefined;
     const workers = workerCount(opts.workers, frames, s.fps);
-    const chunks = Array.from({ length: workers }, (_, k) => {
+    const chunks: Chunk[] = Array.from({ length: workers }, (_, k) => {
       const first = Math.floor((frames * k) / workers);
-      return { first, count: Math.floor((frames * (k + 1)) / workers) - first, file: join(tmp, `frames-${k}.mkv`), job: `${job}-${k}` };
+      return { first, count: Math.floor((frames * (k + 1)) / workers) - first, file: join(tmp, twoPass ? `frames-${k}.mkv` : `video-${k}.mp4`), job: `${job}-${k}` };
     });
-    let rendered = 0;
-    await withRenderSession(store, async (session) => {
-      const pages = await renderPages(session, workers);
-      const encoders = chunks.map((c) => startIntermediate(c.file, s));
-      try {
-        await Promise.all(chunks.map(async (c, k) => {
-          const enc = encoders[k];
-          let next = c.first;
-          session.routes.jobs.set(c.job, {
-            project,
-            write: async (n, data) => {
-              if (n !== next) throw new Error(`frame ${n} out of order (expected ${next})`);
-              if (data.length !== s.width * s.height * 1.5) throw new Error(`frame ${n} has ${data.length} bytes`);
-              if (!enc.proc.stdin.write(data)) await new Promise<void>((r) => enc.proc.stdin.once('drain', r));
-              next++;
-              rendered++;
-              if (rendered % 5 === 0 || rendered === frames) onProgress({ stage: 'render', progress: rendered / frames });
-            },
-          });
-          try {
-            await pages[k].evaluate(
-              ([j, w, h, fps, start, first, count]) => (window as unknown as { lynk: { exportFrames: (...a: unknown[]) => Promise<number> } }).lynk.exportFrames(j, w, h, fps, start, first, count),
-              [c.job, s.width, s.height, s.fps, range.start, c.first, c.count] as const,
-            );
-          } catch (e) {
-            throw cleanEvalError(e);
-          }
-          enc.proc.stdin.end();
-          await enc.done;
-        }));
-      } catch (e) {
-        for (const enc of encoders) enc.proc.kill('SIGKILL');
-        // wait until the encoders have exited: Windows cannot delete files they still hold open
-        await Promise.allSettled(encoders.map((enc) => enc.done));
-        throw e;
-      } finally {
-        for (const c of chunks) session.routes.jobs.delete(c.job);
-        session.routes.frames.closeAll();
-      }
-    }, existing);
+    const rawIn = ['-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', `${s.width}x${s.height}`, '-r', String(s.fps), '-i', 'pipe:0', '-vf', BT709_FRAMES];
+    const render = async (enc: H264Encoder) => {
+      let rendered = 0;
+      const args = (c: Chunk) => twoPass
+        ? [...rawIn, '-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0', ...BT709_TAGS, c.file]
+        : [...rawIn, ...videoEncoderArgs(s, enc), '-an', '-f', 'mp4', c.file];
+      await renderChunks(store, project, s, range.start, chunks, args, twoPass ? 'frame encoder' : `video encoder (${enc})`, () => {
+        rendered++;
+        if (rendered % 5 === 0 || rendered === frames) onProgress({ stage: 'render', progress: rendered / frames });
+      }, existing);
+    };
+    try {
+      await render(encoder);
+    } catch (e) {
+      if (encoder === 'libx264' || !(e instanceof EncoderFailure)) throw e;
+      encoderFallback = `${e.message.slice(0, 300)}; encoded with libx264 instead`;
+      console.warn(`[lynk] export: ${encoderFallback}`);
+      encoder = 'libx264';
+      onProgress({ stage: 'render', progress: 0, message: 'libx264' });
+      await render(encoder);
+    }
     const list = join(tmp, 'frames.txt');
     await writeFile(list, chunks.map((c) => `file '${c.file.replace(/'/g, "'\\''")}'`).join('\n') + '\n');
     const videoIn = ['-f', 'concat', '-safe', '0', '-i', list];
 
-    // 3. final encode
+    // 3. final encode (two-pass) or mux
     const audioIn = hasAudio ? ['-i', wav] : ['-f', 'lavfi', '-t', exactDuration.toFixed(6), '-i', 'anullsrc=r=48000:cl=stereo'];
-    const audioFilter = loud ? ['-af', loudnormFilter(loud, s.loudnessTarget)] : [];
-    const common = [
-      '-vf', BT709_FRAMES, '-c:v', 'libx264', '-preset', s.x264Preset, '-profile:v', 'high', '-pix_fmt', 'yuv420p',
-      '-g', String(Math.round(s.fps * 2)), '-keyint_min', String(Math.round(s.fps)), '-bf', '3',
-      '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
-    ];
+    const audioOut = [...(loud ? ['-af', loudnormFilter(loud, s.loudnessTarget)] : []), '-c:a', 'aac', '-b:a', `${s.audioKbps}k`, '-ar', '48000', '-ac', '2'];
     const onEnc = (pass: number, passes: number) => (chunk: string) => {
       const t = parseFfmpegTime(chunk);
       if (t !== undefined) onProgress({ stage: 'encode', progress: Math.min(1, ((pass - 1) + t / exactDuration) / passes) });
     };
     onProgress({ stage: 'encode', progress: 0 });
-    if (s.targetVideoKbps) {
+    if (twoPass) {
+      const common = ['-vf', BT709_FRAMES, ...videoEncoderArgs(s, 'libx264')];
       const log = join(tmp, 'x264pass');
       await ffmpeg(['-y', ...videoIn, ...common, '-b:v', `${s.targetVideoKbps}k`, '-pass', '1', '-passlogfile', log, '-an', '-f', 'null', '-'], { onStderr: onEnc(1, 2) });
       await ffmpeg(['-y', ...videoIn, ...audioIn, '-map', '0:v:0', '-map', '1:a:0', ...common,
-        '-b:v', `${s.targetVideoKbps}k`, '-maxrate', `${Math.round(s.targetVideoKbps * 1.5)}k`, '-bufsize', `${s.targetVideoKbps * 2}k`, '-pass', '2', '-passlogfile', log,
-        ...audioFilter, '-c:a', 'aac', '-b:a', `${s.audioKbps}k`, '-ar', '48000', '-ac', '2', '-t', exactDuration.toFixed(6), '-movflags', '+faststart', out], { onStderr: onEnc(2, 2) });
+        '-b:v', `${s.targetVideoKbps}k`, '-maxrate', `${Math.round(s.targetVideoKbps! * 1.5)}k`, '-bufsize', `${s.targetVideoKbps! * 2}k`, '-pass', '2', '-passlogfile', log,
+        ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', out], { onStderr: onEnc(2, 2) });
     } else {
-      await ffmpeg(['-y', ...videoIn, ...audioIn, '-map', '0:v:0', '-map', '1:a:0', ...common,
-        '-crf', String(s.crf), '-maxrate', `${s.maxrateKbps}k`, '-bufsize', `${s.bufsizeKbps}k`,
-        ...audioFilter, '-c:a', 'aac', '-b:a', `${s.audioKbps}k`, '-ar', '48000', '-ac', '2', '-t', exactDuration.toFixed(6), '-movflags', '+faststart', out], { onStderr: onEnc(1, 1) });
+      // the chunks were encoded with the same settings: join them as they are
+      await ffmpeg(['-y', ...videoIn, ...audioIn, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy',
+        ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', out], { onStderr: onEnc(1, 1) });
     }
     const size = (await stat(out)).size;
     const result: ExportResult = {
       file: out, size, duration: exactDuration, bitrateKbps: Math.round((size * 8) / 1000 / exactDuration), width: s.width, height: s.height, fps: s.fps,
-      preset: s.preset, warnings: s.warnings, settings: s,
+      preset: s.preset, warnings: s.warnings, settings: s, encoder, ...(encoderFallback ? { encoderFallback } : {}),
     };
     if (PLATFORM_LIMIT(s.preset) && size / 1024 / 1024 > PLATFORM_LIMIT(s.preset)!) result.warnings.push(`File is ${(size / 1048576).toFixed(1)} MB, above the ${PLATFORM_LIMIT(s.preset)} MB limit.`);
     onProgress({ stage: 'done', progress: 1 });

@@ -147,6 +147,18 @@ function checkSelfContained(binary) {
   if (foreign.length) throw new Error(`${binary} links to libraries that are not part of macOS: ${foreign.join(', ')}`);
 }
 
+/**
+ * Exports on a Mac encode with h264_videotoolbox. --disable-autodetect turns VideoToolbox off unless
+ * it is enabled by name, and configure drops it quietly when the SDK lacks what it needs, so check
+ * the configured build. Read from the configure output, not by running the binary, so this also
+ * holds for a build made for another architecture.
+ */
+function checkVideoToolbox(ffSource) {
+  const config = ['config_components.h', 'config.h'].map((f) => join(ffSource, f)).filter((f) => existsSync(f)).map((f) => readFileSync(f, 'utf8')).join('\n');
+  if (!/^#define CONFIG_H264_VIDEOTOOLBOX_ENCODER 1$/m.test(config)) throw new Error('FFmpeg was configured without the h264_videotoolbox encoder: check --enable-videotoolbox and the macOS SDK');
+  console.log('FFmpeg: h264_videotoolbox encoder enabled');
+}
+
 async function fetchMac() {
   if (process.arch !== 'x64') throw new Error('The macOS tools are built for Intel (x86_64), the architecture of the Mac app: run on an Intel Mac.');
   rmSync(tools, { recursive: true, force: true });
@@ -182,6 +194,7 @@ async function fetchMac() {
     '--disable-doc', '--disable-ffplay', '--disable-debug',
   ], ff, env);
   run('make', [`-j${jobs}`], ff, env);
+  checkVideoToolbox(ff);
   mkdirSync(join(tools, 'ffmpeg'), { recursive: true });
   for (const f of ['ffmpeg', 'ffprobe']) {
     cpSync(join(ff, f), join(tools, 'ffmpeg', f));

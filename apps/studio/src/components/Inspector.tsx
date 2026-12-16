@@ -1,31 +1,52 @@
+import { memo } from 'react';
 import {
   ANIMATION_PRESETS, CAPTION_STYLE_PRESETS, clipEnd, FONT_FAMILIES, interpolateKeyframes, TEXT_STYLE_PRESETS, TRANSITION_TYPES, toTimecode,
   type AnimatableProperty, type Clip,
 } from '@lynkmotion/core';
 import { resolveTextStyle } from '@lynkmotion/renderer';
-import { selectedClip, useStudio } from '../lib/store.ts';
-import { strings } from '../strings.ts';
+import { playhead } from '../lib/playhead.ts';
+import { selectedClip, usePlayheadTime, usePlayheadValue, useStudio } from '../lib/store.ts';
+import { useStrings } from '../strings/index.ts';
 import { ColorField, KeyframeButton, NumberField, Row, Section, Select, TextField, Toggle } from './fields.tsx';
 import { Icon } from './Icon.tsx';
 import { clipLabel } from './Timeline.tsx';
 import { FramingButtons, LayoutButtons, LayoutSection, trackUnderPlayhead } from './LayoutSection.tsx';
 
-const S = strings.inspector;
 const presetsOfKind = (kind: string) => Object.entries(ANIMATION_PRESETS).filter(([, p]) => p.kind === kind).map(([n]) => n);
 
+/**
+ * While playing, the values shown at the playhead (keyframed numbers, the caption word) update this many
+ * times per second. Edits and clicks always use the playhead at the moment of the action.
+ */
+const PLAYING_HZ = 10;
+
+/** Clip-local time at timeline time t, inside the clip. */
+const localAt = (clip: Clip, t: number) => Math.min(Math.max(0, t - clip.start), clip.duration);
+
+/** The properties of `clip` with a keyframe at timeline time t (within half a frame), as "x,opacity". */
+function keyedAt(clip: Clip | null, t: number, fps: number): string {
+  if (!clip || !('keyframes' in clip)) return '';
+  const local = localAt(clip, t);
+  return Object.entries(clip.keyframes ?? {}).filter(([, kfs]) => kfs?.some((k) => Math.abs(k.t - local) < 0.5 / fps)).map(([p]) => p).join(',');
+}
+
 export function Inspector() {
+  const s = useStrings(); const S = s.inspector;
   const project = useStudio((s) => s.project)!;
   const selection = useStudio((s) => s.selection);
-  const time = useStudio((s) => s.time);
+  const time = usePlayheadTime(PLAYING_HZ);
   const apply = useStudio((s) => s.apply);
   const sel = selectedClip({ project, selection });
+  // Which diamonds show "a keyframe here": checked on every playhead change, renders only when it changes,
+  // so it stays exact while playing.
+  const keyedHere = usePlayheadValue((t) => keyedAt(sel?.clip ?? null, t, project.settings.fps), 0);
   if (!sel) {
     // Layout still works without a single selection: on the selected media clips, or on the track under the playhead.
     const media = project.tracks.flatMap((t) => t.clips).filter((c) => selection.includes(c.id) && (c.type === 'video' || c.type === 'image')).map((c) => c.id);
     const track = selection.length ? undefined : trackUnderPlayhead(project, time);
     return (
       <div className="inspector">
-        <div className="panel-empty">{selection.length > 1 ? `${selection.length} clips selected` : S.empty}</div>
+        <div className="panel-empty">{selection.length > 1 ? S.clipsSelected(selection.length) : S.empty}</div>
         {media.length > 0 && <Section title={S.layout}><LayoutButtons target={{ ids: media }} /></Section>}
         {track && (
           <Section title={S.layout} right={<span className="hint">{S.layoutTrack(track.name)}</span>}>
@@ -39,16 +60,19 @@ export function Inspector() {
   const fps = project.settings.fps;
   const { width: W, height: H } = project.settings;
   const update = (set: Record<string, unknown>) => apply([{ op: 'clip.update', id: clip.id, set }]);
-  const local = Math.min(Math.max(0, time - clip.start), clip.duration);
-  const inside = time >= clip.start - 1e-6 && time <= clipEnd(clip) + 1e-6;
+  const local = localAt(clip, time);
+  const insideAt = (t: number) => t >= clip.start - 1e-6 && t <= clipEnd(clip) + 1e-6;
+  const inside = insideAt(time);
+  const keyed = new Set(keyedHere ? keyedHere.split(',') : []);
 
   // Keyframed numeric property: value at the playhead, plus a diamond to toggle a key there.
   const kfProp = (prop: AnimatableProperty, base: number, opts: { step?: number; min?: number; max?: number; precision?: number; suffix?: string } = {}) => {
     const kfs = 'keyframes' in clip ? clip.keyframes?.[prop] ?? [] : [];
-    const v = kfs.length ? interpolateKeyframes(kfs, local) ?? base : base;
-    const at = kfs.find((k) => Math.abs(k.t - local) < 0.5 / fps);
+    const valueAt = (l: number) => (kfs.length ? interpolateKeyframes(kfs, l) ?? base : base);
+    const v = valueAt(local);
     const commit = (nv: number) => {
-      if (kfs.length || at) void apply([{ op: 'keyframe.set', clipId: clip.id, property: prop, t: +local.toFixed(4), value: nv }]);
+      const l = localAt(clip, playhead.get());
+      if (kfs.length) void apply([{ op: 'keyframe.set', clipId: clip.id, property: prop, t: +l.toFixed(4), value: nv }]);
       else if (prop === 'opacity') void update({ opacity: nv });
       else if (['brightness', 'contrast', 'saturate', 'blur'].includes(prop)) void update({ filters: { [prop]: nv } });
       else if (prop === 'width' || prop === 'height') void update({ [prop]: nv });
@@ -58,9 +82,12 @@ export function Inspector() {
       <span className="kf-field">
         <NumberField value={v} onCommit={commit} {...opts} testId={`insp-${prop}`} />
         {'keyframes' in clip && (
-          <KeyframeButton active={!!at} has={kfs.length > 0} onClick={() => {
-            if (!inside) return;
-            void apply([at ? { op: 'keyframe.remove', clipId: clip.id, property: prop, t: at.t } : { op: 'keyframe.set', clipId: clip.id, property: prop, t: +local.toFixed(4), value: v }]);
+          <KeyframeButton active={keyed.has(prop)} has={kfs.length > 0} onClick={() => {
+            const t = playhead.get();
+            if (!insideAt(t)) return;
+            const l = localAt(clip, t);
+            const at = kfs.find((k) => Math.abs(k.t - l) < 0.5 / fps);
+            void apply([at ? { op: 'keyframe.remove', clipId: clip.id, property: prop, t: at.t } : { op: 'keyframe.set', clipId: clip.id, property: prop, t: +l.toFixed(4), value: valueAt(l) }]);
           }} />
         )}
       </span>
@@ -108,7 +135,7 @@ export function Inspector() {
           <>
             <Row label={S.captionMode}><Select value={r.mode} options={['subtitle', 'karaoke', 'wordPop', 'highlight', 'oneWord'] as const} onChange={(v) => setStyle({ mode: v })} /></Row>
             <Row label={S.activeColor} wide><ColorField value={r.activeColor} onChange={(v) => setStyle({ activeColor: v })} /></Row>
-            <Row label={strings.captions.words}><NumberField value={r.maxWordsPerPage} min={1} max={20} step={1} precision={0} onCommit={(v) => setStyle({ maxWordsPerPage: v })} /></Row>
+            <Row label={s.captions.words}><NumberField value={r.maxWordsPerPage} min={1} max={20} step={1} precision={0} onCommit={(v) => setStyle({ maxWordsPerPage: v })} /></Row>
           </>
         )}
       </Section>
@@ -117,16 +144,18 @@ export function Inspector() {
 
   return (
     <div className="inspector" data-testid="inspector">
-      <div className="insp-title">
-        <span className={`type-dot type-${clip.type}`} />
-        <span className="insp-name">{clipLabel(project, clip)}</span>
-        <span className="mono dim id" title={S.clipId}>{clip.id}</span>
-      </div>
+      <header className="insp-head">
+        <div className="insp-name">{clipLabel(project, clip)}</div>
+        <div className="insp-sub">
+          <span>{S.selectedOnTimeline}</span>
+          <span className="insp-id tabular" title={S.clipId}>{clip.id}</span>
+        </div>
+      </header>
 
       <Section title={S.timing}>
         <Row label={S.start}><NumberField value={clip.start} min={0} step={1 / fps} precision={3} suffix="s" testId="insp-start" onCommit={(v) => void apply([{ op: 'clip.move', id: clip.id, start: v }])} /></Row>
         <Row label={S.duration}><NumberField value={clip.duration} min={1 / fps} step={1 / fps} precision={3} suffix="s" testId="insp-duration" onCommit={(v) => void apply([{ op: 'clip.trim', id: clip.id, end: clip.start + v }])} /></Row>
-        <Row label={S.end} wide><span className="mono dim">{toTimecode(clip.start, fps)} → {toTimecode(clipEnd(clip), fps)}</span></Row>
+        <Row label={S.end} wide><span className="tabular dim">{toTimecode(clip.start, fps)} → {toTimecode(clipEnd(clip), fps)}</span></Row>
       </Section>
 
       {(clip.type === 'video' || clip.type === 'image') && <LayoutSection clip={clip} ids={[clip.id]} />}
@@ -146,7 +175,7 @@ export function Inspector() {
           <Row label={S.scale}>{kfProp('scale', clip.transform.scale, { step: 0.01, min: 0, precision: 2 })}</Row>
           <Row label={S.rotation}>{kfProp('rotation', clip.transform.rotation, { step: 1, precision: 1, suffix: '°' })}</Row>
           <Row label={S.opacity}>{kfProp('opacity', clip.opacity, { step: 0.01, min: 0, max: 1, precision: 2 })}</Row>
-          {clip.type !== 'captions' && <FramingButtons clip={clip} time={time} />}
+          {clip.type !== 'captions' && <FramingButtons clip={clip} />}
         </Section>
       )}
 
@@ -173,7 +202,7 @@ export function Inspector() {
         <Section title={S.scene}>
           <Row label={S.scene} wide><TextField value={clip.scene} onCommit={(v) => void update({ scene: v })} /></Row>
           <Row label={S.params} wide>
-            <TextField multiline value={JSON.stringify(clip.params ?? {}, null, 1)} onCommit={(v) => { try { void update({ params: JSON.parse(v) }); } catch { useStudio.setState({ error: { message: 'Parameters must be JSON', at: Date.now() } }); } }} />
+            <TextField multiline value={JSON.stringify(clip.params ?? {}, null, 1)} onCommit={(v) => { try { void update({ params: JSON.parse(v) }); } catch { useStudio.setState({ error: { message: S.paramsInvalid, at: Date.now() } }); } }} />
           </Row>
         </Section>
       )}
@@ -214,31 +243,49 @@ export function Inspector() {
       )}
 
       <div className="insp-actions">
-        <button className="btn ghost small" onClick={() => void apply([{ op: 'clip.duplicate', id: clip.id }])}><Icon name="copy" size={14} /> {S.duplicate}</button>
-        <button className="btn danger small" onClick={() => void apply([{ op: 'clip.remove', id: clip.id, ripple: useStudio.getState().ripple }])}><Icon name="trash" size={14} /> {S.delete}</button>
+        <button type="button" className="btn ghost small" onClick={() => void apply([{ op: 'clip.duplicate', id: clip.id }])}><Icon name="copy" size={18} /> {S.duplicate}</button>
+        <button type="button" className="btn ghost small dim-btn" onClick={() => void apply([{ op: 'clip.remove', id: clip.id, ripple: useStudio.getState().ripple }])}><Icon name="trash" size={18} /> {S.delete}</button>
       </div>
     </div>
   );
 }
 
-/** Caption words, editable in place (for typos the transcription got wrong). */
-function CaptionWords({ clipId }: { clipId: string }) {
+/**
+ * Caption words, editable in place (for typos the transcription got wrong). Memoized, and so is each
+ * word: the inspector following the playhead does not render them, and the highlight moving on renders
+ * only the words it moves between.
+ */
+const CaptionWords = memo(function CaptionWords({ clipId }: { clipId: string }) {
+  const s = useStrings(); const S = s.inspector;
   const project = useStudio((s) => s.project)!;
-  const time = useStudio((s) => s.time);
-  const apply = useStudio((s) => s.apply);
   const clip = project.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+  const words = clip?.type === 'captions' ? clip.words : null;
+  const start = clip?.start ?? 0;
+  // Indices of the words under the playhead, as "3" or "3,4".
+  const activeKey = usePlayheadValue((t) => {
+    if (!words) return '';
+    const local = t - start;
+    let key = '';
+    for (let i = 0; i < words.length; i++) if (local >= words[i].start && local < words[i].end) key += (key ? ',' : '') + i;
+    return key;
+  }, PLAYING_HZ);
   if (!clip || clip.type !== 'captions') return null;
-  const local = time - clip.start;
+  const active = new Set(activeKey ? activeKey.split(',').map(Number) : []);
   return (
     <Section title={S.captionWords}>
       <div className="caption-words wide" data-testid="caption-words">
         {clip.words.map((w, i) => (
-          <span key={`${i}-${w.start}`} className={`cw ${local >= w.start && local < w.end ? 'active' : ''}`}
-            onClick={() => useStudio.getState().setTime(clip.start + w.start)}>
-            <TextField value={w.text} testId={`caption-word-${i}`} onCommit={(v) => void apply([{ op: 'captions.editWord', clipId, index: i, text: v }])} />
-          </span>
+          <CaptionWord key={`${i}-${w.start}`} clipId={clipId} index={i} text={w.text} at={clip.start + w.start} active={active.has(i)} />
         ))}
       </div>
     </Section>
   );
-}
+});
+
+const CaptionWord = memo(function CaptionWord({ clipId, index, text, at, active }: { clipId: string; index: number; text: string; at: number; active: boolean }) {
+  return (
+    <span className={`cw ${active ? 'active' : ''}`} onClick={() => useStudio.getState().setTime(at)}>
+      <TextField value={text} testId={`caption-word-${index}`} onCommit={(v) => void useStudio.getState().apply([{ op: 'captions.editWord', clipId, index, text: v }])} />
+    </span>
+  );
+});

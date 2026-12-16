@@ -6,11 +6,11 @@ The code is in `apps/desktop`. The design is in [docs/superpowers/specs/2026-12-
 
 ## Installing on Windows
 
-Download `Lynk-Motion-Setup-<version>.exe` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest) and run it. It installs for the current user, by default in `%LOCALAPPDATA%\Programs\Lynk Motion`, and needs no administrator rights. You can choose another folder during setup.
+Download `Lynk-Motion-Setup-<version>.exe` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest) and run it. It installs for the current user, by default in `%LOCALAPPDATA%/Programs/Lynk Motion`, and needs no administrator rights. You can choose another folder during setup.
 
 The installer is not code-signed yet, so Windows SmartScreen shows "Windows protected your PC" the first time. Click **More info** and then **Run anyway**.
 
-Settings, recent projects, logs and downloaded whisper models live in `%APPDATA%\Lynk Motion`. Uninstalling leaves that folder and your projects alone.
+Settings, recent projects, logs and downloaded whisper models live in `%APPDATA%/Lynk Motion`. Uninstalling leaves that folder and your projects alone.
 
 ## Installing on macOS
 
@@ -30,6 +30,8 @@ On every start the app checks the GitHub releases of this repository. When a new
 
 Only published releases count. Drafts and pre-releases are invisible to the updater.
 
+Switch off **Automatisch bijwerken** (**Update automatically**) in the editor's **Instellingen** (**Settings**) to skip the check on start; **Help → Check for updates** still works. The setting holds for every project.
+
 On macOS this needs a signed app: macOS only installs an update signed by the same developer. A Mac build without a Developer ID (see [Signing the Mac app](#signing-the-mac-app)) still checks on start, but offers to open the releases page instead of downloading. Install the new version by replacing the app in **Applications**; your settings and projects stay.
 
 ## What is in the app
@@ -37,16 +39,16 @@ On macOS this needs a signed app: macOS only installs an update signed by the sa
 On Windows:
 
 ```
-Lynk Motion\
+Lynk Motion/
   Lynk Motion.exe
-  resources\
-    app\dist\         main.mjs (the window), cli.mjs (the lynk command), preload.cjs, welcome.html
-    app\node_modules\ playwright-core and electron-updater
-    studio\           the built studio, also used to render export frames
-    tools\ffmpeg\     ffmpeg.exe, ffprobe.exe, licence and source notes
-    tools\chromium\   chrome-headless-shell
-    tools\whisper\    whisper-cli.exe and its DLLs
-    bin\lynk.cmd      the lynk command for terminals and agents
+  resources/
+    app/dist/          main.mjs (the window), server-process.mjs (the studio server), cli.mjs (the lynk command), preload.cjs, welcome.html
+    app/node_modules/  playwright-core and electron-updater
+    studio/            the built studio, also used to render export frames
+    tools/ffmpeg/      ffmpeg.exe, ffprobe.exe, licence and source notes
+    tools/chromium/    chrome-headless-shell
+    tools/whisper/     whisper-cli.exe and its DLLs
+    bin/lynk.cmd       the lynk command for terminals and agents
 ```
 
 On macOS the same folders sit inside the app bundle, and the tools have no `.exe`:
@@ -58,15 +60,17 @@ Lynk Motion.app/Contents/
   Resources/bin/lynk   the lynk command (a shell script)
 ```
 
-At start the app points the engine at the bundled tools through `LYNK_FFMPEG`, `LYNK_FFPROBE`, `LYNK_CHROMIUM_PATH`, `LYNK_WHISPER_BIN` and `LYNK_STUDIO_DIST`. A variable you set yourself wins, so you can use your own FFmpeg build.
+The studio server for the open project runs in its own process (an Electron utility process started from `server-process.mjs`), not in the window's process, so importing, analysing and exporting never hold up the window. The app points that process at the bundled tools through `LYNK_FFMPEG`, `LYNK_FFPROBE`, `LYNK_CHROMIUM_PATH`, `LYNK_WHISPER_BIN` and `LYNK_STUDIO_DIST`. A variable you set yourself wins, so you can use your own FFmpeg build.
 
-Local transcription uses whisper.cpp. The model is downloaded once, the first time you transcribe, into `%APPDATA%\Lynk Motion\whisper-models` (`LYNK_WHISPER_MODELS`): `base.en` for English and `base` for other languages, about 150 MB each. Pass `--model small` or another whisper.cpp model name to `lynk transcribe` for a different one. The API providers (OpenAI, Deepgram, ElevenLabs) work as described in the README, with their keys set as environment variables.
+Local transcription uses whisper.cpp. The model is downloaded once, the first time you transcribe, into the `whisper-models` folder of the app's data folder (`LYNK_WHISPER_MODELS`; `%APPDATA%/Lynk Motion/whisper-models` on Windows, `~/Library/Application Support/Lynk Motion/whisper-models` on a Mac): `base.en` for English and `base` for other languages, about 150 MB each. Pass `--model small` or another whisper.cpp model name to `lynk transcribe` for a different one. The API providers (OpenAI, Deepgram, ElevenLabs) work as described in the README, with their keys set as environment variables.
 
-Face detection runs offline too. The model and its WebAssembly files ship inside `studio\mediapipe`, and the bundled Chromium runs them on import; no files are downloaded and no frames leave the machine. Set `LYNK_FACES=0` to skip it.
+Files you drop on the studio, or choose with **Media importeren**, are not uploaded to the server process: the app passes their paths, and the server copies them into the project's `media` folder (on APFS a clone, which takes no time and no extra disk space), so the project folder stays complete on its own. At most two files are analysed at once; the others wait their turn.
+
+The preview, filmstrip and waveform of an imported video come first. Face detection follows in the background, so faces show up a little later; an AI agent that reframes on a face waits for them. It runs offline too: the model and its WebAssembly files ship inside `studio/mediapipe`, and the bundled Chromium runs them on the graphics card (Metal on a Mac, Direct3D 11 on Windows), or on the processor when the graphics card cannot. No files are downloaded and no frames leave the machine.
 
 ## Connecting an AI agent
 
-**Help → Connect an AI agent** shows the MCP configuration for this installation and copies it to the clipboard. It looks like this:
+**Help → Connect an AI agent** shows the MCP configuration for this installation. With a project open it opens the editor's **Claude koppelen** dialog (**Connect Claude** in English), which copies the configuration for you; on the start screen a message box shows it and copies it to the clipboard. It looks like this:
 
 ```json
 {
@@ -82,9 +86,9 @@ Face detection runs offline too. The model and its WebAssembly files ship inside
 
 On a Mac the command is `/Applications/Lynk Motion.app/Contents/MacOS/Lynk Motion` and the first argument `/Applications/Lynk Motion.app/Contents/Resources/app/dist/cli.mjs`; the dialog shows the right paths for your installation.
 
-`ELECTRON_RUN_AS_NODE=1` makes the app's executable behave as Node.js, so agents need no separate Node installation. Paste the block into Claude Desktop's configuration, or the equivalent of another MCP client. Add a project folder after `"mcp"` to open that project for the agent, or let the agent pass one per call.
+`ELECTRON_RUN_AS_NODE=1` makes the app's executable behave as Node.js, so agents need no separate Node installation. Paste the block into Claude Desktop's configuration, or the equivalent of another MCP client. Without a folder the agent edits the project that is open in the app; add a project folder after `"mcp"` to always open that project, or let the agent pass one per call.
 
-For terminals, `resources\bin\lynk.cmd` is the full `lynk` CLI. Add the `bin` folder to your `PATH` to type `lynk` anywhere:
+For terminals, `resources/bin/lynk.cmd` is the full `lynk` CLI. Add the `bin` folder to your `PATH` to type `lynk` anywhere:
 
 ```bat
 lynk init "%USERPROFILE%\Videos\my reel" --name "My reel"

@@ -11,6 +11,7 @@
     { "from": "../resources/bin", "to": "bin" }
   ],
   "win": {
+    "icon": "icon-win.png",
     "target": [{ "target": "nsis", "arch": ["x64"] }],
     "artifactName": "Lynk-Motion-Setup-${version}.${ext}"
   },

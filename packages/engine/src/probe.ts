@@ -4,7 +4,6 @@ import type { MediaAsset, MediaProbe } from '@lynkmotion/core';
 import { FFPROBE, run } from './ffmpeg.ts';
 
 export const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.avif', '.tif', '.tiff']);
-export const AUDIO_EXT = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.opus', '.flac', '.aif', '.aiff', '.wma']);
 
 interface FfStream {
   codec_type: string; codec_name?: string; width?: number; height?: number; avg_frame_rate?: string; r_frame_rate?: string;

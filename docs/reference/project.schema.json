@@ -2998,6 +2998,14 @@
             "type": "string",
             "minLength": 1,
             "description": "CSS colour: #rrggbb, #rrggbbaa, rgb()/rgba() or a named colour."
+          },
+          "kind": {
+            "default": "marker",
+            "type": "string",
+            "enum": [
+              "marker",
+              "note"
+            ]
           }
         },
         "required": [

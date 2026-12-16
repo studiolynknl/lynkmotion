@@ -1,4 +1,5 @@
 import type { Project } from '@lynkmotion/core';
+import type { H264Encoder } from '../ffmpeg.ts';
 
 export interface PlatformPreset {
   label: string;
@@ -40,7 +41,13 @@ export interface ExportOptions {
   /** Normalise loudness to −14 LUFS (default true). */
   normalize?: boolean;
   range?: { start: number; end: number };
+  /** libx264 speed preset (default medium). */
   x264Preset?: 'ultrafast' | 'veryfast' | 'faster' | 'fast' | 'medium' | 'slow' | 'slower' | 'veryslow';
+  /**
+   * H.264 encoder (default: `encoderFor(process.platform)`, VideoToolbox on a Mac). Target-size
+   * exports always use libx264 two-pass; a failing VideoToolbox falls back to libx264.
+   */
+  encoder?: H264Encoder;
   /** Parallel render pages (default: CPU cores − 1, max 4; 1 for short clips). */
   workers?: number;
 }
@@ -97,6 +104,6 @@ export function resolveExportSettings(project: Pick<Project, 'settings'>, opts: 
   }
   return {
     preset: name, width, height, fps, crf: q.crf, maxrateKbps, bufsizeKbps: maxrateKbps * 2, targetVideoKbps, audioKbps,
-    x264Preset: opts.x264Preset ?? 'slow', loudnessTarget: -14, warnings,
+    x264Preset: opts.x264Preset ?? 'medium', loudnessTarget: -14, warnings,
   };
 }

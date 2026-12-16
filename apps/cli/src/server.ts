@@ -5,20 +5,22 @@
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, watch, type FSWatcher } from 'node:fs';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
+import type { MediaAsset } from '@lynkmotion/core';
 import {
   ProjectStore, readBody, RenderRoutes, safeJoin, sendFile, sendJson, studioDist,
   type ChangeEvent, type ExportOptions, type ExportResult,
 } from '@lynkmotion/engine';
 import {
-  applyOpsAction, cutoutAction, exportAction, frameAction, presetsAction, providersAction, sheetAction, transcribeAction,
+  applyOpsAction, cutoutAction, exportAction, presetsAction, transcribeAction,
   type RenderHost,
 } from './actions.ts';
+import { clearCurrentProject, writeCurrentProject } from './current.ts';
 
 
 const MAX_UPLOAD = 16 * 1024 ** 3;
@@ -36,7 +38,50 @@ function limitBytes(max: number) {
 export interface StudioServer {
   url: string;
   store: ProjectStore;
+  /**
+   * Import files from this machine by path (the desktop app's drop: no upload). Each is copied (a clone
+   * where the disk can) into media/ and analysed in the same queue as uploads. Resolves once all are in
+   * the project; rejects on the first that cannot be read.
+   */
+  importFiles(paths: string[]): Promise<MediaAsset[]>;
   close(): Promise<void>;
+}
+
+/** Analyses at once: the proxy encode already uses several cores, and faces follow in the background. */
+export const ANALYSIS_CONCURRENCY = 2;
+
+/** Run jobs first come, first served, at most `limit` at a time. */
+export function fifo(limit: number) {
+  const waiting: { go: () => void; drop: (e: Error) => void }[] = [];
+  let running = 0;
+  const next = () => {
+    if (running >= limit) return;
+    const job = waiting.shift();
+    if (job) {
+      running++;
+      job.go();
+    }
+  };
+  return {
+    run<T>(fn: () => Promise<T>): Promise<T> {
+      return new Promise<T>((resolve, reject) => {
+        waiting.push({
+          go: () => {
+            fn().then(resolve, reject).finally(() => {
+              running--;
+              next();
+            });
+          },
+          drop: reject,
+        });
+        next();
+      });
+    },
+    /** Refuse the jobs that have not started. */
+    clear(reason: string) {
+      for (const job of waiting.splice(0)) job.drop(new Error(reason));
+    },
+  };
 }
 
 interface ExportJob { id: string; status: 'running' | 'done' | 'error'; stage: string; progress: number; result?: ExportResult; error?: string }
@@ -69,13 +114,53 @@ async function jsonBody<T>(req: IncomingMessage): Promise<T> {
   }
 }
 
-export async function startStudioServer(opts: { dir: string; port?: number; host?: string }): Promise<StudioServer> {
+/** How an agent starts Lynk Motion: an MCP config to paste into Claude, and the command for a terminal. */
+export interface AgentConfig { config: Record<string, unknown>; command: string }
+
+/**
+ * The `lynk` of this checkout or install, run by the Node that runs this server. `entry` is the script
+ * that started it (the CLI passes its own, which also covers the copy bundled in the desktop app).
+ */
+export function defaultAgentConfig(entry = resolve(import.meta.dirname, '..', 'bin', 'lynk.mjs')): AgentConfig {
+  // the desktop app's bundled CLI runs on the app's own executable in Node mode
+  const env = process.env.ELECTRON_RUN_AS_NODE ? { env: { ELECTRON_RUN_AS_NODE: '1' } } : {};
+  return {
+    config: { mcpServers: { lynkmotion: { command: process.execPath, args: [entry, 'mcp'], ...env } } },
+    command: `"${process.execPath}" "${entry}"`,
+  };
+}
+
+export async function startStudioServer(opts: {
+  dir: string; port?: number; host?: string;
+  /** The MCP config the studio's "Claude koppelen" dialog copies; the desktop app passes its own. */
+  agentConfig?: () => AgentConfig;
+  /**
+   * Where to note the open project for `lynk mcp` without a folder (see current.ts). `lynk studio` and the
+   * desktop app pass it; without it nothing is written.
+   */
+  currentProjectFile?: string;
+}): Promise<StudioServer> {
   const host = opts.host ?? '127.0.0.1';
   const store = await ProjectStore.open(opts.dir);
   store.watch();
   const routes = new RenderRoutes(store);
   const jobs = new Map<string, ExportJob>();
   let renderHost: RenderHost;
+  const analyses = fifo(ANALYSIS_CONCURRENCY);
+
+  /**
+   * Analyse in the queue. A waiting one shows as analysing in the studio right away, as when all ran at
+   * once; only the proxy and the analysis wait their turn (faces follow in the background).
+   */
+  const queueAnalysis = (mediaId: string) => {
+    const withdraw = store.analysisQueued(mediaId);
+    return analyses.run(() => store.analyze(mediaId)).catch((e: Error) => {
+      // its analysis never began (the project closed, or the media was removed before its turn): no
+      // longer analysing, and no faces are coming. Once begun, analyze() reported the end itself.
+      withdraw();
+      throw e;
+    });
+  };
 
   const events = new WebSocketServer({ noServer: true });
   const broadcast = (msg: unknown) => {
@@ -83,8 +168,61 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
     for (const c of events.clients) if (c.readyState === c.OPEN) c.send(data);
   };
 
+  /**
+   * Versions (mtimes) of the scene files in use, as the export loads them. The preview reloads a scene when
+   * its version changes: with an edit, or when an agent rewrites the file and nothing else (the folders of
+   * the files in use are watched, and a 'scenes' event goes out).
+   */
+  let sceneVersions = routes.sceneVersions(store.project);
+  /** The watched folders, each with the names of the scene files in it that are in use. */
+  const sceneWatchers = new Map<string, { watcher: FSWatcher; names: Set<string> }>();
+  let sceneTimer: NodeJS.Timeout | null = null;
+  let sceneCheck: NodeJS.Immediate | null = null;
+  const updateScenes = (announce: boolean) => {
+    const next = routes.sceneVersions(store.project);
+    const changed = JSON.stringify(next) !== JSON.stringify(sceneVersions);
+    sceneVersions = next;
+    const folders = new Map<string, Set<string>>();
+    for (const file of Object.keys(next).map((f) => safeJoin(store.dir, f))) {
+      if (!file) continue;
+      const names = folders.get(dirname(file)) ?? new Set<string>();
+      folders.set(dirname(file), names.add(basename(file)));
+    }
+    for (const [dir, w] of sceneWatchers) if (!folders.has(dir)) { w.watcher.close(); sceneWatchers.delete(dir); }
+    for (const [dir, names] of folders) {
+      const known = sceneWatchers.get(dir);
+      if (known) { known.names = names; continue; }
+      try {
+        const entry: { watcher: FSWatcher; names: Set<string> } = {
+          names,
+          watcher: watch(dir, { persistent: false }, (_event, file) => {
+            // only the scene files: a scene at the project root must not be re-checked for every
+            // project.json write (a platform that names no file: re-checked, it cannot tell)
+            if (file && !entry.names.has(basename(String(file)))) return;
+            if (sceneTimer) clearTimeout(sceneTimer);
+            sceneTimer = setTimeout(() => { sceneTimer = null; updateScenes(true); }, 100);
+          }),
+        };
+        // Windows reports a watched folder that is deleted as an EPERM 'error'; unheard, it would end the
+        // server. Stop watching it: the next re-check watches it again once it is back.
+        entry.watcher.on('error', () => {
+          entry.watcher.close();
+          if (sceneWatchers.get(dir) === entry) sceneWatchers.delete(dir);
+        });
+        sceneWatchers.set(dir, entry);
+      } catch { /* the folder is not there yet: watched from the next edit on */ }
+    }
+    if (changed && announce) broadcast({ type: 'scenes', sceneVersions });
+  };
+  /** Re-check the scene files after an edit has gone out, not on its way (one check for edits in a row). */
+  const recheckScenes = () => {
+    sceneCheck ??= setImmediate(() => { sceneCheck = null; updateScenes(true); });
+  };
+  updateScenes(false);
+
   const state = async () => ({
     project: store.project,
+    sceneVersions,
     transcripts: store.transcripts,
     analysis: store.analysis,
     analyzing: [...store.analyzing],
@@ -92,21 +230,30 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
     canRedo: store.canRedo,
     fonts: (await routes.projectPayload()).fonts,
     jobs: [...jobs.values()],
+    progress: store.progress,
+    progressAt: store.progressAt,
   });
 
   const onChange = (ev: ChangeEvent) => {
     const transcripts: Record<string, unknown> = {};
     for (const id of ev.transcriptsChanged) transcripts[id] = store.transcripts[id] ?? null;
-    broadcast({ type: 'change', kind: ev.kind, source: ev.source, revision: ev.revision, project: ev.project, transcripts, canUndo: store.canUndo, canRedo: store.canRedo });
+    broadcast({ type: 'change', kind: ev.kind, source: ev.source, revision: ev.revision, project: ev.project, transcripts, sceneVersions, canUndo: store.canUndo, canRedo: store.canRedo });
+    // the edit may use other scene files: a 'scenes' event follows when their versions change
+    recheckScenes();
   };
   const onAnalysis = (ev: { mediaId: string; status: string; error?: string }) => {
-    broadcast({ type: 'analysis', ...ev, analysis: ev.status === 'done' ? store.analysis[ev.mediaId] : undefined });
+    broadcast({ type: 'analysis', ...ev, analysis: ev.status === 'done' || ev.status === 'faces' ? store.analysis[ev.mediaId] : undefined });
   };
   store.on('change', onChange);
   store.on('analysis', onAnalysis);
+  const onProgress = (ev: { progress: unknown; at: number }) => broadcast({ type: 'progress', progress: ev.progress, at: ev.at });
+  store.on('progress', onProgress);
 
+  // The e2e tests start the server with LYNK_STUDIO_TEST=1: the hello then offers the page its test hook
+  // (?lynk-test, see the studio's store). Read only here, so no other server ever offers it.
+  const testHooks = process.env.LYNK_STUDIO_TEST === '1';
   events.on('connection', (ws: WebSocket) => {
-    void state().then((s) => ws.send(JSON.stringify({ type: 'hello', ...s })));
+    void state().then((s) => ws.send(JSON.stringify({ type: 'hello', ...s, ...(testHooks ? { testHooks } : {}) })));
   });
 
   async function startExport(options: ExportOptions): Promise<ExportJob> {
@@ -135,7 +282,7 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
     return job;
   }
 
-  async function api(req: IncomingMessage, res: ServerResponse, path: string, url: URL): Promise<boolean> {
+  async function api(req: IncomingMessage, res: ServerResponse, path: string): Promise<boolean> {
     const post = req.method === 'POST';
     if (req.method === 'GET' && path === '/api/state') {
       sendJson(res, 200, await state());
@@ -144,12 +291,14 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
     if (post && path === '/api/ops') {
       const body = await jsonBody<{ ops?: unknown; source?: string }>(req);
       const r = await applyOpsAction(store, body.ops ?? body, body.source ?? 'studio');
-      sendJson(res, r.ok ? 200 : 422, r.ok ? { ...r, project: store.project } : r);
+      // the revision only: the project reaches every client once, in the 'change' broadcast
+      sendJson(res, r.ok ? 200 : 422, r);
       return true;
     }
     if (post && (path === '/api/undo' || path === '/api/redo')) {
       const done = await (path === '/api/undo' ? store.undo('studio') : store.redo('studio'));
-      sendJson(res, 200, { ok: done, project: store.project, canUndo: store.canUndo, canRedo: store.canRedo });
+      // as for ops: the project and canUndo/canRedo reach every client in the 'change' broadcast
+      sendJson(res, 200, { ok: done, revision: store.project.revision });
       return true;
     }
     if (post && path === '/api/import') {
@@ -161,27 +310,23 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
       try {
         // Stream to disk: phone videos are often several GB.
         await pipeline(req, limitBytes(MAX_UPLOAD), createWriteStream(tmp));
-        const asset = await store.importMedia(tmp, { analyze: false, name });
+        // her own import: 'studio', so it never counts as Claude working. The upload is moved into media/, not copied.
+        const asset = await store.importMedia(tmp, { analyze: false, move: true, name, source: 'studio' });
         sendJson(res, 200, { ok: true, asset });
-        store.analyze(asset.id).catch(() => undefined);
+        queueAnalysis(asset.id).catch(() => undefined);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
       return true;
     }
-    if (post && path === '/api/analyze') {
-      const body = await jsonBody<{ mediaId: string }>(req);
-      sendJson(res, 200, { ok: true, analysis: await store.analyze(body.mediaId) });
-      return true;
-    }
     if (post && path === '/api/transcribe') {
       const body = await jsonBody<{ mediaId: string; provider?: string; language?: string; force?: boolean }>(req);
-      sendJson(res, 200, { ok: true, results: await transcribeAction(store, body.mediaId, { provider: body.provider, language: body.language, force: body.force === true }) });
+      sendJson(res, 200, { ok: true, results: await transcribeAction(store, body.mediaId, { provider: body.provider, language: body.language, force: body.force === true, source: 'studio' }) });
       return true;
     }
     if (post && path === '/api/cutout') {
       const body = await jsonBody<{ mediaId: string; provider?: string }>(req);
-      sendJson(res, 200, { ok: true, ...(await cutoutAction(store, body.mediaId, body.provider)) });
+      sendJson(res, 200, { ok: true, ...(await cutoutAction(store, body.mediaId, body.provider, 'studio')) });
       return true;
     }
     if (post && path === '/api/export') {
@@ -189,30 +334,12 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
       sendJson(res, 202, await startExport({ preset: body.preset, quality: body.quality, targetSizeMB: body.targetSizeMB, range: body.range, normalize: body.normalize }));
       return true;
     }
-    const jm = /^\/api\/export\/([a-z0-9]+)$/.exec(path);
-    if (req.method === 'GET' && jm) {
-      const job = jobs.get(jm[1]);
-      sendJson(res, job ? 200 : 404, job ?? { error: 'no such job' });
-      return true;
-    }
     if (req.method === 'GET' && path === '/api/presets') {
       sendJson(res, 200, presetsAction());
       return true;
     }
-    if (req.method === 'GET' && path === '/api/providers') {
-      sendJson(res, 200, await providersAction());
-      return true;
-    }
-    if (req.method === 'GET' && path === '/api/still') {
-      const png = await frameAction(store, Number(url.searchParams.get('t') ?? 0), Number(url.searchParams.get('width') ?? 0) || undefined, renderHost);
-      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
-      res.end(png);
-      return true;
-    }
-    if (req.method === 'GET' && path === '/api/sheet') {
-      const png = await sheetAction(store, { count: Number(url.searchParams.get('count') ?? 12) }, renderHost);
-      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
-      res.end(png);
+    if (req.method === 'GET' && path === '/api/agent-config') {
+      sendJson(res, 200, (opts.agentConfig ?? defaultAgentConfig)());
       return true;
     }
     const wm = /^\/api\/waveform\/([\w-]+)$/.exec(path);
@@ -243,7 +370,7 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
     const path = url.pathname;
     (async () => {
       if (path.startsWith('/api/') || path.startsWith('/cache/')) {
-        if (await api(req, res, path, url)) return;
+        if (await api(req, res, path)) return;
       }
       if (await routes.handle(req, res)) return;
       // Single-page app: unknown non-API paths get the studio.
@@ -276,17 +403,52 @@ export async function startStudioServer(opts: { dir: string; port?: number; host
   const shown = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
   const url = `http://${shown.includes(':') ? `[${shown}]` : shown}:${port}`;
   renderHost = { routes, baseUrl: url };
+  // face detection loads its page from this server
+  store.renderHost = renderHost;
+  store.resumeFaces();
+  // media whose analysis was interrupted (the project closed while it ran or waited its turn, or its
+  // process was killed): analysed now, so its clips get their filmstrip, waveform, silences and scenes
+  let interrupted: string[] = [];
+  try {
+    interrupted = store.interruptedAnalyses();
+  } catch (e) {
+    // the project opens all the same; they are found at the next open
+    console.warn(`[lynk] could not check for interrupted analyses: ${(e as Error).message}`);
+  }
+  for (const id of interrupted) queueAnalysis(id).catch(() => undefined);
+  if (opts.currentProjectFile) writeCurrentProject(opts.currentProjectFile, store.dir);
 
   return {
     url,
     store,
+    async importFiles(paths) {
+      const assets: MediaAsset[] = [];
+      for (const p of paths) {
+        // named as an upload of the same file would be
+        const name = basename(p).replace(/[^\w.-]+/g, '-') || 'upload.bin';
+        const asset = await store.importMedia(p, { analyze: false, name, source: 'studio' });
+        assets.push(asset);
+        queueAnalysis(asset.id).catch(() => undefined);
+      }
+      return assets;
+    },
     async close() {
+      analyses.clear('The project was closed.');
+      if (opts.currentProjectFile) clearCurrentProject(opts.currentProjectFile, store.dir);
       store.off('change', onChange);
       store.off('analysis', onAnalysis);
+      store.off('progress', onProgress);
+      // The project first, before anything that takes time: Ctrl+C stops FFmpeg too, and an analysis
+      // whose FFmpeg exits before the project counts as closed reads as failed, not interrupted, and is
+      // not run again at the next open. Its render pages, faces page and export browsers close with it.
+      const projectClosed = store.close();
+      if (sceneTimer) clearTimeout(sceneTimer);
+      if (sceneCheck) clearImmediate(sceneCheck);
+      for (const w of sceneWatchers.values()) w.watcher.close();
       for (const c of events.clients) c.terminate();
       events.close();
+      await projectClosed;
       routes.dispose();
-      store.close();
       const closed = new Promise<void>((r) => server.close(() => r()));
       server.closeAllConnections();
       await closed;

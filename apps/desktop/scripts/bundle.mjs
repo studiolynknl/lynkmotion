@@ -1,7 +1,9 @@
-// Bundle the desktop app's main process, preload script and CLI into plain JavaScript (dist/).
-// main.mjs and cli.mjs are ES modules (the CLI uses top-level await); preload.cjs is CommonJS.
+// Bundle the desktop app's main process, studio server process, preload script and CLI into plain
+// JavaScript (dist/). main.mjs, server-process.mjs and cli.mjs are ES modules (the CLI and the server
+// process use top-level await); preload.cjs is CommonJS. main forks dist/server-process.mjs as an
+// Electron utility process, so it must sit next to main.mjs.
 // Packages that load their own files at runtime stay external and are installed next to the bundle.
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -25,7 +27,20 @@ const common = {
 };
 
 await build({ ...common, entryPoints: [join(root, 'src', 'main.ts')], outfile: join(dist, 'main.mjs') });
+await build({ ...common, entryPoints: [join(root, 'src', 'server-process.ts')], outfile: join(dist, 'server-process.mjs') });
 await build({ ...common, entryPoints: [join(root, 'src', 'cli.ts')], outfile: join(dist, 'cli.mjs') });
 // sandboxed preload scripts must be CommonJS
 await build({ ...common, format: 'cjs', banner: undefined, entryPoints: [join(root, 'src', 'preload.ts')], outfile: join(dist, 'preload.cjs') });
 copyFileSync(join(root, 'src', 'welcome.html'), join(dist, 'welcome.html'));
+
+// The welcome screen uses the studio's design tokens and the brand fonts, shipped next to it (offline).
+const fontsIn = join(root, '..', '..', 'design', 'lynk-motion', 'fonts');
+mkdirSync(join(dist, 'fonts'), { recursive: true });
+let fonts = 0;
+const tokens = readFileSync(join(root, '..', 'studio', 'src', 'theme', 'tokens.css'), 'utf8').replace(/url\("[^"]*\/fonts\/([^"/]+)"\)/g, (_, file) => {
+  copyFileSync(join(fontsIn, file), join(dist, 'fonts', file));
+  fonts++;
+  return `url("fonts/${file}")`;
+});
+if (!fonts) throw new Error('tokens.css names no fonts: the welcome screen would fall back to system fonts');
+writeFileSync(join(dist, 'tokens.css'), tokens);

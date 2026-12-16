@@ -91,14 +91,14 @@ export const CUTOUT_PROVIDERS: Record<string, CutoutProvider> = { removebg: remo
  * Cut out the subject of a media asset and import the result as a new asset.
  * For green-screen results, `chromaKey` tells you what to put on the clip.
  */
-export async function cutoutMedia(store: ProjectStore, mediaId: string, providerName?: string) {
+export async function cutoutMedia(store: ProjectStore, mediaId: string, providerName?: string, opts: { source?: string } = {}) {
   const asset = store.project.media.find((m) => m.id === mediaId);
   if (!asset) throw new Error(`Media ${mediaId} not found.`);
   const provider = providerName ? CUTOUT_PROVIDERS[providerName] : Object.values(CUTOUT_PROVIDERS).find((p) => p.kinds.includes(asset.kind));
   if (!provider) throw new Error(`No cut-out provider for ${asset.kind}. Options: ${Object.keys(CUTOUT_PROVIDERS).join(', ')}.`);
   if (!provider.kinds.includes(asset.kind)) throw new Error(`${provider.name} handles ${provider.kinds.join('/')} media, not ${asset.kind}.`);
   const out = await provider.cutout(store.mediaPath(asset), store.paths.tmp);
-  const imported = await store.importMedia(out.file, { name: `${asset.name} (cut-out)` });
+  const imported = await store.importMedia(out.file, { name: `${asset.name} (cut-out)`, source: opts.source });
   return {
     asset: imported,
     chromaKey: out.mode === 'greenscreen' ? { color: '#00ff00', similarity: 0.35, smoothness: 0.08, spill: 0.2 } : undefined,

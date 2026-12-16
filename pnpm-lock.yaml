@@ -42,7 +42,7 @@ importers:
         specifier: ^8.18.0
         version: 8.23.2
       zod:
-        specifier: ^4.1.0
+        specifier: ^4.1.12
         version: 4.6.7
     devDependencies:
       '@types/ws':
@@ -54,9 +54,6 @@ importers:
       '@lynkmotion/cli':
         specifier: workspace:*
         version: link:../cli
-      '@lynkmotion/core':
-        specifier: workspace:*
-        version: link:../../packages/core
       '@lynkmotion/engine':
         specifier: workspace:*
         version: link:../../packages/engine
@@ -112,9 +109,6 @@ importers:
       react-dom:
         specifier: ^19.1.0
         version: 19.3.1(react@19.3.1)
-      three:
-        specifier: ^0.180.0
-        version: 0.180.0
       zustand:
         specifier: ^5.0.8
         version: 5.1.0(@types/react@19.3.3)(react@19.3.1)

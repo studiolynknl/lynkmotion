@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
@@ -25,8 +25,12 @@ function mediapipe(): Plugin {
 
 const api = process.env.LYNK_API ?? 'http://127.0.0.1:4310';
 
+const version = (JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as { version: string }).version;
+
 export default defineConfig({
   plugins: [react(), mediapipe()],
+  // the version line in Instellingen (the desktop app reports its own)
+  define: { __LYNK_VERSION__: JSON.stringify(version) },
   build: {
     outDir: 'dist',
     emptyOutDir: true,

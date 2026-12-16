@@ -1,9 +1,9 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ProjectStore, parseDeepgram, parseElevenLabs, parseOpenAI, parseSubtitles, parseTranscriptJson, parseWhisperCppJson,
-  resolveProvider, resolveWhisperModel, toTranscript, transcribeMedia, whisperLocalProvider, removeBgProvider,
+  resolveProvider, resolveWhisperModel, toTranscript, transcribeMedia, whisperLocal, whisperLocalProvider, removeBgProvider,
 } from '../src/index.ts';
 import { speechVideo, tempDir, testMedia } from './fixtures.ts';
 
@@ -114,6 +114,35 @@ describe('whisper models by name', () => {
     expect(readdirSync(dir)).toEqual([]);
     await expect(resolveWhisperModel('../../evil', { dir, fetch: okFetch([]) })).rejects.toThrow(/Unknown whisper model/);
     expect(existsSync(join(dir, 'ggml-base.bin'))).toBe(false);
+  });
+});
+
+describe('local whisper without whisper-cli', () => {
+  const prev = process.env.LYNK_WHISPER_BIN;
+  afterEach(() => { if (prev === undefined) delete process.env.LYNK_WHISPER_BIN; else process.env.LYNK_WHISPER_BIN = prev; });
+
+  it.runIf(process.platform !== 'win32')('falls back to pywhispercpp only when its script is there, and otherwise names whisper.cpp', async () => {
+    delete process.env.LYNK_WHISPER_BIN;
+    const dir = tempDir();
+    // a Python that has every module: it notes each run
+    const runs = join(dir, 'runs.log');
+    const python = join(dir, 'python3');
+    writeFileSync(python, `#!/bin/sh\necho "$@" >> "${runs}"\necho '{"words":[]}'\n`);
+    chmodSync(python, 0o755);
+    // the desktop app's bundle has no scripts/whisper_transcribe.py
+    const bundled = whisperLocal({ script: join(dir, 'scripts', 'whisper_transcribe.py'), python });
+    expect(await bundled.available()).toBe(false);
+    const err = await bundled.transcribe(join(dir, 'a.wav'), { language: 'en' }).then(() => null, (e: Error) => e.message);
+    expect(err).toMatch(/whisper\.cpp/);
+    expect(err).toMatch(/LYNK_WHISPER_BIN/);
+    expect(err).not.toMatch(/pywhispercpp/);
+    expect(existsSync(runs)).toBe(false);
+    // from the sources, where the script is, pywhispercpp still works
+    const script = join(dir, 'whisper_transcribe.py');
+    writeFileSync(script, '');
+    const source = whisperLocal({ script, python });
+    expect(await source.available()).toBe(true);
+    expect(await source.transcribe(join(dir, 'a.wav'), { language: 'en' })).toEqual({ language: 'en', words: [] });
   });
 });
 

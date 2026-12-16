@@ -10,6 +10,70 @@ const workerBrowsers: Promise<Browser>[] = [];
 
 const CHROMIUM_ARGS = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required'];
 
+/**
+ * Chromium flags for face detection. MediaPipe runs on WebGL: on the Mac's Metal and on Windows'
+ * Direct3D 11 that is the GPU; elsewhere, and once the GPU has failed, SwiftShader on the CPU (the
+ * render browser's flags). Rendering keeps SwiftShader everywhere, so frames and exports do not change.
+ */
+export function faceChromiumArgs(platform: NodeJS.Platform, opts: { gpuFailed?: boolean } = {}): string[] {
+  const angle = opts.gpuFailed ? undefined : platform === 'darwin' ? 'metal' : platform === 'win32' ? 'd3d11' : undefined;
+  if (!angle) return CHROMIUM_ARGS;
+  return ['--use-gl=angle', `--use-angle=${angle}`, '--ignore-gpu-blocklist', '--disable-dev-shm-usage'];
+}
+
+let faceGpuFailed = false;
+let faceBrowserPromise: Promise<Browser> | null = null;
+
+/**
+ * The face browser's flags on this machine. Tests replace `args` to take the GPU path where there is no
+ * GPU (a browser of its own, on SwiftShader flags), so it is covered on Linux too.
+ */
+export const faceGpu = { args: (gpuFailed: boolean): string[] => faceChromiumArgs(process.platform, { gpuFailed }) };
+
+/** Whether the GPU failed face detection in this process (it then runs on SwiftShader). */
+export function faceGpuHasFailed(): boolean {
+  return faceGpuFailed;
+}
+
+/**
+ * The browser face detection runs in. On SwiftShader it is the render browser; with a GPU it is a
+ * browser of its own, so the render browser keeps its flags. `gpu` says which one it is.
+ */
+export async function getFaceBrowser(): Promise<{ browser: Browser; gpu: boolean }> {
+  const args = faceGpu.args(faceGpuFailed);
+  if (args === CHROMIUM_ARGS) return { browser: await getBrowser(), gpu: false };
+  faceBrowserPromise ??= chromium.launch({ headless: true, executablePath: process.env.LYNK_CHROMIUM_PATH || undefined, args });
+  try {
+    return { browser: await faceBrowserPromise, gpu: true };
+  } catch (e) {
+    faceGpuFailed = true;
+    faceBrowserPromise = null;
+    console.warn(`[lynk] face detection: Chromium did not start on the GPU (${(e as Error).message.split('\n')[0]}); using SwiftShader`);
+    return { browser: await getBrowser(), gpu: false };
+  }
+}
+
+/** The GPU could not run face detection (no WebGL, or the detector did not start): use SwiftShader from now on. */
+export async function faceGpuFailedNow(reason: string) {
+  if (faceGpuFailed) return;
+  faceGpuFailed = true;
+  console.warn(`[lynk] face detection: the GPU did not work (${reason}); using SwiftShader`);
+  const b = faceBrowserPromise;
+  faceBrowserPromise = null;
+  await tracked((async () => {
+    try { await (await b)?.close(); } catch { /* already gone */ }
+  })());
+}
+
+/** Browsers being closed: closeRenderers waits for them too, so none outlives the process. */
+const closingBrowsers = new Set<Promise<void>>();
+
+function tracked(closing: Promise<void>): Promise<void> {
+  closingBrowsers.add(closing);
+  void closing.finally(() => closingBrowsers.delete(closing));
+  return closing;
+}
+
 export async function getBrowser(): Promise<Browser> {
   if (!browserPromise) {
     browserPromise = launch().catch((e) => {
@@ -29,6 +93,8 @@ export interface RenderSession {
   /** All render pages opened so far; grown on demand by `renderPages`. */
   pages: Page[];
   queue: Promise<unknown>;
+  /** The project closed: the session's pages are closed and no new ones open. */
+  closed?: boolean;
 }
 
 function launch(): Promise<Browser> {
@@ -52,14 +118,80 @@ async function openRenderPage(baseUrl: string, index = 0): Promise<Page> {
 
 /** At least `n` render pages for parallel export workers. */
 export async function renderPages(s: RenderSession, n: number): Promise<Page[]> {
-  while (s.pages.length < n) s.pages.push(await openRenderPage(s.baseUrl, s.pages.length));
+  while (s.pages.length < n) {
+    if (s.closed) throw projectClosed();
+    let page: Page;
+    try {
+      page = await openRenderPage(s.baseUrl, s.pages.length);
+    } catch (e) {
+      // the project closed meanwhile: a worker browser launched for it must not outlive it
+      if (s.closed) await releaseIdleBrowsers();
+      throw e;
+    }
+    if (s.closed) {
+      await page.context().close().catch(() => undefined);
+      await releaseIdleBrowsers();
+      throw projectClosed();
+    }
+    s.pages.push(page);
+  }
   return s.pages.slice(0, n);
 }
 
 const sessions = new Map<ProjectStore, Promise<RenderSession>>();
+/** Pages of a project outside its render session (the faces page), closed with it. */
+const extraPages = new Map<ProjectStore, Set<() => Promise<void>>>();
+/** Projects that were closed: nothing opens a render page for them again. */
+const closedStores = new WeakSet<ProjectStore>();
+
+const projectClosed = () => new Error('The project was closed.');
+
+/**
+ * Close `close` with the project's render session (a page that is not one of the session's own, such as
+ * the faces page). For a project already closed it runs at once and throws.
+ */
+export function closeWithSession(store: ProjectStore, close: () => Promise<void>) {
+  if (closedStores.has(store)) {
+    void close().catch(() => undefined).then(releaseIdleBrowsers);
+    throw projectClosed();
+  }
+  let set = extraPages.get(store);
+  if (!set) extraPages.set(store, (set = new Set()));
+  set.add(close);
+}
+
+const closeSignals = new WeakMap<ProjectStore, { promise: Promise<never>; reject(e: Error): void }>();
+
+/**
+ * Rejects once the project closes. Race a Playwright call on one of its pages against it: a page asked
+ * of a context that is being closed never answers.
+ */
+export function untilClosed(store: ProjectStore): Promise<never> {
+  let signal = closeSignals.get(store);
+  if (!signal) {
+    let reject!: (e: Error) => void;
+    const promise = new Promise<never>((_, r) => { reject = r; });
+    promise.catch(() => undefined);
+    signal = { promise, reject };
+    closeSignals.set(store, signal);
+    if (closedStores.has(store)) reject(projectClosed());
+  }
+  return signal.promise;
+}
+
+/**
+ * Throw when the project was closed, after closing any browser launched for it meanwhile (work that
+ * was under way when it closed, such as opening the faces page). Call it after each launch.
+ */
+export async function assertOpen(store: ProjectStore) {
+  if (!closedStores.has(store)) return;
+  await releaseIdleBrowsers();
+  throw projectClosed();
+}
 
 /** A headless render page bound to one project (reused for stills, sheets and exports). */
 export function getRenderSession(store: ProjectStore, existing?: { routes: RenderRoutes; baseUrl: string }): Promise<RenderSession> {
+  if (closedStores.has(store)) return Promise.reject(projectClosed());
   let s = sessions.get(store);
   if (!s) {
     s = (async () => {
@@ -91,6 +223,7 @@ export function getRenderSession(store: ProjectStore, existing?: { routes: Rende
         // Without a page nothing will close this server, and it would keep the process alive.
         if (server) {
           server.close();
+          server.closeAllConnections();
           routes.dispose();
         }
         throw e;
@@ -111,23 +244,64 @@ export async function withRenderSession<T>(store: ProjectStore, fn: (s: RenderSe
   return run;
 }
 
+/** Close one project's render pages (its session's and the faces page) and the server the session started. */
+async function endSession(store: ProjectStore) {
+  const p = sessions.get(store);
+  sessions.delete(store);
+  const extras = [...(extraPages.get(store) ?? [])];
+  extraPages.delete(store);
+  for (const close of extras) await close().catch(() => undefined);
+  if (!p) return;
+  try {
+    const s = await p;
+    s.closed = true;
+    for (const pg of s.pages) await pg.context().close().catch(() => undefined);
+    // and its connections: one busy as it closed would be kept alive, serving the closed project
+    s.server?.close();
+    s.server?.closeAllConnections();
+    if (s.server) s.routes.dispose();
+  } catch { /* it never opened */ }
+}
+
+/** Close the browsers. Taken off the shared slots first, so a project that opens a page meanwhile launches new ones. */
+async function closeBrowsers() {
+  const all = [faceBrowserPromise, ...workerBrowsers.splice(0), browserPromise].filter((b): b is Promise<Browser> => !!b);
+  faceBrowserPromise = null;
+  browserPromise = null;
+  await tracked((async () => {
+    for (const b of all) {
+      try { await (await b).close(); } catch { /* not started, or already gone */ }
+    }
+  })());
+}
+
+/**
+ * The project closed: close its render session (pages, and the server it started), its faces page, and
+ * the browsers once no open project has pages in them. Export workers render in pages of this session,
+ * so their browsers close with it too. Nothing opens a page for this project after this.
+ */
+export async function closeRenderSession(store: ProjectStore) {
+  if (closedStores.has(store)) return;
+  closedStores.add(store);
+  closeSignals.get(store)?.reject(projectClosed());
+  await endSession(store);
+  await releaseIdleBrowsers();
+}
+
+/** Close the browsers when no open project has pages in them. */
+function releaseIdleBrowsers(): Promise<void> {
+  return !sessions.size && !extraPages.size ? closeBrowsers() : Promise.resolve();
+}
+
+/**
+ * Close every render session and browser of this process (it is about to exit). Returns once they are
+ * closed, also those a project that closed just before is still closing: a browser still closing when
+ * the process exits outlives it on Windows.
+ */
 export async function closeRenderers() {
-  for (const p of sessions.values()) {
-    try {
-      const s = await p;
-      for (const pg of s.pages) await pg.context().close();
-      s.server?.close();
-      if (s.server) s.routes.dispose();
-    } catch { /* ignore */ }
-  }
-  sessions.clear();
-  for (const b of workerBrowsers.splice(0)) {
-    try { await (await b).close(); } catch { /* ignore */ }
-  }
-  if (browserPromise) {
-    try { await (await browserPromise).close(); } catch { /* ignore */ }
-    browserPromise = null;
-  }
+  for (const store of new Set([...sessions.keys(), ...extraPages.keys()])) await endSession(store);
+  await closeBrowsers();
+  await Promise.all(closingBrowsers);
 }
 
 /** Throw the page-side error message instead of Playwright's wrapper text. */

@@ -54,7 +54,6 @@ export function captionState(clip: CaptionsClip, lt: number): { words: CaptionWo
 
 function baseNode(project: Project, clip: VisualClip, trackIndex: number, trackId: string, t: number): RenderNode {
   const lt = t - clip.start;
-  const { width, height } = project.settings;
   const tr = clip.transform;
   const mods = applyPresets(clip.animations ?? [], lt, clip.duration, project.settings, clip.id);
   const scale = prop(clip, 'scale', lt, tr.scale) * mods.scale;

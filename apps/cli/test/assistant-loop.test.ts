@@ -9,6 +9,7 @@ import WebSocket from 'ws';
 import type { Progress } from '@lynkmotion/core';
 import { closeRenderers, ProjectStore, type ChangeEvent } from '@lynkmotion/engine';
 import { longTranscriptProject, median, tempDir } from '../../../packages/engine/test/fixtures.ts';
+import { replyPlan } from '../../studio/src/lib/chat.ts';
 import { deriveStage } from '../../studio/src/lib/stage.ts';
 import { evaluateStage, onEvent, resetJourney, useStudio } from '../../studio/src/lib/store.ts';
 import { createProvider, type ChatMessage, type Provider, type ToolCall, type TurnRequest, type TurnResult } from '../src/assistant/providers.ts';
@@ -208,6 +209,28 @@ describe('assistant loop', () => {
     // the same, as deriveStage sees it from the store's state alone
     const at = store.progressAt!;
     expect(deriveStage({ hasClips: true, progress: store.progress, lastAgentEditAt: at, lastProgressAt: at, openedAt: at - 1000, now: at + 10, skipped: false, previous: 'working' }).stage).toBe('handover');
+    store.close();
+  });
+
+  it('a reply that stops to ask her something leaves its plan stopped where it was, never done', async () => {
+    const store = await project();
+    const provider = scripted([
+      tools(call('report_progress', { steps: ['Muziek kiezen', 'Ondertitels', 'Controleren'], current: 0 })),
+      end('Welke muziek wil je eronder?'),
+    ]);
+    const events = await collect(runReply({ store, provider, text: 'Maak er iets moois van', signal: new AbortController().signal }));
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(store.progress).toMatchObject({ steps: ['Muziek kiezen', 'Ondertitels', 'Controleren'], current: 0, stopped: true, source: 'assistant' });
+    expect(store.progress?.done).toBe(false);
+    // the card in the chat says where it stopped ("Claude is gestopt bij stap 1 van 3"), not "klaar"
+    const reply = { role: 'assistant', replyId: 'r_x', provider: 'claude', text: 'Welke muziek wil je eronder?', tools: [{ name: 'report_progress', status: 'done' }], revisionBefore: 0, revisionAfter: 0, changed: false, at: 0 } as const;
+    expect(replyPlan(reply as never, store.progress!)).toEqual({ finished: false, stoppedAt: { step: 1, total: 3 } });
+    // her answer lets it go on with the same plan
+    const next = scripted([tools(call('report_progress', { current: 2 })), end('Klaar.')]);
+    await collect(runReply({ store, provider: next, text: 'Rustige piano', signal: new AbortController().signal }));
+    // on its last step when the reply ended: the plan is done
+    expect(store.progress).toMatchObject({ current: 3, done: true });
+    expect(store.progress?.stopped).toBeUndefined();
     store.close();
   });
 

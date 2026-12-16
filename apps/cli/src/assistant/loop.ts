@@ -143,7 +143,8 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
     store.off('change', onChange);
   }
 
-  // The plan of a reply that did not finish ends as stopped; one that finished without saying so, as done.
+  // The plan of a reply that did not finish ends as stopped; one that finished without saying so, as
+  // done on its last step and as stopped with steps left (see finishPlan).
   try {
     if (stopped || error) {
       if (store.progress?.source === 'assistant') store.stopProgress();
@@ -161,11 +162,19 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
   };
 }
 
-/** An open plan of the assistant's, at the end of a reply that finished: done. */
+/**
+ * An open plan of the assistant's, at the end of a reply that finished. On its last step: done. With
+ * steps left, the model stopped to ask her something (or did not say how far it got): stopped where it
+ * was, so the card says "gestopt bij stap 2 van 5", never "klaar". Her answer can go on with the plan.
+ */
 function finishPlan(store: ProjectStore) {
   store.syncProgress();
   const p = store.progress;
   if (!p || p.source !== 'assistant' || p.done || p.stopped) return;
+  if (p.current < p.steps.length - 1) {
+    store.stopProgress();
+    return;
+  }
   const { source, ...rest } = p;
   store.setProgress({ ...rest, current: rest.steps.length, done: true }, source);
 }

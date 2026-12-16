@@ -1,11 +1,13 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { createMcpServer } from '../src/mcp.ts';
+import { assistantTools } from '../src/tools.ts';
 
 afterAll(async () => { await closeRenderers(); });
 
@@ -48,6 +50,38 @@ describe('MCP server', () => {
     expect(undo.isError).toBeFalsy();
     const after = JSON.parse((await client.callTool({ name: 'get_project', arguments: {} }) as { content: TextContent[] }).content[0].text);
     expect(after.tracks[1].clips).toHaveLength(0);
+    await client.close();
+  });
+
+  it('MCP and the assistant list the same tools, minus create_project', async () => {
+    const server = createMcpServer({ project: tempDir() });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test', version: '0' });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const mcp = (await client.listTools()).tools;
+    const assistant = assistantTools();
+    expect(assistant.map((t) => t.name).sort()).toEqual(mcp.map((t) => t.name).filter((n) => n !== 'create_project').sort());
+    expect(mcp.map((t) => t.name)).toContain('create_project');
+    // export included: she may ask the assistant to export
+    expect(assistant.map((t) => t.name)).toContain('export');
+    // the same descriptions; the assistant edits the open project only, so its tools take no project folder
+    for (const t of assistant) {
+      const m = mcp.find((x) => x.name === t.name)!;
+      expect(t.description).toBe(m.description);
+      expect(Object.keys(t.input.shape)).not.toContain('project');
+      expect(Object.keys(t.input.shape).sort()).toEqual(Object.keys(m.inputSchema.properties ?? {}).filter((k) => k !== 'project').sort());
+    }
+    await client.close();
+  });
+
+  it('keeps the tool names, descriptions, schemas and instructions Claude Desktop already uses', async () => {
+    const server = createMcpServer({ project: tempDir() });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test', version: '0' });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const before = JSON.parse(readFileSync(join(import.meta.dirname, 'mcp-tools.snapshot.json'), 'utf8')) as { instructions: string; tools: unknown[] };
+    expect(client.getInstructions()).toBe(before.instructions);
+    expect((await client.listTools()).tools).toEqual(before.tools);
     await client.close();
   });
 
@@ -104,6 +138,12 @@ describe('MCP server', () => {
     expect(stale.isError).toBe(true);
     expect((stale.content as TextContent[])[0].text).toContain('PROGRESS_PLAN_DONE');
     expect((stale.content as TextContent[])[0].text).toContain('hint: Send steps');
+    // the same "done" again, without steps, changes nothing (an agent that repeats its last report)
+    const at = (await ProjectStore.open(dir)).progressAt;
+    const again = await client.callTool({ name: 'report_progress', arguments: { current: 2, done: true } });
+    expect(again.isError).toBeFalsy();
+    expect(JSON.parse((again.content as TextContent[])[0].text)).toMatchObject({ steps: ['Cut', 'Captions', 'Export'], done: true });
+    expect((await ProjectStore.open(dir)).progressAt).toBe(at);
     const fresh = await client.callTool({ name: 'report_progress', arguments: { steps: ['Music'], current: 0 } });
     expect(JSON.parse((fresh.content as TextContent[])[0].text)).toMatchObject({ steps: ['Music'], current: 0, done: false });
     const eta = await client.callTool({ name: 'report_progress', arguments: { current: 0, etaSeconds: 86_401 } });

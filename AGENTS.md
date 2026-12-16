@@ -73,7 +73,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The short version:
 - `packages/core` is pure TypeScript with no Node or DOM APIs: schema, ops, captions, transcript mapping, context and reference. Every op lives in `packages/core/src/ops/` and must have tests in `packages/core/test/ops.test.ts`.
 - `packages/renderer` draws frames. Preview and export use the same code, so a change shows up in both.
 - `packages/engine` is the Node side: project store, FFmpeg, analysis, providers, frame server, export.
-- `apps/cli` has the CLI, the studio server and the MCP server. All three call the shared actions in `apps/cli/src/actions.ts`; add a capability there and expose it in all three.
+- `apps/cli` has the CLI, the studio server and the MCP server. All three call the shared actions in `apps/cli/src/actions.ts`; add a capability there and expose it in all three. The MCP tools live in one table, `apps/cli/src/tools.ts`, which the in-app assistant (`apps/cli/src/assistant/`) uses too, without `create_project`.
 - `apps/studio` is the React editor. UI strings live in `apps/studio/src/strings.ts`.
 - `apps/desktop` is the desktop app for Windows and macOS: an Electron window around the studio, with FFmpeg, Chromium and whisper.cpp bundled and updates from GitHub releases. It reuses `apps/cli` and the engine and adds no editing logic of its own. See [docs/desktop.md](docs/desktop.md).
 - After changing the schema, an op or a preset, run `pnpm docs:reference` and commit the result. A test fails when the reference is out of date, when README misses a CLI command, or when this file misses an MCP tool.

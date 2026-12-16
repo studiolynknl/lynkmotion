@@ -17,9 +17,11 @@ import {
   type ChangeEvent, type ExportOptions, type ExportResult,
 } from '@lynkmotion/engine';
 import {
-  applyOpsAction, cutoutAction, exportAction, frameAction, presetsAction, transcribeAction,
+  applyOpsAction, cutoutAction, exportAction, presetsAction, transcribeAction,
   type RenderHost,
 } from './actions.ts';
+import { createChat } from './assistant/chat-store.ts';
+import { isLang } from './assistant/prompt.ts';
 import { clearCurrentProject, writeCurrentProject } from './current.ts';
 import { createProvider } from './assistant/providers.ts';
 import {
@@ -280,6 +282,17 @@ export async function startStudioServer(opts: {
   const onProgress = (ev: { progress: unknown; at: number }) => broadcast({ type: 'progress', progress: ev.progress, at: ev.at });
   store.on('progress', onProgress);
 
+  // The in-app assistant's conversation for this project; its replies run here, never in the page.
+  const chat = createChat({
+    store,
+    provider: () => {
+      const id = keys.provider();
+      return createProvider(id, { key: keys.key(id), baseURL: endpoints[id] });
+    },
+    broadcast: (event) => broadcast({ type: 'chat', event }),
+    host: () => renderHost,
+  });
+
   // The e2e tests start the server with LYNK_STUDIO_TEST=1: the hello then offers the page its test hook
   // (?lynk-test, see the studio's store). Read only here, so no other server ever offers it.
   const testHooks = process.env.LYNK_STUDIO_TEST === '1';
@@ -320,8 +333,13 @@ export async function startStudioServer(opts: {
       return true;
     }
     if (post && path === '/api/ops') {
-      const body = await jsonBody<{ ops?: unknown; source?: string }>(req);
-      const r = await applyOpsAction(store, body.ops ?? body, body.source ?? 'studio');
+      const body = await jsonBody<{ ops?: unknown; source?: unknown }>(req);
+      // who edits decides how the studio shows it (her own edit, or an agent's): never guessed
+      if (typeof body.source !== 'string' || !body.source.trim()) {
+        sendJson(res, 400, { ok: false, error: { code: 'NO_SOURCE', message: 'The edit does not say who made it.', hint: 'Send "source" with the ops: "studio" for the editor, or the name of the tool that edits (for example "cli").' } });
+        return true;
+      }
+      const r = await applyOpsAction(store, body.ops ?? body, body.source);
       // the revision only: the project reaches every client once, in the 'change' broadcast
       sendJson(res, r.ok ? 200 : 422, r);
       return true;
@@ -400,12 +418,33 @@ export async function startStudioServer(opts: {
       sendJson(res, 200, { ok: true, ...(await assistantInfo(body.provider)) });
       return true;
     }
-    if (testHooks && post && path === '/api/test/still') {
-      // tests only (LYNK_STUDIO_TEST=1): a still rendered in this process, as the assistant's render_frame will
-      const body = await jsonBody<{ t?: number; width?: number }>(req);
-      const png = await frameAction(store, body.t ?? 0, body.width, renderHost);
-      res.writeHead(200, { 'Content-Type': 'image/png' });
-      res.end(png);
+    if (req.method === 'GET' && path === '/api/chat') {
+      const id = keys.provider();
+      sendJson(res, 200, { messages: chat.messages(), running: chat.running(), provider: { id, name: PROVIDER_NAMES[id] } });
+      return true;
+    }
+    if (post && path === '/api/chat') {
+      const body = await jsonBody<{ text?: unknown; lang?: unknown }>(req);
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text || text.length > 20_000) {
+        sendJson(res, 400, { ok: false, error: { code: 'BAD_TEXT', message: 'Send the message as "text": 1 to 20,000 characters.' } });
+        return true;
+      }
+      // the reply's events follow over the socket as { type: 'chat', event }
+      const r = chat.send(text, isLang(body.lang) ? body.lang : undefined);
+      if ('error' in r) sendJson(res, 409, { ok: false, error: { code: 'BUSY', message: 'The assistant is still working on the last message.' } });
+      else sendJson(res, 202, { ok: true, replyId: r.replyId });
+      return true;
+    }
+    if (post && path === '/api/chat/stop') {
+      sendJson(res, 200, { ok: true, stopping: chat.stop() });
+      return true;
+    }
+    if (post && path === '/api/chat/undo') {
+      const body = await jsonBody<{ replyId?: unknown }>(req);
+      const r = await chat.undo(typeof body.replyId === 'string' ? body.replyId : '');
+      if (r.ok) sendJson(res, 200, r);
+      else sendJson(res, r.code === 'not-found' ? 404 : 409, { ok: false, error: { code: r.code } });
       return true;
     }
     if (req.method === 'GET' && path === '/api/agent-config') {
@@ -493,6 +532,8 @@ export async function startStudioServer(opts: {
       return assets;
     },
     async close() {
+      // a running reply stops first: its edits so far stay, the chat keeps it with a stopped note
+      await chat.close();
       analyses.clear('The project was closed.');
       if (opts.currentProjectFile) clearCurrentProject(opts.currentProjectFile, store.dir);
       store.off('change', onChange);

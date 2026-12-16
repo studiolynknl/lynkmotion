@@ -1,0 +1,240 @@
+/**
+ * The project's conversation with the in-app assistant, kept in `.cache/chat.json`: what she typed, the
+ * replies' text, the tools they used, their errors and the revisions before and after each (for "Ongedaan
+ * maken"). It holds no keys and no images: tool results and the providers' raw replies stay in memory,
+ * for the reply that is running.
+ *
+ * One reply runs at a time. Stopping, or closing the project, ends it after the running tool; the reply
+ * is saved with a stopped note, and its plan ends as stopped.
+ */
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { newId } from '@lynkmotion/core';
+import type { ProjectStore } from '@lynkmotion/engine';
+import type { RenderHost } from '../actions.ts';
+import { isProviderId, type ProviderId } from './keys.ts';
+import { runReply, type ChatErrorCode, type ChatEvent } from './loop.ts';
+import type { Lang } from './prompt.ts';
+import type { ChatMessage, Provider } from './providers.ts';
+
+export interface StoredUserMessage { role: 'user'; text: string; at: number }
+
+export interface StoredReply {
+  role: 'assistant';
+  replyId: string;
+  provider: ProviderId;
+  text: string;
+  /** The tools it ran, in order. */
+  tools: { name: string; status: 'done' | 'error' }[];
+  revisionBefore: number;
+  revisionAfter: number;
+  changed: boolean;
+  error?: ChatErrorCode;
+  /** She stopped it, or the project closed while it ran. */
+  stopped?: boolean;
+  /** Someone else edited while it ran: undoing it would undo their edit too. */
+  mixed?: boolean;
+  /** Undone from the chat. */
+  undone?: boolean;
+  /** Still running (only while it runs; a reply found pending on open was cut off, and counts as stopped). */
+  pending?: boolean;
+  at: number;
+}
+
+export type StoredMessage = StoredUserMessage | StoredReply;
+
+/** A message as the studio gets it: a reply says whether its "Ongedaan maken" works now. */
+export type ChatMessageView = StoredUserMessage | (StoredReply & { undoable: boolean });
+
+/** The replies the model sees again: enough to follow the conversation, well under its context. */
+const HISTORY_MESSAGES = 40;
+
+/** How long closing the project waits for the running tool before it closes anyway. */
+const CLOSE_WAIT_MS = 4_000;
+
+const chatFile = (store: ProjectStore) => join(store.paths.cache, 'chat.json');
+
+/** The messages in chat.json; a reply left pending by a process that ended is stopped. Never throws. */
+export function readChat(store: ProjectStore): StoredMessage[] {
+  try {
+    const raw = JSON.parse(readFileSync(chatFile(store), 'utf8')) as { messages?: unknown };
+    if (!Array.isArray(raw.messages)) return [];
+    return raw.messages.flatMap((m: Record<string, unknown>): StoredMessage[] => {
+      if (m?.role === 'user' && typeof m.text === 'string') return [{ role: 'user', text: m.text, at: Number(m.at) || 0 }];
+      if (m?.role !== 'assistant' || typeof m.replyId !== 'string' || !isProviderId(m.provider)) return [];
+      const reply = m as unknown as StoredReply;
+      if (!reply.pending) return [reply];
+      const { pending: _p, ...rest } = reply;
+      return [{ ...rest, stopped: true }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+function writeChat(store: ProjectStore, messages: StoredMessage[]) {
+  mkdirSync(store.paths.cache, { recursive: true });
+  const file = chatFile(store);
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ messages }, null, 2));
+  renameSync(tmp, file);
+}
+
+/** The stored conversation as the model reads it: what was said, and how a reply ended. */
+function history(messages: StoredMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  for (const m of messages.slice(-HISTORY_MESSAGES)) {
+    if (m.role === 'user') {
+      // a message whose reply was lost: the model still sees a reply, so turns alternate
+      if (out.at(-1)?.role === 'user') out.push({ role: 'assistant', text: '(no reply)', calls: [] });
+      out.push({ role: 'user', text: m.text });
+      continue;
+    }
+    if (out.at(-1)?.role !== 'user') continue;
+    const notes = [
+      m.tools.length ? `[Tools used: ${[...new Set(m.tools.map((t) => t.name))].join(', ')}.]` : '',
+      m.stopped ? '[She stopped this reply before it was finished.]' : '',
+      m.error ? `[This reply ended early: ${m.error}.]` : '',
+      m.undone ? '[She undid the changes of this reply.]' : '',
+    ].filter(Boolean);
+    out.push({ role: 'assistant', text: [m.text, ...notes].filter(Boolean).join('\n\n') || '(no text)', calls: [] });
+  }
+  return out;
+}
+
+export interface Chat {
+  /** The conversation, each reply with whether it can be undone now. */
+  messages(): ChatMessageView[];
+  running(): boolean;
+  /** Start a reply to `text`; refused while one runs. */
+  send(text: string, lang?: Lang): { replyId: string } | { error: 'busy' };
+  /** Stop the running reply (after its running tool). False when none runs. */
+  stop(): boolean;
+  /** Undo a reply in one step, only while it is the latest change. */
+  undo(replyId: string): Promise<{ ok: true; revision: number } | { ok: false; code: 'not-found' | 'unchanged' | 'changed-since' | 'no-history' }>;
+  /** Resolves when no reply runs. */
+  idle(): Promise<void>;
+  /** The project closes: stop the reply, save the chat with its stopped note, wait briefly for the running tool. */
+  close(): Promise<void>;
+}
+
+export function createChat(opts: {
+  store: ProjectStore;
+  /** The chosen provider, made when a reply starts (the key may have changed meanwhile). */
+  provider: () => Provider;
+  /** Every event of a reply, for the studio (the server sends it as `{ type: 'chat', event }`). */
+  broadcast: (event: ChatEvent) => void;
+  host?: () => RenderHost;
+  heartbeatMs?: number;
+}): Chat {
+  const { store } = opts;
+  const messages = readChat(store);
+  let current: { abort: AbortController; done: Promise<void>; reply: StoredReply } | null = null;
+  const save = () => {
+    try {
+      writeChat(store, messages);
+    } catch (e) {
+      console.warn(`[lynk] could not save the chat: ${(e as Error).message}`);
+    }
+  };
+
+  // No reply runs in a fresh server: a plan the assistant left open (the process ended mid-reply) stopped.
+  try {
+    store.syncProgress();
+    if (store.progress?.source === 'assistant') store.stopProgress();
+  } catch { /* nothing to stop */ }
+
+  const undoable = (m: StoredReply) => m.changed && !m.mixed && !m.undone && !m.pending && store.project.revision === m.revisionAfter;
+
+  async function run(reply: StoredReply, text: string, lang: Lang | undefined, provider: Provider, signal: AbortSignal) {
+    try {
+      const events = runReply({
+        store, provider, text, signal, lang, replyId: reply.replyId, host: opts.host?.(), heartbeatMs: opts.heartbeatMs,
+        history: history(messages.slice(0, -2)),
+      });
+      for await (const e of events) {
+        if (e.type === 'text') reply.text = reply.text ? `${reply.text}\n\n${e.delta}` : e.delta;
+        else if (e.type === 'tool' && e.status !== 'start') reply.tools.push({ name: e.name, status: e.status });
+        else if (e.type === 'error') reply.error = e.code;
+        else if (e.type === 'done') {
+          reply.revisionAfter = e.revisionAfter;
+          reply.changed = e.changed;
+          if (e.stopped) reply.stopped = true;
+          if (e.mixed) reply.mixed = true;
+        }
+        if (e.type === 'tool' && e.status !== 'start') save();
+        opts.broadcast(e);
+      }
+    } catch (e) {
+      // the loop itself failed (not the provider): the reply ends as failed
+      console.warn(`[lynk] the assistant's reply failed: ${(e as Error).message}`);
+      reply.error ??= 'failed';
+      reply.revisionAfter = store.project.revision;
+      reply.changed = reply.revisionAfter !== reply.revisionBefore;
+      opts.broadcast({ type: 'error', code: 'failed' });
+      opts.broadcast({ type: 'done', replyId: reply.replyId, revisionBefore: reply.revisionBefore, revisionAfter: reply.revisionAfter, changed: reply.changed });
+    } finally {
+      delete reply.pending;
+      if (signal.aborted) reply.stopped = true;
+      save();
+    }
+  }
+
+  return {
+    messages: () => messages.map((m) => (m.role === 'assistant' ? { ...m, undoable: undoable(m) } : m)),
+    running: () => current !== null,
+
+    send(text, lang) {
+      if (current) return { error: 'busy' as const };
+      const provider = opts.provider();
+      const reply: StoredReply = {
+        role: 'assistant', replyId: newId('r'), provider: provider.id, text: '', tools: [],
+        revisionBefore: store.project.revision, revisionAfter: store.project.revision, changed: false, pending: true, at: Date.now(),
+      };
+      messages.push({ role: 'user', text, at: Date.now() }, reply);
+      save();
+      const abort = new AbortController();
+      const done = run(reply, text, lang, provider, abort.signal).finally(() => { current = null; });
+      current = { abort, done, reply };
+      return { replyId: reply.replyId };
+    },
+
+    stop() {
+      if (!current) return false;
+      current.abort.abort();
+      return true;
+    },
+
+    async undo(replyId) {
+      const reply = messages.find((m): m is StoredReply => m.role === 'assistant' && m.replyId === replyId);
+      if (!reply) return { ok: false, code: 'not-found' };
+      if (!reply.changed || reply.pending) return { ok: false, code: 'unchanged' };
+      if (reply.mixed || reply.undone) return { ok: false, code: 'changed-since' };
+      // her action from the chat: 'studio', as the undo button in the top bar
+      const r = await store.undoTo(reply.revisionBefore, 'studio', reply.revisionAfter);
+      if (!r.ok) return r;
+      reply.undone = true;
+      save();
+      return r;
+    },
+
+    async idle() {
+      await current?.done;
+    },
+
+    async close() {
+      const running = current;
+      if (!running) return;
+      running.abort.abort();
+      // saved now, in case the running tool outlasts the wait: the next open finds it stopped
+      running.reply.stopped = true;
+      try {
+        if (store.progress?.source === 'assistant') store.stopProgress();
+      } catch { /* the plan stays for the next open to stop */ }
+      save();
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([running.done, new Promise<void>((r) => { timer = setTimeout(r, CLOSE_WAIT_MS); })]);
+      clearTimeout(timer);
+    },
+  };
+}

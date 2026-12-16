@@ -141,9 +141,10 @@ interface Chunk { first: number; count: number; file: string; job: string }
 async function renderChunks(
   store: ProjectStore, project: Project, s: EncodeSettings, start: number, chunks: Chunk[],
   encoderArgs: (c: Chunk) => string[], label: string, onFrame: () => void,
-  existing?: { routes: RenderRoutes; baseUrl: string },
+  existing?: { routes: RenderRoutes; baseUrl: string }, signal?: AbortSignal,
 ) {
   await withRenderSession(store, async (session) => {
+    signal?.throwIfAborted();
     const pages = await renderPages(session, chunks.length);
     const encoders = chunks.map((c) => new FrameEncoder(encoderArgs(c), label));
     let firstError: unknown = null;
@@ -152,6 +153,9 @@ async function renderChunks(
       firstError = e;
       for (const enc of encoders) enc.kill();
     };
+    // cancelled: the encoders stop, and the pages stop at their next frame (its write is refused)
+    const onAbort = () => stop(signal!.reason);
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
       await Promise.allSettled(chunks.map(async (c, k) => {
         const enc = encoders[k];
@@ -159,6 +163,7 @@ async function renderChunks(
         session.routes.jobs.set(c.job, {
           project,
           write: async (n, data) => {
+            signal?.throwIfAborted();
             if (n !== next) throw new Error(`frame ${n} out of order (expected ${next})`);
             if (data.length !== s.width * s.height * 1.5) throw new Error(`frame ${n} has ${data.length} bytes`);
             await enc.write(data);
@@ -180,9 +185,11 @@ async function renderChunks(
       // wait until the encoders have exited: Windows cannot delete files they still hold open
       await Promise.allSettled(encoders.map((enc) => enc.done));
     } finally {
+      signal?.removeEventListener('abort', onAbort);
       for (const c of chunks) session.routes.jobs.delete(c.job);
       session.routes.frames.closeAll();
     }
+    signal?.throwIfAborted();
     if (firstError) {
       const broken = encoders.find((enc) => enc.failed && !enc.killed);
       if (broken) throw new EncoderFailure(broken.failed!.message);
@@ -222,8 +229,10 @@ export async function exportProject(
     onProgress({ stage: 'audio', progress: 0 });
     const wav = join(tmp, 'mix.wav');
     const hasAudio = await mixAudio(project, store, { start: range.start, end: range.start + exactDuration }, wav);
+    opts.signal?.throwIfAborted();
     const loud = hasAudio && opts.normalize !== false ? await measureForLoudnorm(wav, s.loudnessTarget) : null;
     onProgress({ stage: 'audio', progress: 1 });
+    opts.signal?.throwIfAborted();
 
     // 2. video: N render pages each stream a contiguous chunk into its own encoder
     const twoPass = !!s.targetVideoKbps;
@@ -243,12 +252,12 @@ export async function exportProject(
       await renderChunks(store, project, s, range.start, chunks, args, twoPass ? 'frame encoder' : `video encoder (${enc})`, () => {
         rendered++;
         if (rendered % 5 === 0 || rendered === frames) onProgress({ stage: 'render', progress: rendered / frames });
-      }, existing);
+      }, existing, opts.signal);
     };
     try {
       await render(encoder);
     } catch (e) {
-      if (encoder === 'libx264' || !(e instanceof EncoderFailure)) throw e;
+      if (encoder === 'libx264' || !(e instanceof EncoderFailure) || opts.signal?.aborted) throw e;
       encoderFallback = `${e.message.slice(0, 300)}; encoded with libx264 instead`;
       console.warn(`[lynk] export: ${encoderFallback}`);
       encoder = 'libx264';
@@ -267,17 +276,26 @@ export async function exportProject(
       if (t !== undefined) onProgress({ stage: 'encode', progress: Math.min(1, ((pass - 1) + t / exactDuration) / passes) });
     };
     onProgress({ stage: 'encode', progress: 0 });
+    // a cancel stops FFmpeg (its spawn gets the signal) and the export rejects with the signal's reason
+    const encodeRun = async (args: string[], onStderr: (chunk: string) => void) => {
+      try {
+        await ffmpeg(args, { onStderr, signal: opts.signal });
+      } catch (e) {
+        opts.signal?.throwIfAborted();
+        throw e;
+      }
+    };
     if (twoPass) {
       const common = ['-vf', BT709_FRAMES, ...videoEncoderArgs(s, 'libx264')];
       const log = join(tmp, 'x264pass');
-      await ffmpeg(['-y', ...videoIn, ...common, '-b:v', `${s.targetVideoKbps}k`, '-pass', '1', '-passlogfile', log, '-an', '-f', 'null', '-'], { onStderr: onEnc(1, 2) });
-      await ffmpeg(['-y', ...videoIn, ...audioIn, '-map', '0:v:0', '-map', '1:a:0', ...common,
+      await encodeRun(['-y', ...videoIn, ...common, '-b:v', `${s.targetVideoKbps}k`, '-pass', '1', '-passlogfile', log, '-an', '-f', 'null', '-'], onEnc(1, 2));
+      await encodeRun(['-y', ...videoIn, ...audioIn, '-map', '0:v:0', '-map', '1:a:0', ...common,
         '-b:v', `${s.targetVideoKbps}k`, '-maxrate', `${Math.round(s.targetVideoKbps! * 1.5)}k`, '-bufsize', `${s.targetVideoKbps! * 2}k`, '-pass', '2', '-passlogfile', log,
-        ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', out], { onStderr: onEnc(2, 2) });
+        ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', out], onEnc(2, 2));
     } else {
       // the chunks were encoded with the same settings: join them as they are
-      await ffmpeg(['-y', ...videoIn, ...audioIn, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy',
-        ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', out], { onStderr: onEnc(1, 1) });
+      await encodeRun(['-y', ...videoIn, ...audioIn, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy',
+        ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', out], onEnc(1, 1));
     }
     const size = (await stat(out)).size;
     const result: ExportResult = {

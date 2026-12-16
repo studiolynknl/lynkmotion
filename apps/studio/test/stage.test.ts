@@ -79,10 +79,18 @@ describe('deriveStage', () => {
   it('reopen: stale progress lands in editing', () => {
     expect(d({ hasClips: true, progress: plan(0, true), lastProgressAt: 500_000 }).stage).toBe('editing');
   });
-  it('reopen: a plan that was already stale is treated as finished, no stoppedAt', () => {
+  it('reopen: a plan that was already stale opens the editor and says where it stopped, not that it finished', () => {
     const r = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 1_000_000 });
-    expect(r).toEqual({ stage: 'editing' });
+    expect(r).toEqual({ stage: 'editing', stoppedAt: { step: 3, total: 6 } });
     expect(d({ progress: plan(2), lastProgressAt: 800_000, now: 1_000_000 })).toEqual({ stage: 'waiting' });
+  });
+  it('a plan that ended as stopped is stopped at once: handover while working, the editor on reopen', () => {
+    const stopped = { ...plan(1), stopped: true };
+    expect(d({ hasClips: true, progress: stopped, lastProgressAt: 1_009_000, now: 1_010_000, previous: 'working' }))
+      .toEqual({ stage: 'handover', stoppedAt: { step: 2, total: 6 } });
+    // just stopped when she opens the project again: the editor, not "Claude is bezig"
+    expect(d({ hasClips: true, progress: stopped, lastProgressAt: 999_000, now: 1_000_000 })).toEqual({ stage: 'editing', stoppedAt: { step: 2, total: 6 } });
+    expect(d({ progress: stopped, lastProgressAt: 999_000, now: 1_000_000 })).toEqual({ stage: 'waiting' });
   });
   it('reopen: existing project with clips, no agent, no progress lands in editing', () => {
     expect(d({ hasClips: true })).toEqual({ stage: 'editing' });
@@ -106,12 +114,12 @@ describe('deriveStage', () => {
   });
 
   // stoppedAt must survive the evaluations after it is first set.
-  it('reopen stale plan: no stoppedAt on later ticks either, in editing or while waiting', () => {
+  it('reopen stale plan: stoppedAt stays on later ticks, in editing; none while waiting', () => {
     const first = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 1_000_000 });
     const second = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 1_001_000, previous: first.stage, previousStoppedAt: first.stoppedAt });
-    expect(second).toEqual({ stage: 'editing' });
+    expect(second).toEqual({ stage: 'editing', stoppedAt: { step: 3, total: 6 } });
     const later = d({ hasClips: true, progress: plan(2), lastProgressAt: 800_000, now: 2_000_000, previous: 'editing', previousStoppedAt: null });
-    expect(later).toEqual({ stage: 'editing' });
+    expect(later).toEqual({ stage: 'editing', stoppedAt: { step: 3, total: 6 } });
     const waiting = d({ progress: plan(2), lastProgressAt: 800_000, now: 2_000_000, previous: 'waiting' });
     expect(waiting).toEqual({ stage: 'waiting' });
   });

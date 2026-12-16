@@ -13,6 +13,8 @@ export const ProgressSchema = z.object({
   done: z.boolean().default(false),
   /** Rough seconds left; at most a day, so a wrong unit cannot show "nog 11574 dagen". */
   etaSeconds: z.number().int().min(0).max(MAX_ETA_SECONDS).optional(),
+  /** The work ended before the plan was done (stopped, or a failed reply): shown as stopped, never as busy. */
+  stopped: z.boolean().optional(),
   source: z.string(),
 });
 export type Progress = z.infer<typeof ProgressSchema>;

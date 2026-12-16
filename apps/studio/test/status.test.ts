@@ -37,9 +37,13 @@ describe('status line', () => {
     expect(statusOf({ ...base, progress: plan(true), progressAt: base.now - 5000, lastAgentEditAt: base.now - 1000 })).toEqual({ kind: 'live' });
   });
 
-  it('a plan that was already stale when the studio opened is done, not live', () => {
+  it('a plan that was already stale when the studio opened says where it stopped, not live and not done', () => {
     const at = base.now - 300_000;
-    expect(statusOf({ ...base, progress: plan(), progressAt: at, openedAt: base.now - 1000 })).toEqual({ kind: 'doneAt', at });
+    expect(statusOf({ ...base, progress: plan(), progressAt: at, openedAt: base.now - 1000 })).toEqual({ kind: 'stopped', step: 2, total: 3 });
+    // also while the project still waits (no stoppedAt from the stage there)
+    expect(statusOf({ ...base, stage: 'waiting', progress: plan(), progressAt: at, openedAt: base.now - 1000 })).toEqual({ kind: 'stopped', step: 2, total: 3 });
+    // a plan that ended as stopped says so at once
+    expect(statusOf({ ...base, progress: { ...plan(), stopped: true }, progressAt: base.now - 1000, openedAt: base.now - 500 })).toEqual({ kind: 'stopped', step: 2, total: 3 });
     // one that was fresh at open is still live
     expect(statusOf({ ...base, progress: plan(), progressAt: base.now - 5000, openedAt: base.now - 1000 })).toEqual({ kind: 'live' });
   });

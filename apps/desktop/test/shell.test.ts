@@ -12,6 +12,7 @@ import { installedAt, lynkCommand, resolveResources, testHook, toolEnv, userData
 import { editMenu, platformMenu } from '../src/menu.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent } from '../src/updates.ts';
 import { createLog } from '../src/log.ts';
+import { startFakeApi } from '../../cli/test/fake-providers.ts';
 
 function project(name: string) {
   const dir = join(tempDir(), name);
@@ -632,10 +633,18 @@ describe('studio server process', () => {
     mkdirSync(dir);
     const st = await ProjectStore.init(dir, { name: 'Sluiten', width: 360, height: 640 });
     await st.apply([{ op: 'clip.add', trackId: st.project.tracks[1].id, clip: { type: 'text', text: 'Tot ziens', start: 0, duration: 10 } }]);
+    const track = st.project.tracks[1].id;
     st.close();
-    // LYNK_STUDIO_TEST: the server offers its test-only still route
-    const env = { ...process.env, LYNK_FACES: '1', LYNK_STUDIO_TEST: '1' } as Record<string, string>;
-    const server = await startServerProcess(dir, { fork: nodeFork, entry: join(SRC, 'server-process.ts'), env, agentConfig, currentProjectFile: join(tempDir(), 'c.json') });
+    // the in-app assistant, against a fake API: it looks at a frame (render_frame), in the server process
+    const api = await startFakeApi();
+    const msg = (id: string, content: unknown[], stop: string) => ({ sse: { id, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 5 } } });
+    api.queue(
+      msg('msg_1', [{ type: 'tool_use', id: 'toolu_frame', name: 'render_frame', input: { time: 1, width: 180 } }], 'tool_use'),
+      msg('msg_2', [{ type: 'text', text: 'Ik zie de tekst.' }], 'end_turn'),
+    );
+    const env = { ...process.env, LYNK_FACES: '1' } as Record<string, string>;
+    const server = await startServerProcess(dir, { fork: nodeFork, entry: join(SRC, 'server-process.ts'), env, agentConfig, currentProjectFile: join(tempDir(), 'c.json'), endpoints: { claude: api.url } });
+    server.send({ type: 'keys', keys: { claude: 'sk-ant-test-0000000000000000' } });
     const seen = new Map<number, string>();
     const note = () => { for (const [pid, c] of chromiumUnder(server.pid!)) seen.set(pid, c); };
     try {
@@ -645,11 +654,15 @@ describe('studio server process', () => {
       const faces = async () => ((await (await fetch(`${server.url}/api/state`)).json()) as { analysis: Record<string, { faces?: unknown }> }).analysis[asset.id]?.faces;
       await expect.poll(faces, { timeout: 90_000, interval: 250 }).toBeTruthy();
       note();
-      // a still, rendered in the server process as the in-app assistant's render_frame renders it
-      const still = await fetch(`${server.url}/api/test/still`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ t: 1, width: 180 }) });
-      expect(still.status).toBe(200);
-      expect(still.headers.get('content-type')).toBe('image/png');
-      expect((await still.arrayBuffer()).byteLength).toBeGreaterThan(100);
+      // a still, rendered in the server process by the in-app assistant's render_frame
+      const chat = await fetch(`${server.url}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'Kijk even' }) });
+      expect(chat.status).toBe(202);
+      const reply = async () => ((await (await fetch(`${server.url}/api/chat`)).json()) as { running: boolean; messages: { role: string; tools?: unknown[] }[] });
+      await expect.poll(async () => { note(); return (await reply()).running; }, { timeout: 60_000, interval: 50 }).toBe(false);
+      expect((await reply()).messages.at(-1)).toMatchObject({ role: 'assistant', tools: [{ name: 'render_frame', status: 'done' }] });
+      // the frame reached the model as an image
+      const answer = api.seen.filter((x) => x.path.startsWith('/v1/messages'))[1].body as { messages: { content: { type: string; content?: { type: string }[] }[] }[] };
+      expect(answer.messages.at(-1)!.content[0].content!.some((b) => b.type === 'image')).toBe(true);
       note();
       // an export, in a render session with parallel render pages. Followed as the studio follows it, by
       // its 'export' events; she closes the project while it renders.
@@ -667,6 +680,7 @@ describe('studio server process', () => {
       expect(seen.size).toBeGreaterThan(0);
     } finally {
       await server.stop();
+      await api.close();
     }
     // every Chromium process the project started has ended with it: none is left behind as an orphan
     await expect.poll(() => [...seen].filter(([pid]) => running(pid)), { timeout: 5_000 }).toEqual([]);

@@ -64,13 +64,14 @@ function lastSignalAt(lastProgressAt: number | null, lastAgentEditAt: number | n
 
 /**
  * A plan that was already stale when she opened the studio, with no sign of the agent since, stopped in
- * an earlier session: it counts as finished, so "Claude is gestopt" only shows for a stall seen now.
+ * an earlier session before it was done: it counts as stopped, so the editor opens and the status line
+ * says where it stopped ("Claude is gestopt bij stap 2 van 4"), never that it finished.
  */
 export function effectiveProgress(progress: Progress | null, lastProgressAt: number | null, lastAgentEditAt: number | null, openedAt: number): Progress | null {
-  if (!progress || progress.done) return progress;
+  if (!progress || progress.done || progress.stopped) return progress;
   const last = lastSignalAt(lastProgressAt, lastAgentEditAt, openedAt);
   const staleAtOpen = !Number.isFinite(last) || openedAt - last >= STALL_WINDOW_MS;
-  return staleAtOpen ? { ...progress, done: true } : progress;
+  return staleAtOpen ? { ...progress, stopped: true } : progress;
 }
 
 export function deriveStage(input: StageInput): StageResult {
@@ -80,7 +81,8 @@ export function deriveStage(input: StageInput): StageResult {
   const plan = progress && !progress.done ? progress : null;
   const agentEditAt = i.lastAgentEditAt !== null && i.lastAgentEditAt >= i.openedAt ? i.lastAgentEditAt : null;
   const lastSignal = lastSignalAt(i.lastProgressAt, i.lastAgentEditAt, i.openedAt);
-  const stalled = !Number.isFinite(lastSignal) || now - lastSignal >= STALL_WINDOW_MS;
+  // a plan that ended as stopped (she stopped the assistant, or its reply failed) is stopped at once
+  const stalled = !!progress?.stopped || !Number.isFinite(lastSignal) || now - lastSignal >= STALL_WINDOW_MS;
   const stoppedAt = plan ? stopped(plan) : undefined;
 
   // Skipping goes straight to the editor, no handover.

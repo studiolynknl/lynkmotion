@@ -11,7 +11,9 @@ export interface Seen { method: string; path: string; headers: IncomingMessage['
 /** What the fake answers: a JSON reply, or (for a streaming Anthropic request) a message sent as SSE. */
 export type Reply =
   | { status: number; json: unknown; headers?: Record<string, string> }
-  | { sse: Record<string, unknown> };
+  | { sse: Record<string, unknown> }
+  /** No answer at all: the request waits until the client gives up or the fake closes. */
+  | { hold: true };
 
 export interface FakeApi {
   url: string;
@@ -107,6 +109,7 @@ export async function startFakeApi(fallback: Reply = { status: 200, json: { id: 
         return;
       }
       const reply = queued.shift() ?? api.fallback;
+      if ('hold' in reply) return;
       if ('sse' in reply) {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
         res.end(sseEvents(reply.sse));

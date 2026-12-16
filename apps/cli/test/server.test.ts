@@ -36,10 +36,7 @@ describe('studio server', () => {
         const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
         const hello = await nextMessage(ws, (m) => m.type === 'hello');
         ws.close();
-        // and the test-only still route (see the desktop's close test) exists only then
-        const still = await fetch(`${srv.url}/api/test/still`, { method: 'POST', body: '{"width":0}' });
-        await still.arrayBuffer();
-        return { ...hello, stillRoute: still.status !== 404 } as Record<string, unknown>;
+        return hello;
       } finally {
         await srv.close();
       }
@@ -48,9 +45,8 @@ describe('studio server', () => {
       delete process.env.LYNK_STUDIO_TEST;
       const off = await helloOf();
       expect(off.testHooks).toBeUndefined();
-      expect(off.stillRoute).toBe(false);
       process.env.LYNK_STUDIO_TEST = '1';
-      expect(await helloOf()).toMatchObject({ testHooks: true, stillRoute: true });
+      expect(await helloOf()).toMatchObject({ testHooks: true });
     } finally {
       if (prev === undefined) delete process.env.LYNK_STUDIO_TEST; else process.env.LYNK_STUDIO_TEST = prev;
     }
@@ -69,11 +65,17 @@ describe('studio server', () => {
       const hello = await nextMessage(ws, (m) => m.type === 'hello');
       expect((hello.project as { name: string }).name).toBe('Server');
 
-      const r = await (await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops: [{ op: 'project.update', name: 'From UI' }] }) })).json();
+      // without a source, an edit is refused rather than taken as hers
+      const anon = await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops: [{ op: 'project.update', name: 'Anon' }] }) });
+      expect(anon.status).toBe(400);
+      expect((await anon.json()).error).toMatchObject({ code: 'NO_SOURCE', hint: expect.stringContaining('source') });
+      expect(srv.store.project.revision).toBe(0);
+
+      const r = await (await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source: 'studio', ops: [{ op: 'project.update', name: 'From UI' }] }) })).json();
       expect(r.ok).toBe(true);
       expect(r.revision).toBe(1);
 
-      const bad = await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops: [{ op: 'clip.remove', id: 'nope' }] }) });
+      const bad = await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source: 'studio', ops: [{ op: 'clip.remove', id: 'nope' }] }) });
       expect(bad.status).toBe(422);
       expect((await bad.json()).error.code).toBe('NOT_FOUND');
 
@@ -153,7 +155,7 @@ describe('studio server', () => {
     await ProjectStore.init(dir, {});
     const srv = await startStudioServer({ dir, port: 0 });
     try {
-      const r = await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { origin: 'https://evil.example', 'content-type': 'application/json' }, body: JSON.stringify({ ops: [{ op: 'project.update', name: 'pwned' }] }) });
+      const r = await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { origin: 'https://evil.example', 'content-type': 'application/json' }, body: JSON.stringify({ source: 'studio', ops: [{ op: 'project.update', name: 'pwned' }] }) });
       expect(r.status).toBe(403);
       const ok = await fetch(`${srv.url}/api/state`, { headers: { origin: srv.url } });
       expect(ok.status).toBe(200);
@@ -372,7 +374,7 @@ describe('studio server', () => {
       expect(srv.store.analysis[asset.id]).toBeUndefined();
       const r = await fetch(`${srv.url}/api/ops`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ ops: [
+        body: JSON.stringify({ source: 'studio', ops: [
           { op: 'clip.add', trackId: srv.store.project.tracks[0].id, clip: { id: 'c_face', type: 'video', mediaId: asset.id } },
           { op: 'clip.reframe', id: 'c_face', follow: 'face' },
         ] }),

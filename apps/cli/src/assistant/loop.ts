@@ -1,0 +1,164 @@
+/**
+ * One chat reply of the in-app assistant: the model and the project's tools, turn after turn, until the
+ * model is done, she stops it, the provider refuses, or 30 tool rounds have run. It runs in the studio
+ * server's process. Edits carry the source `assistant`, so the studio counts them as agent activity, and
+ * the model's plan goes through report_progress like any agent's.
+ */
+import { newId } from '@lynkmotion/core';
+import type { ChangeEvent, ProjectStore } from '@lynkmotion/engine';
+import type { RenderHost } from '../actions.ts';
+import { ASSISTANT_IMAGE_WIDTH, assistantTools, runTool, type ToolContext, type ToolDef } from '../tools.ts';
+import { ProviderError, type ProviderErrorCode } from './keys.ts';
+import { systemPrompt, type Lang } from './prompt.ts';
+import type { ChatMessage, Provider, ToolOutcome, TurnResult } from './providers.ts';
+
+/** The most tool rounds of one reply; after that the reply ends with code 'limit' and she can ask to go on. */
+export const MAX_TOOL_ROUNDS = 30;
+
+/** Why a reply ended early: the key's status, the limits (rounds or tokens), a refusal, or another refusal of the request. */
+export type ChatErrorCode = ProviderErrorCode | 'limit' | 'refusal';
+
+export type ChatEvent =
+  | { type: 'text'; delta: string }
+  | { type: 'tool'; name: string; status: 'start' | 'done' | 'error' }
+  /** The plan changed (report_progress); the plan itself reaches the studio as a 'progress' event. */
+  | { type: 'progress' }
+  /**
+   * The reply ended (always the last event). `changed`: the project is not at the revision it was at
+   * before. `stopped`: she stopped it (or closed the project). `mixed`: someone else edited the project
+   * while it ran, so undoing it would undo their edit too.
+   */
+  | { type: 'done'; replyId: string; revisionBefore: number; revisionAfter: number; changed: boolean; stopped?: true; mixed?: true }
+  | { type: 'error'; code: ChatErrorCode };
+
+export interface ReplyOptions {
+  store: ProjectStore;
+  provider: Provider;
+  /** What she typed. */
+  text: string;
+  /** Her stop (or the project closing): the reply ends after the running tool returns; an export is cancelled. */
+  signal: AbortSignal;
+  /** The conversation before this message. */
+  history?: ChatMessage[];
+  /** The app's language, for the replies. */
+  lang?: Lang;
+  /** The studio server's render routes, so stills render in its process. */
+  host?: RenderHost;
+  maxRounds?: number;
+  /** How often a long tool reports the plan again (default 10 s). */
+  heartbeatMs?: number;
+  /** The reply's id, when the caller made it (the chat stores the reply under it). */
+  replyId?: string;
+}
+
+const STOPPED_NOTE = 'She stopped this reply before the tool ran.';
+
+export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
+  const { store, provider, signal } = opts;
+  const replyId = opts.replyId ?? newId('r');
+  const maxRounds = opts.maxRounds ?? MAX_TOOL_ROUNDS;
+  const tools: ToolDef[] = assistantTools();
+  const system = systemPrompt(opts.lang);
+  const messages: ChatMessage[] = [...(opts.history ?? []), { role: 'user', text: opts.text }];
+  const ctx: ToolContext = {
+    source: 'assistant',
+    open: async () => store,
+    host: opts.host,
+    signal,
+    maxImageWidth: ASSISTANT_IMAGE_WIDTH,
+    heartbeatMs: opts.heartbeatMs,
+  };
+
+  const revisionBefore = store.project.revision;
+  // Someone else's edit while the reply runs: a change by another source, or a revision that moved by
+  // more than the assistant's own step (an edit from another process taken in on the way).
+  let mixed = false;
+  let last = revisionBefore;
+  const onChange = (ev: ChangeEvent) => {
+    if (ev.revision === last) return; // a transcript saved: not part of the undo history
+    if (ev.source !== 'assistant' || ev.revision !== last + 1) mixed = true;
+    last = ev.revision;
+  };
+  store.on('change', onChange);
+
+  let error: ChatErrorCode | null = null;
+  let stopped = false;
+  let rounds = 0;
+  try {
+    for (;;) {
+      if (signal.aborted) {
+        stopped = true;
+        break;
+      }
+      let r: TurnResult;
+      try {
+        r = await provider.turn({ system, tools, messages, signal });
+      } catch (e) {
+        if (signal.aborted) stopped = true;
+        else error = e instanceof ProviderError ? e.code : 'failed';
+        break;
+      }
+      messages.push({ role: 'assistant', text: r.text, calls: r.calls, raw: r.raw });
+      if (r.text) yield { type: 'text', delta: r.text };
+      if (r.stop === 'limit' || r.stop === 'refusal') {
+        error = r.stop;
+        break;
+      }
+      if (r.stop !== 'tools' || !r.calls.length) break;
+      if (rounds >= maxRounds) {
+        // its calls never run, so they are never sent back (see wire.ts answeredCalls)
+        error = 'limit';
+        break;
+      }
+      rounds++;
+      // every call gets a result in the next message, also when it did not run
+      const results: ToolOutcome[] = [];
+      for (const c of r.calls) {
+        const t = tools.find((x) => x.name === c.name);
+        if (signal.aborted) {
+          results.push({ callId: c.id, text: STOPPED_NOTE, isError: true });
+          continue;
+        }
+        yield { type: 'tool', name: c.name, status: 'start' };
+        // a tool she sees starting runs to its end (an export is cancelled by the signal)
+        const out = t ? await runTool(t, ctx, c.input) : { text: `Error: there is no tool called ${c.name}.`, isError: true };
+        results.push({ callId: c.id, ...out });
+        yield { type: 'tool', name: c.name, status: out.isError ? 'error' : 'done' };
+        if (c.name === 'report_progress' && !out.isError) yield { type: 'progress' };
+      }
+      messages.push({ role: 'tool', results });
+      if (signal.aborted) {
+        stopped = true;
+        break;
+      }
+    }
+  } finally {
+    store.off('change', onChange);
+  }
+
+  // The plan of a reply that did not finish ends as stopped; one that finished without saying so, as done.
+  try {
+    if (stopped || error) {
+      if (store.progress?.source === 'assistant') store.stopProgress();
+    } else {
+      finishPlan(store);
+    }
+  } catch { /* the project was closed meanwhile: the next open stops a plan left open (see chat-store.ts) */ }
+
+  const revisionAfter = store.project.revision;
+  if (revisionAfter !== last) mixed = true;
+  if (error) yield { type: 'error', code: error };
+  yield {
+    type: 'done', replyId, revisionBefore, revisionAfter, changed: revisionAfter !== revisionBefore,
+    ...(stopped ? { stopped: true as const } : {}), ...(mixed ? { mixed: true as const } : {}),
+  };
+}
+
+/** An open plan of the assistant's, at the end of a reply that finished: done. */
+function finishPlan(store: ProjectStore) {
+  store.syncProgress();
+  const p = store.progress;
+  if (!p || p.source !== 'assistant' || p.done || p.stopped) return;
+  const { source, ...rest } = p;
+  store.setProgress({ ...rest, current: rest.steps.length, done: true }, source);
+}

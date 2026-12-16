@@ -1,0 +1,461 @@
+{
+  "instructions": "Lynk Motion edits short social videos as data.\nWorkflow: get_context (ids, times, transcript, silences) → apply_ops (atomic JSON ops; see get_reference section \"ops\") → render_frame or render_contact_sheet to check → export.\nCall report_progress with all your steps before your first edit, again after each step, and with done: true at the end; the person watches these steps in the studio.\nThe context lists \"Notes from the person\" (markers of kind \"note\"): act on each one, then remove it with the marker.remove op.\nTimes are seconds on the timeline (snapped to frames). Track 0 is the bottom layer. A failed batch changes nothing and returns the failing op index, a code and a hint.\nEvery tool takes an optional \"project\" folder; without it the folder `lynk mcp` was started with is used, else the project open in the Lynk Motion studio.",
+  "tools": [
+    {
+      "name": "create_project",
+      "description": "Create a project folder (default 1080×1920 9:16 @ 30 fps) and make it the default project.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "Folder to create."
+          },
+          "name": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "height": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "fps": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "dir"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "get_context",
+      "description": "Compact Markdown overview: settings, tracks and clips (ids, timecodes, source ranges, text), the transcript on the timeline as sentences with word ids, silences, scene changes and available presets. Read this before editing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "type": "string"
+          },
+          "words": {
+            "description": "Also list every timeline word with its id and time (for word-level cuts and caption fixes).",
+            "type": "boolean"
+          },
+          "catalogue": {
+            "description": "Include presets, templates, fonts and scenes (default true).",
+            "type": "boolean"
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "get_project",
+      "description": "The full project.json (exact values of every field).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "type": "string"
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "get_reference",
+      "description": "Reference generated from the schemas: \"ops\" (every operation and its fields, error codes), \"clips\" (clip types), \"project\" (file format, styles, keyframes), \"presets\" (animations, text/caption styles, templates, 3D scenes, fonts).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "section": {
+            "type": "string",
+            "enum": [
+              "ops",
+              "clips",
+              "project",
+              "presets"
+            ]
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "apply_ops",
+      "description": "Apply a batch of edit operations atomically (all or nothing; one undo step). Example: [{\"op\":\"clip.add\",\"trackId\":\"t_…\",\"clip\":{\"type\":\"text\",\"text\":\"3 tips\",\"start\":0,\"duration\":2,\"style\":{\"preset\":\"bold-pop\"},\"animations\":[{\"preset\":\"popIn\"}]}}, {\"op\":\"timeline.removeSilences\",\"minDuration\":0.4}]. See get_reference(\"ops\").",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "type": "string"
+          },
+          "ops": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "description": "Operations, each with an \"op\" name."
+          }
+        },
+        "required": [
+          "ops"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "undo",
+      "description": "Undo the last batch (shared history with the studio and CLI).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "type": "string"
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "redo",
+      "description": "Redo the last undone batch.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "type": "string"
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "import_media",
+      "description": "Copy video/audio/image files into the project, probe and analyse them (silences, scene changes, loudness). Returns media ids for clips.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "type": "string"
+          },
+          "files": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Absolute file paths."
+          },
+          "analyze": {
+            "description": "Default true.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "transcribe",
+      "description": "Word-level transcript for a media id (or \"all\"). Providers: whisper (local), openai, deepgram, elevenlabs; or import a .srt/.vtt/.json with \"from\". Then use captions.generate and timeline.removeWords.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "type": "string"
+          },
+          "mediaId": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "language": {
+            "description": "e.g. \"en\", \"nl\".",
+            "type": "string"
+          },
+          "from": {
+            "description": "Path of an existing subtitle/transcript file to import.",
+            "type": "string"
+          },
+          "force": {
+            "description": "Replace an existing transcript. Without it, media that already has one is refused (\"all\" skips it), so hand corrections are kept.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mediaId"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "render_frame",
+      "description": "Render the frame at a time exactly as the export will look, returned as a PNG image.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "type": "string"
+          },
+          "time": {
+            "description": "Seconds (1.5) or a timecode (\"00:00:01:15\", \"0:01.5\").",
+            "type": [
+              "number",
+              "string"
+            ]
+          },
+          "width": {
+            "description": "Image width (default 720 or less).",
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 2160
+          }
+        },
+        "required": [
+          "time"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "render_contact_sheet",
+      "description": "A grid of frames with timecodes (default 12 evenly spaced) to review pacing, captions and layout of the whole edit in one image.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "type": "string"
+          },
+          "times": {
+            "type": "array",
+            "items": {
+              "description": "Seconds (1.5) or a timecode (\"00:00:01:15\", \"0:01.5\").",
+              "type": [
+                "number",
+                "string"
+              ]
+            }
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 48
+          },
+          "columns": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12
+          },
+          "cellWidth": {
+            "type": "integer",
+            "minimum": 64,
+            "maximum": 640
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "export",
+      "description": "Render and encode an H.264 MP4 tuned for a platform (smallest file at high quality). Returns file, size, bitrate and warnings.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "type": "string"
+          },
+          "preset": {
+            "description": "tiktok, instagram-reels, instagram-feed, youtube-shorts, youtube, linkedin, x, whatsapp, custom (see list_presets). Default tiktok.",
+            "type": "string"
+          },
+          "quality": {
+            "type": "string",
+            "enum": [
+              "small",
+              "balanced",
+              "high"
+            ]
+          },
+          "targetSizeMB": {
+            "description": "Two-pass encode to hit this size.",
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "out": {
+            "description": "Output path (default: exports/).",
+            "type": "string"
+          },
+          "range": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "number",
+                "minimum": 0
+              },
+              "end": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ]
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "report_progress",
+      "description": "Tell the person what you are about to do. Call once with all steps before your first edit, then after each step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "type": "string"
+          },
+          "steps": {
+            "description": "Your plan: 1 to 12 short step names, each at most 80 characters. Required on the first call and for new work after a finished plan; later calls of the same plan may leave it out.",
+            "minItems": 1,
+            "maxItems": 12,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "current": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "0-based index of the step you are on now."
+          },
+          "done": {
+            "description": "Set true when everything is finished.",
+            "type": "boolean"
+          },
+          "etaSeconds": {
+            "description": "Rough seconds left, if you know (at most 86400).",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400
+          }
+        },
+        "required": [
+          "current"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "list_presets",
+      "description": "Export platform presets and quality levels, plus configured transcription and cut-out providers.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "cutout",
+      "description": "Cut out the subject (person/product) of an image (remove.bg) or video (Replicate matting → green screen + chroma key). Imports the result and explains how to place it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "Project folder. Default: the folder the server was started with (or the last created project), else the project open in the Lynk Motion studio.",
+            "type": "string"
+          },
+          "mediaId": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "removebg",
+              "replicate"
+            ]
+          }
+        },
+        "required": [
+          "mediaId"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    }
+  ]
+}

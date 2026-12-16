@@ -15,7 +15,7 @@ export interface StatusInput {
   progressAt: number | null;
   stoppedAt: { step: number; total: number } | null;
   now: number;
-  /** When the studio opened; a plan already stale by then counts as finished (see effectiveProgress). */
+  /** When the studio opened; a plan already stale by then counts as stopped (see effectiveProgress). */
   openedAt?: number | null;
 }
 
@@ -30,6 +30,10 @@ export function statusOf(input: StatusInput): Status {
     : input;
   if (i.stage === 'working') return { kind: 'live' };
   if (i.stoppedAt) return { kind: 'stopped', step: i.stoppedAt.step, total: i.stoppedAt.total };
+  if (i.progress && !i.progress.done && i.progress.stopped) {
+    const total = i.progress.steps.length;
+    return { kind: 'stopped', step: Math.min(i.progress.current + 1, total), total };
+  }
   if (i.progress && !i.progress.done) return { kind: 'live' };
   const finished = i.progress?.done && i.progressAt ? i.progressAt : null;
   // A plan marked done after the last edit means Claude has finished, however recent that edit was.

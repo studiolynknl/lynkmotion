@@ -236,7 +236,7 @@ export const nl: Strings = {
     providerQuestion: 'Welke AI bewerkt je video?', providerGroup: 'Aanbieder',
     providers: { claude: { name: 'Claude', by: 'Van Anthropic' }, chatgpt: { name: 'ChatGPT', by: 'Van OpenAI' } },
     keyLabel: { claude: 'Sleutel van Anthropic', chatgpt: 'Sleutel van OpenAI' },
-    keyPlaceholder: 'Plak je sleutel hier', change: 'Wijzigen', save: 'Bewaren', cancel: 'Annuleren',
+    keyPlaceholder: 'Plak je sleutel hier', change: 'Wijzigen', save: 'Bewaren', cancel: 'Annuleren', retry: 'Opnieuw proberen',
     keyStatus: {
       checking: 'Sleutel controleren…',
       ok: 'Werkt. Bewaard op deze computer.',

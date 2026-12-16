@@ -439,8 +439,9 @@ function registerIpc() {
     void shell.openExternal(KEY_PAGES[provider]).catch((err: Error) => log(`could not open the key page: ${err.message}`));
     return true;
   });
-  // "Andere AI-app koppelen" on the start screen, which has no studio server to ask
-  ipcMain.handle('lynk:agent-config', (e) => (trusted(e) ? agentConfigFor(lynkLaunch()) : null));
+  // "Andere AI-app koppelen" on the start screen, which has no studio server to ask: the start screen
+  // and the studio only, as for the assistant's calls below
+  ipcMain.handle('lynk:agent-config', (e) => (mayAssist(e) ? agentConfigFor(lynkLaunch()) : null));
   // Settings › AI-assistent, from the start screen and from the studio: those two pages only, not any
   // other file: page. The key goes from the page to main once; only its hint and status come back, and a
   // refusal is a sentence in her language (the reason, if any, goes to main.log).

@@ -32,6 +32,16 @@ export const KEY_PAGES: Record<ProviderId, string> = {
 
 export const PROVIDERS: readonly ProviderId[] = ['claude', 'chatgpt'];
 
+/**
+ * The backend's hint (`sk-ant-…3f9a`) split for showing as R3-01 draws it, `sk-ant-` dots `3f9a`: its
+ * start and its last four, nothing more (the hint is all the page ever has). Null for any other shape.
+ */
+export function hintParts(hint: string): { start: string; end: string } | null {
+  const at = hint.indexOf('…');
+  if (at < 0 || hint.indexOf('…', at + 1) >= 0) return null;
+  return { start: hint.slice(0, at), end: hint.slice(at + 1) };
+}
+
 const STATUSES: readonly KeyStatus[] = ['ok', 'missing', 'invalid', 'no-credit', 'rate-limited', 'offline'];
 const CODES: readonly AssistantError[] = ['BAD_PROVIDER', 'BAD_KEY', 'NOT_ENCRYPTED', 'KEY_NOT_SAVED', 'PROVIDER_NOT_SAVED', 'NOT_ALLOWED'];
 

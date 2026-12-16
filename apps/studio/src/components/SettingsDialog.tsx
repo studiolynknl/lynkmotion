@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
-import { assistant, KEY_PAGES, PROVIDERS, type AssistantError, type AssistantResult, type AssistantView, type ProviderId } from '../lib/assistant.ts';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { assistant, hintParts, KEY_PAGES, PROVIDERS, type AssistantError, type AssistantResult, type AssistantView, type ProviderId } from '../lib/assistant.ts';
 import { desktop } from '../lib/desktop.ts';
 import { getMotionPreference, setMotionPreference, type MotionPreference } from '../lib/motion.ts';
 import { setSafeZones, useSafeZones } from '../lib/prefs.ts';
@@ -77,13 +77,22 @@ function GeneralSettings() {
   );
 }
 
+/** The hint as R3-01 draws it, `sk-ant-` dots `3f9a`, built from the backend's `sk-ant-…3f9a`; the dots are not read out. */
+function KeyHint({ hint }: { hint: string }) {
+  const parts = hintParts(hint);
+  if (!parts) return <>{hint}</>;
+  return <>{parts.start}<span aria-hidden>{'•'.repeat(10)}</span>{parts.end}</>;
+}
+
 /**
  * AI-assistent: Claude or ChatGPT (a radio group of two cards), the chosen provider's key, its status,
  * the cost note with the link to the provider's key page, and "Andere AI-app koppelen".
  *
  * The key field is not React state: the typed key is read from the field once when she saves, sent to
  * main (the app) or the studio server (a browser), and the field is cleared. What comes back, and what
- * is shown, is the hint (`sk-ant-…3f9a`) and the status, never the key.
+ * is shown, is the hint (`sk-ant-…3f9a`) and the status, never the key. The field is a text field drawn
+ * as dots, outside any form: a password field in a form that goes away would look like a login to the
+ * browser, which would offer to keep the key in its password manager.
  */
 function AssistantSettings({ onConnect }: { onConnect(): void }) {
   const s = useStrings(); const S = s.settings;
@@ -100,6 +109,7 @@ function AssistantSettings({ onConnect }: { onConnect(): void }) {
   const [typed, setTyped] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const changeButton = useRef<HTMLButtonElement>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
   const live = useRef(true);
   /** Only the answer to the latest request counts (she may click the other card before the first answer). */
   const latest = useRef(0);
@@ -110,10 +120,19 @@ function AssistantSettings({ onConnect }: { onConnect(): void }) {
     return true;
   };
 
+  /** Ask the backend how things are: on opening, and again from Opnieuw proberen. */
+  const load = async (retry: boolean) => {
+    const n = ++latest.current;
+    setError(null);
+    const r = await assistant.get();
+    if (!answer(n, r) || !retry) return;
+    // the retry button has gone: focus what took its place (or the button again, if it failed again)
+    requestAnimationFrame(() => (r.ok ? changeButton.current ?? field.current : retryButton.current)?.focus());
+  };
+
   useEffect(() => {
     live.current = true;
-    const n = ++latest.current;
-    void assistant.get().then((r) => answer(n, r));
+    void load(false);
     return () => { live.current = false; };
   }, []);
 
@@ -121,6 +140,8 @@ function AssistantSettings({ onConnect }: { onConnect(): void }) {
   // the backend has answered for the provider shown
   const known = !!info && info.provider === provider && !choosing;
   const showHint = known && !!info.keyHint && !editing;
+  // the first look failed: nothing to show but why, and a way to ask again
+  const loadFailed = !info && !choosing && !!error;
 
   const choose = async (p: ProviderId) => {
     if (p === provider) return;
@@ -130,8 +151,7 @@ function AssistantSettings({ onConnect }: { onConnect(): void }) {
     if (answer(n, r)) setChoosing(null);
   };
 
-  const save = async (e: FormEvent) => {
-    e.preventDefault();
+  const save = async () => {
     const el = field.current;
     if (!el || savingKey) return;
     const key = el.value;
@@ -163,13 +183,20 @@ function AssistantSettings({ onConnect }: { onConnect(): void }) {
     setEditing(false); setTyped(false); setError(null);
   };
 
+  const onFieldKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    void save();
+  };
+
   const openKeyPage = (e: MouseEvent<HTMLAnchorElement>) => {
     // in the app, main opens the page in her browser; in a browser, the link opens a new tab
     if (desktop.openKeyPage(provider)) e.preventDefault();
   };
 
-  // while she types a new key, the old key's status would describe the wrong key
-  const status = !known || savingKey ? 'checking' : editing || info.status === 'missing' ? null : info.status;
+  // while she types a new key, the old key's status would describe the wrong key; after a refusal the
+  // error says what happened, never "checking" next to it
+  const status = savingKey || (!known && !error) ? 'checking' : !known || editing || info.status === 'missing' ? null : info.status;
 
   return (
     <div className="ui-assistant">
@@ -185,33 +212,41 @@ function AssistantSettings({ onConnect }: { onConnect(): void }) {
       </DialogSection>
 
       <div className="ui-key">
-        {showHint || !known ? (
+        {loadFailed && error ? (
+          <div className="ui-key-row ui-key-retry">
+            <div className="ui-key-status t-label is-problem" role="alert" data-testid="settings-key-error">
+              <Icon name="alert" size={16} />{S.errors[error]}
+            </div>
+            <button ref={retryButton} type="button" className="btn" onClick={() => void load(true)} data-testid="settings-key-retry">{S.retry}</button>
+          </div>
+        ) : showHint || !known ? (
           <>
             <div className="ui-key-label t-caption" id={`${keyId}-label`}>{S.keyLabel[provider]}</div>
             <div className="ui-key-row">
               <span className="ui-key-box" role="group" aria-labelledby={`${keyId}-label`}>
                 <Icon name="key" size={18} />
-                <span className="ui-key-hint" data-testid="settings-key-hint">{showHint ? info.keyHint : ''}</span>
+                <span className="ui-key-hint" data-testid="settings-key-hint">{showHint && info.keyHint ? <KeyHint hint={info.keyHint} /> : ''}</span>
               </span>
               <button ref={changeButton} type="button" className="btn" onClick={change} disabled={!showHint} data-testid="settings-key-change">{S.change}</button>
             </div>
           </>
         ) : (
-          <form className="ui-key-form" onSubmit={(e) => void save(e)}>
+          <div className="ui-key-edit">
             <label className="ui-key-label t-caption" htmlFor={`${keyId}-input`}>{S.keyLabel[provider]}</label>
             <div className="ui-key-row">
               <span className="ui-key-box ui-key-box--input">
                 <Icon name="key" size={18} />
                 <input
-                  ref={field} id={`${keyId}-input`} type="password" autoComplete="off" spellCheck={false} autoCapitalize="off" autoCorrect="off"
-                  readOnly={savingKey} placeholder={S.keyPlaceholder} onInput={(e) => setTyped(!!e.currentTarget.value.trim())} data-testid="settings-key-input"
-                  aria-describedby={error ? `${keyId}-error` : undefined}
+                  ref={field} id={`${keyId}-input`} type="text" className="ui-key-input" autoComplete="off" spellCheck={false} autoCapitalize="off" autoCorrect="off"
+                  data-1p-ignore="" data-lpignore="true" data-form-type="other"
+                  readOnly={savingKey} placeholder={S.keyPlaceholder} onInput={(e) => setTyped(!!e.currentTarget.value.trim())} onKeyDown={onFieldKey}
+                  data-testid="settings-key-input" aria-describedby={error ? `${keyId}-error` : undefined}
                 />
               </span>
               {info?.keyHint && <button type="button" className="btn" onClick={cancel} disabled={savingKey}>{S.cancel}</button>}
-              <button type="submit" className="btn" disabled={!typed || savingKey} data-testid="settings-key-save">{S.save}</button>
+              <button type="button" className="btn" onClick={() => void save()} disabled={!typed || savingKey} data-testid="settings-key-save">{S.save}</button>
             </div>
-          </form>
+          </div>
         )}
         {status && (
           <div className={`ui-key-status t-label ${status === 'ok' || status === 'checking' ? '' : 'is-problem'}`} role="status" data-testid="settings-key-status">
@@ -219,7 +254,7 @@ function AssistantSettings({ onConnect }: { onConnect(): void }) {
             {S.keyStatus[status]}
           </div>
         )}
-        {error && (
+        {error && !loadFailed && (
           <div className="ui-key-status t-label is-problem" role="alert" id={`${keyId}-error`} data-testid="settings-key-error">
             <Icon name="alert" size={16} />{S.errors[error]}
           </div>

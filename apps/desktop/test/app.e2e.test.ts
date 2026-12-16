@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { createRequire } from 'node:module';
 import { constants as osConstants, getPriority } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { _electron, type ElectronApplication, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ProjectStore } from '@lynkmotion/engine';
@@ -379,7 +380,7 @@ describe('settings on the start screen', () => {
       await keyField(dlg, 'Sleutel van OpenAI').fill(KEY);
       await dlg.getByRole('button', { name: 'Bewaren' }).click();
       await dlg.locator('[data-testid=settings-key-status]', { hasText: 'Werkt. Bewaard op deze computer.' }).waitFor({ timeout: 40_000 });
-      expect(await dlg.locator('[data-testid=settings-key-hint]').textContent()).toBe('sk-proj-…9b2c');
+      expect(await dlg.locator('[data-testid=settings-key-hint]').textContent()).toBe('sk-proj-••••••••••9b2c');
       expect(await page.content()).not.toContain(KEY);
       expect(await page.evaluate(() => JSON.stringify({ ...localStorage }))).not.toContain(KEY);
       // checked with the provider (the fake), with the key; kept encrypted, never as text
@@ -434,7 +435,7 @@ describe('settings on the start screen', () => {
       await page.click('[data-testid=settings-open]');
       await dlg.waitFor();
       await dlg.getByRole('tab', { name: 'AI assistant' }).click();
-      await dlg.locator('[data-testid=settings-key-hint]', { hasText: 'sk-proj-…9b2c' }).waitFor();
+      await dlg.locator('[data-testid=settings-key-hint]', { hasText: 'sk-proj-••••••••••9b2c' }).waitFor();
       expect(await dlg.getByRole('radio', { name: /ChatGPT/ }).getAttribute('aria-checked')).toBe('true');
       expect(errors).toEqual([]);
     } finally {
@@ -442,6 +443,41 @@ describe('settings on the start screen', () => {
       await fake.close();
     }
   }, 120_000);
+});
+
+describe('IPC trust for Settings', () => {
+  it('only the start screen and the studio get the connect config and the key calls; another file: page gets nothing', async () => {
+    const userData = withRecent([]);
+    const other = join(userData, 'other.html');
+    writeFileSync(other, '<!doctype html><title>other</title><p>other</p>');
+    const { app, page } = await launch(userData, {}, 'nl');
+    type Bridge = { agentConfig(): Promise<unknown>; openKeyPage(p: string): Promise<boolean>; assistant: { get(): Promise<unknown> } };
+    try {
+      await page.waitForSelector('[data-testid=welcome]');
+      // the start screen: its own config for "Andere AI-app koppelen"
+      const mine = await page.evaluate(() => (window as unknown as { lynkDesktop: Bridge }).lynkDesktop.agentConfig()) as { config: { mcpServers: Record<string, unknown> } } | null;
+      expect(mine?.config.mcpServers.lynkmotion).toBeTruthy();
+      // the same bridge in another file: page of the app's own
+      const opened = app.waitForEvent('window');
+      await app.evaluate(({ BrowserWindow }, { url, preload }) => {
+        const w = new BrowserWindow({ show: false, webPreferences: { preload, contextIsolation: true, sandbox: true } });
+        void w.loadURL(url);
+      }, { url: pathToFileURL(other).href, preload: join(ROOT, 'dist', 'preload.cjs') });
+      const stranger = await opened;
+      await stranger.waitForLoadState();
+      expect(stranger.url()).toMatch(/^file:.*other\.html$/);
+      const answers = await stranger.evaluate(async () => {
+        const b = (window as unknown as { lynkDesktop: Bridge }).lynkDesktop;
+        return { config: await b.agentConfig(), keyPage: await b.openKeyPage('claude'), assistant: await b.assistant.get() };
+      });
+      expect(answers.config).toBeNull();
+      expect(answers.keyPage).toBe(false);
+      // nothing about her keys either (the studio reads null as NOT_ALLOWED)
+      expect(answers.assistant).toBeNull();
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
 });
 
 describe('studio server process', () => {

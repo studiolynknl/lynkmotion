@@ -1492,6 +1492,8 @@ describe('connect dialog (e2e)', () => {
 describe('settings: Algemeen and AI-assistent (e2e)', () => {
   // test-only key: never a real one; the provider is the fake below
   const KEY = `sk-ant-api03-${'testkey'.repeat(6)}3f9a`;
+  /** The hint as R3-01 draws it: the key's start, dots, its last four (from the backend's `sk-ant-…3f9a`). */
+  const HINT = 'sk-ant-••••••••••3f9a';
   let fake: FakeApi;
   let keysDir: string;
   let sp: { dir: string; srv: Server };
@@ -1595,10 +1597,17 @@ describe('settings: Algemeen and AI-assistent (e2e)', () => {
     // no key yet: a field to paste one into
     const field = keyField(dlg, 'Sleutel van Anthropic');
     await field.waitFor();
+    // nothing a password manager takes for a login: no form, no password field, the key hidden by CSS
+    expect(await dlg.locator('form').count()).toBe(0);
+    expect(await ps.locator('input[type=password]').count()).toBe(0);
+    expect(await field.getAttribute('type')).toBe('text');
+    expect(await field.getAttribute('autocomplete')).toBe('off');
+    expect(await field.evaluate((el) => getComputedStyle(el).getPropertyValue('-webkit-text-security'))).toBe('disc');
     await field.fill(KEY);
-    await dlg.getByRole('button', { name: 'Bewaren' }).click();
+    // Enter saves, as Bewaren does
+    await field.press('Enter');
     await dlg.locator('[data-testid=settings-key-status]', { hasText: 'Werkt. Bewaard op deze computer.' }).waitFor();
-    expect(await dlg.locator('[data-testid=settings-key-hint]').textContent()).toBe('sk-ant-…3f9a');
+    expect(await dlg.locator('[data-testid=settings-key-hint]').textContent()).toBe(HINT);
     // the typed key is gone from the page: not in the DOM, a field, storage or the address
     expect(await ps.content()).not.toContain(KEY);
     expect(await ps.evaluate(() => [...document.querySelectorAll('input')].map((i) => i.value).join('\n'))).not.toContain(KEY);
@@ -1613,14 +1622,14 @@ describe('settings: Algemeen and AI-assistent (e2e)', () => {
     expect(await field.inputValue()).toBe('');
     expect(await dlg.getByRole('button', { name: 'Bewaren' }).isDisabled()).toBe(true);
     await dlg.getByRole('button', { name: 'Annuleren' }).click();
-    expect(await dlg.locator('[data-testid=settings-key-hint]').textContent()).toBe('sk-ant-…3f9a');
+    expect(await dlg.locator('[data-testid=settings-key-hint]').textContent()).toBe(HINT);
     expect(JSON.parse(readFileSync(join(keysDir, 'keys.json'), 'utf8')).claude).toBe(KEY);
     await closeSettings();
 
     // opened again: the hint and the status come from the server
     const again = await openSettings('AI-assistent');
     await again.locator('[data-testid=settings-key-status]', { hasText: 'Werkt. Bewaard op deze computer.' }).waitFor();
-    expect(await again.locator('[data-testid=settings-key-hint]').textContent()).toBe('sk-ant-…3f9a');
+    expect(await again.locator('[data-testid=settings-key-hint]').textContent()).toBe(HINT);
 
     // ChatGPT: chosen for every project, with its own (empty) key field
     await again.getByRole('radio', { name: /ChatGPT/ }).click();
@@ -1661,12 +1670,41 @@ describe('settings: Algemeen and AI-assistent (e2e)', () => {
     await closeSettings();
   });
 
+  it('a failed first load offers a retry, never "checking" next to the error', async () => {
+    // the server's answer to the first look is lost: a code the studio does not know, in English
+    await ps.route('**/api/assistant', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'SOMETHING_NEW', message: 'Internal failure in English' } }) }));
+    const dlg = await openSettings('AI-assistent').catch(async (e) => { await ps.unroute('**/api/assistant'); throw e; });
+    try {
+      const error = dlg.locator('[data-testid=settings-key-error]');
+      await error.filter({ hasText: 'Dat lukte niet. Probeer het nog eens.' }).waitFor();
+      // the two never show together: no "Sleutel controleren…" next to the error
+      expect(await dlg.locator('[data-testid=settings-key-status]').count()).toBe(0);
+      expect(await dlg.textContent()).not.toContain('Sleutel controleren');
+      expect(await dlg.textContent()).not.toContain('Internal failure');
+    } finally {
+      await ps.unroute('**/api/assistant');
+    }
+    // a way forward: Opnieuw proberen asks again, and the saved key's hint and status come back
+    await dlg.getByRole('button', { name: 'Opnieuw proberen' }).click();
+    await dlg.locator('[data-testid=settings-key-status]', { hasText: 'Werkt. Bewaard op deze computer.' }).waitFor();
+    expect(await dlg.locator('[data-testid=settings-key-hint]').textContent()).toBe(HINT);
+    expect(await dlg.locator('[data-testid=settings-key-error]').count()).toBe(0);
+    await closeSettings();
+  });
+
   it('Waar vind ik mijn sleutel? opens the provider\'s key page in a new tab', async () => {
     const dlg = await openSettings('AI-assistent');
     const link = dlg.getByRole('link', { name: 'Waar vind ik mijn sleutel?' });
     expect(await link.getAttribute('href')).toBe('https://console.anthropic.com/settings/keys');
     expect(await link.getAttribute('target')).toBe('_blank');
     expect(await link.getAttribute('rel')).toBe('noopener');
+    // it flows on after the cost sentence, as on R3-01: it starts on that sentence's last line
+    expect(await link.evaluate((a) => {
+      const range = document.createRange();
+      range.selectNodeContents(a.parentElement!.firstChild!);
+      const lines = range.getClientRects();
+      return Math.abs(a.getClientRects()[0].top - lines[lines.length - 1].top) < 4;
+    })).toBe(true);
     await dlg.getByRole('radio', { name: /ChatGPT/ }).click();
     await expect.poll(() => link.getAttribute('href')).toBe('https://platform.openai.com/api-keys');
     await dlg.getByRole('radio', { name: /Claude/ }).click();

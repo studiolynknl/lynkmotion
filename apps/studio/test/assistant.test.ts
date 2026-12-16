@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { assistant, KEY_PAGES } from '../src/lib/assistant.ts';
+import { assistant, hintParts, KEY_PAGES } from '../src/lib/assistant.ts';
 import { en, nl } from '../src/strings/index.ts';
 
 const realFetch = globalThis.fetch;
@@ -62,5 +62,16 @@ describe('Settings › AI-assistent calls', () => {
       }
     }
     expect(KEY_PAGES).toEqual({ claude: 'https://console.anthropic.com/settings/keys', chatgpt: 'https://platform.openai.com/api-keys' });
+  });
+});
+
+describe('the key hint as R3-01 draws it', () => {
+  it('splits the backend hint into its start and last four, for dots in between; never more than the hint', () => {
+    expect(hintParts('sk-ant-…3f9a')).toEqual({ start: 'sk-ant-', end: '3f9a' });
+    expect(hintParts('sk-proj-…9b2c')).toEqual({ start: 'sk-proj-', end: '9b2c' });
+    // a short key: the backend gives no last four
+    expect(hintParts('sk-…')).toEqual({ start: 'sk-', end: '' });
+    // anything else is shown as it came
+    expect(hintParts('abcd')).toBeNull();
   });
 });

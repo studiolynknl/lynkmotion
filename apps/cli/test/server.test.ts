@@ -56,7 +56,7 @@ describe('studio server', () => {
       // …and the UI can undo the agent's edit
       const u = await (await fetch(`${srv.url}/api/undo`, { method: 'POST' })).json();
       expect(u.ok).toBe(true);
-      expect(u.project.name).toBe('From UI');
+      expect(srv.store.project.name).toBe('From UI');
       ws.close();
 
       const html = await fetch(`${srv.url}/`);
@@ -90,6 +90,27 @@ describe('studio server', () => {
       expect(changes[0].project.revision).toBe(1);
       await new Promise((res) => setTimeout(res, 200));
       expect(changes).toHaveLength(1);
+      ws.close();
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('undo and redo replies carry the revision, not the project', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Terug' });
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      await srv.store.apply([{ op: 'project.update', name: 'Nieuw' }], { source: 'studio' });
+      const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      await nextMessage(ws, (m) => m.type === 'hello');
+      for (const [path, revision, name] of [['/api/undo', 2, 'Terug'], ['/api/redo', 3, 'Nieuw']] as const) {
+        const changed = nextMessage(ws, (m) => m.type === 'change' && m.revision === revision);
+        const body = await (await fetch(`${srv.url}${path}`, { method: 'POST' })).json() as Record<string, unknown>;
+        expect(body).toEqual({ ok: true, revision });
+        // the project reaches the studio in the broadcast
+        expect(((await changed).project as { name: string }).name).toBe(name);
+      }
       ws.close();
     } finally {
       await srv.close();

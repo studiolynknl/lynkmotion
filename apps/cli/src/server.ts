@@ -239,7 +239,8 @@ export async function startStudioServer(opts: {
     }
     if (post && (path === '/api/undo' || path === '/api/redo')) {
       const done = await (path === '/api/undo' ? store.undo('studio') : store.redo('studio'));
-      sendJson(res, 200, { ok: done, project: store.project, canUndo: store.canUndo, canRedo: store.canRedo });
+      // as for ops: the project and canUndo/canRedo reach every client in the 'change' broadcast
+      sendJson(res, 200, { ok: done, revision: store.project.revision });
       return true;
     }
     if (post && path === '/api/import') {

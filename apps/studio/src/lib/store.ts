@@ -252,7 +252,10 @@ function settleRevisions() {
   for (const w of [...revisionWaiters]) if (w.revision <= have) w.done();
 }
 
-/** Resolves once the store holds `revision` or a newer one. */
+/**
+ * Resolves once the store holds `revision` or a newer one. While the socket is not open no broadcast is
+ * coming, so the project is fetched at once; otherwise only after BROADCAST_WAIT_MS without it.
+ */
 function untilRevision(revision: number): Promise<void> {
   if ((useStudio.getState().project?.revision ?? -1) >= revision) return Promise.resolve();
   return new Promise((resolve) => {
@@ -264,10 +267,10 @@ function untilRevision(revision: number): Promise<void> {
         resolve();
       },
     };
-    const timer = setTimeout(() => {
-      api.project().then((p) => acceptProject(p.project), () => undefined).finally(() => w.done());
-    }, BROADCAST_WAIT_MS);
+    const fetchIt = () => { api.project().then((p) => acceptProject(p.project), () => undefined).finally(() => w.done()); };
+    const timer = useStudio.getState().connected ? setTimeout(fetchIt, BROADCAST_WAIT_MS) : undefined;
     revisionWaiters.add(w);
+    if (timer === undefined) fetchIt();
   });
 }
 

@@ -98,9 +98,17 @@ async function openRenderPage(baseUrl: string, index = 0): Promise<Page> {
 export async function renderPages(s: RenderSession, n: number): Promise<Page[]> {
   while (s.pages.length < n) {
     if (s.closed) throw projectClosed();
-    const page = await openRenderPage(s.baseUrl, s.pages.length);
+    let page: Page;
+    try {
+      page = await openRenderPage(s.baseUrl, s.pages.length);
+    } catch (e) {
+      // the project closed meanwhile: a worker browser launched for it must not outlive it
+      if (s.closed) await releaseIdleBrowsers();
+      throw e;
+    }
     if (s.closed) {
       await page.context().close().catch(() => undefined);
+      await releaseIdleBrowsers();
       throw projectClosed();
     }
     s.pages.push(page);
@@ -122,12 +130,41 @@ const projectClosed = () => new Error('The project was closed.');
  */
 export function closeWithSession(store: ProjectStore, close: () => Promise<void>) {
   if (closedStores.has(store)) {
-    void close().catch(() => undefined);
+    void close().catch(() => undefined).then(releaseIdleBrowsers);
     throw projectClosed();
   }
   let set = extraPages.get(store);
   if (!set) extraPages.set(store, (set = new Set()));
   set.add(close);
+}
+
+const closeSignals = new WeakMap<ProjectStore, { promise: Promise<never>; reject(e: Error): void }>();
+
+/**
+ * Rejects once the project closes. Race a Playwright call on one of its pages against it: a page asked
+ * of a context that is being closed never answers.
+ */
+export function untilClosed(store: ProjectStore): Promise<never> {
+  let signal = closeSignals.get(store);
+  if (!signal) {
+    let reject!: (e: Error) => void;
+    const promise = new Promise<never>((_, r) => { reject = r; });
+    promise.catch(() => undefined);
+    signal = { promise, reject };
+    closeSignals.set(store, signal);
+    if (closedStores.has(store)) reject(projectClosed());
+  }
+  return signal.promise;
+}
+
+/**
+ * Throw when the project was closed, after closing any browser launched for it meanwhile (work that
+ * was under way when it closed, such as opening the faces page). Call it after each launch.
+ */
+export async function assertOpen(store: ProjectStore) {
+  if (!closedStores.has(store)) return;
+  await releaseIdleBrowsers();
+  throw projectClosed();
 }
 
 /** A headless render page bound to one project (reused for stills, sheets and exports). */
@@ -219,8 +256,14 @@ async function closeBrowsers() {
 export async function closeRenderSession(store: ProjectStore) {
   if (closedStores.has(store)) return;
   closedStores.add(store);
+  closeSignals.get(store)?.reject(projectClosed());
   await endSession(store);
-  if (!sessions.size && !extraPages.size) await closeBrowsers();
+  await releaseIdleBrowsers();
+}
+
+/** Close the browsers when no open project has pages in them. */
+function releaseIdleBrowsers(): Promise<void> {
+  return !sessions.size && !extraPages.size ? closeBrowsers() : Promise.resolve();
 }
 
 /** Close every render session and browser of this process (it is about to exit). */

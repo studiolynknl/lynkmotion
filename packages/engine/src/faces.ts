@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from 'playwright-core';
 import { sourceDisplaySize, type Analysis, type MediaAsset } from '@lynkmotion/core';
-import { cleanEvalError, closeWithSession, faceGpuFailedNow, getFaceBrowser, getRenderSession } from './browser.ts';
+import { assertOpen, cleanEvalError, closeWithSession, faceGpuFailedNow, getFaceBrowser, getRenderSession, untilClosed } from './browser.ts';
 import { ffmpeg } from './ffmpeg.ts';
 import type { RenderRoutes } from './http/render-routes.ts';
 import type { ProjectStore } from './store.ts';
@@ -58,11 +58,13 @@ async function loadFacesPage(page: Page, baseUrl: string) {
 async function openFacesPage(store: ProjectStore, host?: { routes: RenderRoutes; baseUrl: string }): Promise<Page> {
   const s = await getRenderSession(store, host);
   const { browser, gpu } = await getFaceBrowser();
+  // closed while the browser started: close what was launched for it (a page in a closed context never opens)
+  await assertOpen(store);
   if (gpu) {
     const context = await browser.newContext();
     // a context of its own in the GPU browser: closed with the project
     closeWithSession(store, () => context.close());
-    const page = await context.newPage();
+    const page = await Promise.race([context.newPage(), untilClosed(store)]);
     try {
       // MediaPipe needs WebGL; without it the GPU is no use here
       const webgl = await page.evaluate(() => !!document.createElement('canvas').getContext('webgl2'));
@@ -75,7 +77,7 @@ async function openFacesPage(store: ProjectStore, host?: { routes: RenderRoutes;
       return openFacesPage(store, host);
     }
   }
-  const page = await s.page.context().newPage();
+  const page = await Promise.race([s.page.context().newPage(), untilClosed(store)]);
   closeWithSession(store, () => page.close());
   try {
     await loadFacesPage(page, s.baseUrl);

@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { generateContext } from '@lynkmotion/core';
-import { closeRenderers, detectFaces, faceChromiumArgs, faceLimits, facesPage, faceSampleRate, getRenderSession, ProjectStore, renderStill, withRenderSession } from '../src/index.ts';
+import { closeRenderers, closeRenderSession, detectFaces, faceChromiumArgs, faceLimits, facesPage, faceSampleRate, getRenderSession, ProjectStore, renderPages, renderStill, withRenderSession } from '../src/index.ts';
 import { chromiumUnder, faceVideo, running, tempDir, testMedia } from './fixtures.ts';
 
 afterAll(async () => { await closeRenderers(); });
@@ -281,6 +281,25 @@ describe('face detection', () => {
     await expect(detectFaces(store, asset)).rejects.toThrow(/closed/);
     expect(chromiumUnder().size).toBe(0);
   }, 60_000);
+
+  it.runIf(process.platform === 'linux')('a close that races an in-flight launch leaves no Chromium under the process', async () => {
+    // the project closes at every point of opening its export pages and its faces page
+    for (const kind of ['export pages', 'faces page'] as const) {
+      for (const delay of [0, 20, 100, 150, 200, 225, 250, 275, 300, 400]) {
+        await closeRenderers();
+        const { store, asset } = await storeWithFace();
+        const session = kind === 'export pages' ? await getRenderSession(store) : null;
+        let settled = false;
+        const work = (session ? renderPages(session, 3) : detectFaces(store, asset)).then(() => undefined, () => undefined).finally(() => { settled = true; });
+        await new Promise((r) => setTimeout(r, delay));
+        await closeRenderSession(store);
+        // the work ends (refused or done, never hanging) and no browser outlives the project
+        await expect.poll(() => settled, { timeout: 10_000, message: `${kind} after ${delay} ms` }).toBe(true);
+        await work;
+        await expect.poll(() => [...chromiumUnder().keys()].filter(running), { timeout: 5_000, message: `${kind} after ${delay} ms` }).toEqual([]);
+      }
+    }
+  }, 240_000);
 
   it('a missing Chromium path skips detection with a warning and keeps the analysis', async () => {
     const dir = tempDir('lynk-faces-nochrome-');

@@ -98,6 +98,7 @@ describe('store: edits arrive once', () => {
 
   it('applies each revision once', async () => {
     hello(1);
+    useStudio.setState({ connected: true });
     const seen: number[] = [];
     const stop = useStudio.subscribe((s, prev) => { if (s.project !== prev.project) seen.push(s.project!.revision); });
     try {
@@ -124,6 +125,7 @@ describe('store: edits arrive once', () => {
 
   it('fetches the project when its broadcast does not come', async () => {
     hello(1);
+    useStudio.setState({ connected: true });
     const fetch = vi.fn(async (url: string) => {
       const body = url === '/api/ops' ? { ok: true, revision: 2, created: [], warnings: [] } : { project: { ...project(2), revision: 2 }, fonts: [] };
       return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -137,6 +139,29 @@ describe('store: edits arrive once', () => {
       expect(fetch.mock.calls.map((c) => c[0])).toEqual(['/api/ops', '/api/project']);
       expect(useStudio.getState().project?.revision).toBe(2);
       expect(useStudio.getState().project?.tracks[0].clips).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fetches the project at once while the socket is reconnecting', async () => {
+    hello(1);
+    useStudio.setState({ connected: false });
+    const fetch = vi.fn(async (url: string) => {
+      const body = url === '/api/ops' ? { ok: true, revision: 2, created: ['c1'], warnings: [] } : { project: { ...project(2), revision: 2 }, fonts: [] };
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    globalThis.fetch = fetch as never;
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const applied = useStudio.getState().apply([{ op: 'clip.add' }]).finally(() => { settled = true; });
+      // well before the broadcast wait would run out
+      await vi.advanceTimersByTimeAsync(50);
+      expect(settled).toBe(true);
+      expect(await applied).toEqual({ ok: true, created: ['c1'] });
+      expect(fetch.mock.calls.map((c) => c[0])).toEqual(['/api/ops', '/api/project']);
+      expect(useStudio.getState().project?.revision).toBe(2);
     } finally {
       vi.useRealTimers();
     }

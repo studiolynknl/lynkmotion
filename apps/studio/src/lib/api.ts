@@ -50,8 +50,9 @@ export const api = {
     return r.json();
   },
   ops: (ops: unknown[]) => post<OpsResult>('/api/ops', { ops, source: 'studio' }),
-  undo: () => post<{ ok: boolean }>('/api/undo'),
-  redo: () => post<{ ok: boolean }>('/api/redo'),
+  /** The project comes in the 'change' broadcast, as for ops. */
+  undo: () => post<{ ok: boolean; revision: number }>('/api/undo'),
+  redo: () => post<{ ok: boolean; revision: number }>('/api/redo'),
   transcribe: (mediaId: string, opts: { provider?: string; language?: string; force?: boolean } = {}) => post<{ ok: boolean }>('/api/transcribe', { mediaId, ...opts }),
   cutout: (mediaId: string) => post<{ ok: boolean; hint: string }>('/api/cutout', { mediaId }),
   startExport: (opts: { preset: string; quality: string; targetSizeMB?: number }) => post<ExportJob>('/api/export', opts),

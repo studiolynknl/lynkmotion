@@ -184,6 +184,9 @@ describe('media analysis', () => {
     const glued = at43('ametadata@sil43');
     expect(parsed([glued[0], '[ametadata@sil30 @ 0x9] frame:3 pts:1 pts_time:0.1', `[aac @ 0x1] Qavg: 1.0${glued[1]}`, 'size=N/A time=00:00:03.00', glued[2], canary('ametadata@silcanary')]))
       .toEqual({ ...expected, canary: [{ key: 'start', value: 0 }] });
+    // FFmpeg 7.1 and later print times to the microsecond
+    expect(parsed([canary('ametadata@silcanary'), '[ametadata@sil43 @ 0x1] lavfi.silence_start=2.005375', '[ametadata@sil43 @ 0x1] lavfi.silence_end=3.008'])[-43])
+      .toEqual([{ key: 'start', value: 2.005375 }, { key: 'end', value: 3.008 }]);
     // a line without a context it knows is not counted for any threshold
     expect(parsed(['lavfi.silence_start=1', '[silencedetect @ 0x1] silence_start: 1', '[Parsed_ametadata_999 @ 0x1] lavfi.silence_start=1'])).toEqual({});
   });
@@ -194,7 +197,10 @@ describe('media analysis', () => {
     const stderr = (graph: string) => childProcess.spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', testMedia().talk, '-filter_complex', graph, '-map', '[wavea]', '-f', 'null', '-']).stderr.toString().split('\n');
     const named = parseSilenceLog(stderr(text), names);
     const unnamed = parseSilenceLog(stderr(text.replace(/ametadata@\w+/g, 'ametadata')), names);
-    expect(named.get(-43)).toEqual([{ key: 'start', value: 2.00537 }, { key: 'end', value: 3.008 }, { key: 'start', value: 4.50135 }, { key: 'end', value: 5.01329 }]);
+    // FFmpeg before 7.1 prints six significant digits (2.00537), later versions keep microseconds (2.005375);
+    // the analysis keeps milliseconds, so the place must hold to well under one
+    const at = (key: string, value: number) => ({ key, value: expect.closeTo(value, 4) });
+    expect(named.get(-43)).toEqual([at('start', 2.00537), at('end', 3.008), at('start', 4.50135), at('end', 5.01329)]);
     expect(Object.fromEntries(unnamed)).toEqual(Object.fromEntries(named));
   });
 

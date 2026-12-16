@@ -1594,7 +1594,7 @@ describe('playback with 200 cuts (e2e)', () => {
   it('the playhead line stays with the clock when it holds or runs at another rate', async () => {
     type Lynk = { playhead: { get(): number }; useStudio: { getState(): { playing: boolean; setRate(r: number): void; setPlaying(p: boolean): void } } };
     const setRate = (r: number) => pc.evaluate((x) => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().setRate(x), r);
-    /** For `ms`, after every animation frame: how far the line is from playhead.get() (seconds), and how far the playhead moved. */
+    /** For `ms` (and at least 5 frames), after every animation frame: how far the line is from playhead.get() (seconds), and how far the playhead moved. */
     const sample = (ms: number) => pc.evaluate((span) => new Promise<{ worst: number; n: number; moved: number }>((resolve) => {
       const { playhead } = (window as unknown as { __lynk: Lynk }).__lynk;
       const line = document.querySelector('[data-testid=playhead]')!;
@@ -1609,7 +1609,10 @@ describe('playback with 200 cuts (e2e)', () => {
         const x = line.getBoundingClientRect().x + 0.75 - content.getBoundingClientRect().x;
         worst = Math.max(worst, Math.abs(x / zoom - playhead.get()));
         n++;
-        if (performance.now() < end) step();
+        // at least `ms`, and at least 5 frames: a loaded machine draws fewer frames in the same time
+        // (2 in 800 ms on CI); at most 8 s, so a page that stops drawing still ends the sample
+        const now = performance.now();
+        if ((now < end || n < 5) && now < end - span + 8000) step();
         else resolve({ worst, n, moved: playhead.get() - first });
       }, 0));
       step();
@@ -1643,7 +1646,7 @@ describe('playback with 200 cuts (e2e)', () => {
 
   it('the playhead line follows the J/K/L shuttle, backwards too', async () => {
     type Lynk = { playhead: { get(): number }; useStudio: { getState(): { playing: boolean; rate: number; setPlaying(p: boolean): void } } };
-    /** For `ms`: how far the line strays from playhead.get() (seconds), and how far the playhead moved. */
+    /** For `ms` (and at least 5 frames): how far the line strays from playhead.get() (seconds), and how far the playhead moved. */
     const sample = (ms: number) => pc.evaluate((span) => new Promise<{ worst: number; n: number; moved: number }>((resolve) => {
       const { playhead } = (window as unknown as { __lynk: Lynk }).__lynk;
       const line = document.querySelector('[data-testid=playhead]')!;
@@ -1657,7 +1660,10 @@ describe('playback with 200 cuts (e2e)', () => {
         const x = line.getBoundingClientRect().x + 0.75 - content.getBoundingClientRect().x;
         worst = Math.max(worst, Math.abs(x / zoom - playhead.get()));
         n++;
-        if (performance.now() < end) step();
+        // at least `ms`, and at least 5 frames: a loaded machine draws fewer frames in the same time
+        // (2 in 800 ms on CI); at most 8 s, so a page that stops drawing still ends the sample
+        const now = performance.now();
+        if ((now < end || n < 5) && now < end - span + 8000) step();
         else resolve({ worst, n, moved: playhead.get() - first });
       }, 0));
       step();

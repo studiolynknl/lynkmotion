@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { toClock, type MediaAsset } from '@lynkmotion/core';
 import { api } from '../../lib/api.ts';
-import { assistant, type AssistantView } from '../../lib/assistant.ts';
+import { assistant, startProblem, type AssistantView } from '../../lib/assistant.ts';
 import { useStudio } from '../../lib/store.ts';
 import { draggingFiles, MEDIA_ACCEPT, useMediaUpload } from '../../lib/upload.ts';
 import { getLang, useStrings } from '../../strings/index.ts';
@@ -120,7 +120,9 @@ export function StartBackdrop() {
  * suggestions that fill the composer, and "Zelf beginnen", which opens the editor.
  *
  * Beginnen sends her words to the in-app assistant, whose reply moves the studio to the working stage.
- * Without a key that works it opens Settings on the AI tab, saying why; her words stay.
+ * Without a key that works it opens Settings on the AI tab, saying why; when the key is fine but the
+ * provider cannot be reached now (offline, rate-limited, overloaded) it says so under the composer. Her
+ * words stay either way.
  */
 export function StartScreen() {
   const s = useStrings();
@@ -135,7 +137,7 @@ export function StartScreen() {
   const [over, setOver] = useState(false);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
-  const [problem, setProblem] = useState<'busy' | 'tooLong' | 'failed' | null>(null);
+  const [problem, setProblem] = useState<'busy' | 'tooLong' | 'failed' | 'rate-limited' | 'overloaded' | 'offline' | null>(null);
   const [view, setView] = useAssistantView();
   const provider = view?.provider ?? 'claude';
   const name = s.settings.providers[provider].name;
@@ -164,13 +166,19 @@ export function StartScreen() {
     // asked again, and a refused key checked again: she may have fixed it since the screen opened
     const r = await assistant.get({ fresh: true });
     if (!live.current) return;
-    if (r.ok) setView(r.info);
-    if (!r.ok || r.info.status !== 'ok') {
+    if (!r.ok) {
+      // the backend did not answer: nothing about her key, so no Settings
       setSending(false);
-      useStudio.setState({
-        dialog: 'settings', exportOpen: false,
-        settingsReason: { kind: r.ok && r.info.status === 'missing' ? 'needKey' : 'keyProblem', provider: r.ok ? r.info.provider : provider },
-      });
+      setProblem('failed');
+      return;
+    }
+    setView(r.info);
+    const blocked = startProblem(r.info.status);
+    if (blocked) {
+      setSending(false);
+      // only a key she has to change opens Settings; the rest is said under the composer
+      if ('say' in blocked) setProblem(blocked.say);
+      else useStudio.setState({ dialog: 'settings', exportOpen: false, settingsReason: { kind: blocked.settings, provider: r.info.provider } });
       return;
     }
     const sent = await sendChat(message, getLang());
@@ -228,7 +236,7 @@ export function StartScreen() {
           <Composer
             value={text} onChange={(v) => { setText(v); setProblem(null); }} onSend={() => void begin()} inputRef={field}
             label={w.message(name)} placeholder={w.placeholder} sendLabel={w.begin} sending={sending} testId="start-composer"
-            note={problem && <span role="alert">{problem === 'busy' ? w.busy(name) : w[problem]}</span>}
+            note={problem && <span role="alert">{problem === 'busy' ? w.busy(name) : problem === 'tooLong' || problem === 'failed' ? w[problem] : s.chat.errors[problem](name)}</span>}
           />
           <div className="start-chips" role="group" aria-label={w.suggestions} data-testid="start-chips">
             {Object.values(w.chips).map((chip) => (

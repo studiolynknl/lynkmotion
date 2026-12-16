@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { assistant, hintParts, KEY_PAGES } from '../src/lib/assistant.ts';
+import { assistant, hintParts, KEY_PAGES, KEY_STATUSES, startProblem } from '../src/lib/assistant.ts';
 import { en, nl } from '../src/strings/index.ts';
 
 const realFetch = globalThis.fetch;
@@ -73,5 +73,20 @@ describe('the key hint as R3-01 draws it', () => {
     expect(hintParts('sk-…')).toEqual({ start: 'sk-', end: '' });
     // anything else is shown as it came
     expect(hintParts('abcd')).toBeNull();
+  });
+});
+
+describe('Beginnen with a key that does not work now', () => {
+  it('opens Settings only for a key she must change (missing, refused, wrong); the rest is said under the composer', () => {
+    const got = Object.fromEntries(KEY_STATUSES.map((st) => [st, startProblem(st)]));
+    expect(got).toEqual({
+      ok: null,
+      missing: { settings: 'needKey' },
+      invalid: { settings: 'keyProblem' },
+      'no-credit': { settings: 'keyProblem' },
+      'rate-limited': { say: 'rate-limited' },
+      overloaded: { say: 'overloaded' },
+      offline: { say: 'offline' },
+    });
   });
 });

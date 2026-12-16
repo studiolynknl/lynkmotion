@@ -1738,6 +1738,44 @@ describe('start screen: Wat wil je maken? (e2e)', () => {
     }
   });
 
+  it('Beginnen while the provider is overloaded or offline says so under the composer, without Settings', async () => {
+    const op = await withKey('Overbelast');
+    const ok = fake.fallback;
+    // from the first look on: a working key is kept, and Beginnen would not ask the provider again
+    fake.fallback = anthropicError(529, 'overloaded_error', 'Overloaded');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(op.srv.url);
+      await p.locator('[data-testid=start-screen]').waitFor();
+      const composer = p.getByRole('textbox', { name: 'Bericht aan Claude' });
+      await composer.fill('Maak een Reel van mijn tuin');
+      const alert = p.locator('[data-testid=start-composer] [role=alert]');
+      for (const [reply, sentence] of [
+        [anthropicError(529, 'overloaded_error', 'Overloaded'), 'Claude is even overbelast. Probeer het zo nog eens.'],
+        [anthropicError(429, 'rate_limit_error', 'Number of requests has exceeded your rate limit.'), 'De aanbieder krijgt nu te veel verzoeken. Wacht even en probeer het dan opnieuw.'],
+      ] as const) {
+        fake.fallback = reply;
+        await p.getByRole('button', { name: 'Beginnen', exact: true }).click();
+        await expect.poll(() => alert.textContent()).toBe(sentence);
+        // her key is fine: Settings stays closed, nothing was sent, her words stay
+        expect(await p.locator('[data-testid=settings-dialog]').count()).toBe(0);
+        expect(await composer.inputValue()).toBe('Maak een Reel van mijn tuin');
+        expect(await stageOf(p)).toBe('waiting');
+        expect(((await (await fetch(`${op.srv.url}/api/chat`)).json()) as { messages: unknown[] }).messages).toEqual([]);
+      }
+      // once the provider answers again, Beginnen sends
+      fake.fallback = ok;
+      fake.queue(message('msg_1', [{ type: 'text', text: 'Ik begin.' }], 'end_turn'));
+      await p.getByRole('button', { name: 'Beginnen', exact: true }).click();
+      await expect.poll(async () => ((await (await fetch(`${op.srv.url}/api/chat`)).json()) as { messages: { role: string; text: string }[] }).messages[0]).toMatchObject({ role: 'user', text: 'Maak een Reel van mijn tuin' });
+    } finally {
+      fake.fallback = ok;
+      await fetch(`${op.srv.url}/api/chat/stop`, { method: 'POST' });
+      await p.close();
+      await op.srv.close();
+    }
+  });
+
   it('a refused key she fixes in Settings lets Beginnen send', async () => {
     const d = tempDir('lynk-e2e-start-');
     (await ProjectStore.init(d, { name: 'Tegoed op' })).close();

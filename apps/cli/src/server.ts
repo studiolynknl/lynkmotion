@@ -17,10 +17,15 @@ import {
   type ChangeEvent, type ExportOptions, type ExportResult,
 } from '@lynkmotion/engine';
 import {
-  applyOpsAction, cutoutAction, exportAction, presetsAction, transcribeAction,
+  applyOpsAction, cutoutAction, exportAction, frameAction, presetsAction, transcribeAction,
   type RenderHost,
 } from './actions.ts';
 import { clearCurrentProject, writeCurrentProject } from './current.ts';
+import { createProvider } from './assistant/providers.ts';
+import {
+  cleanKey, fileKeyStore, isProviderId, keyHint, PROVIDER_NAMES,
+  type AssistantInfo, type KeyStatus, type KeyStore, type ProviderId,
+} from './assistant/keys.ts';
 
 
 const MAX_UPLOAD = 16 * 1024 ** 3;
@@ -139,6 +144,12 @@ export async function startStudioServer(opts: {
    * desktop app pass it; without it nothing is written.
    */
   currentProjectFile?: string;
+  /**
+   * The in-app assistant's keys and provider. `lynk studio`: keys.json in the user config folder (the
+   * studio sets them through /api/assistant/*). The desktop app: the keys main sent, in memory, set
+   * through main. `endpoints` point the providers elsewhere (tests: a fake API).
+   */
+  assistant?: { keys?: KeyStore; endpoints?: Partial<Record<ProviderId, string>> };
 }): Promise<StudioServer> {
   const host = opts.host ?? '127.0.0.1';
   const store = await ProjectStore.open(opts.dir);
@@ -147,6 +158,24 @@ export async function startStudioServer(opts: {
   const jobs = new Map<string, ExportJob>();
   let renderHost: RenderHost;
   const analyses = fifo(ANALYSIS_CONCURRENCY);
+  const keys = opts.assistant?.keys ?? fileKeyStore();
+  const endpoints = opts.assistant?.endpoints ?? {};
+  /** What each key's check said, by provider and key (kept in memory only), so a GET does not ask again. */
+  const checked = new Map<string, KeyStatus>();
+  const keyStatus = async (id: ProviderId): Promise<KeyStatus> => {
+    const key = keys.key(id);
+    if (!key) return 'missing';
+    const known = checked.get(`${id}\n${key}`);
+    if (known) return known;
+    const status = await createProvider(id, { key, baseURL: endpoints[id] }).check();
+    // a network failure or a rate limit says nothing lasting about the key: asked again next time
+    if (status !== 'offline' && status !== 'rate-limited') checked.set(`${id}\n${key}`, status);
+    return status;
+  };
+  /** The provider (the chosen one by default), its key's status and hint: never the key. */
+  const assistantInfo = async (id: ProviderId = keys.provider()): Promise<AssistantInfo> => (
+    { provider: id, name: PROVIDER_NAMES[id], status: await keyStatus(id), keyHint: keyHint(keys.key(id)) }
+  );
 
   /**
    * Analyse in the queue. A waiting one shows as analysing in the studio right away, as when all ran at
@@ -336,6 +365,45 @@ export async function startStudioServer(opts: {
     }
     if (req.method === 'GET' && path === '/api/presets') {
       sendJson(res, 200, presetsAction());
+      return true;
+    }
+    if (req.method === 'GET' && path === '/api/assistant') {
+      sendJson(res, 200, await assistantInfo());
+      return true;
+    }
+    if (post && (path === '/api/assistant/key' || path === '/api/assistant/provider')) {
+      if (!keys.editable) {
+        // in the app, main keeps the key (safeStorage): the studio sets it through IPC
+        sendJson(res, 403, { ok: false, error: { code: 'IN_APP', message: 'In the app, the assistant is set up in Settings.' } });
+        return true;
+      }
+      // what was sent is never repeated in a reply: it may be a key
+      const body = await jsonBody<{ provider?: unknown; key?: unknown }>(req);
+      if (!isProviderId(body.provider)) {
+        sendJson(res, 400, { ok: false, error: { code: 'BAD_PROVIDER', message: 'provider must be "claude" or "chatgpt".' } });
+        return true;
+      }
+      if (path === '/api/assistant/provider') {
+        keys.setProvider(body.provider);
+        sendJson(res, 200, { ok: true, ...(await assistantInfo()) });
+        return true;
+      }
+      const key = cleanKey(body.key);
+      if (key === undefined) {
+        sendJson(res, 400, { ok: false, error: { code: 'BAD_KEY', message: 'That is not an API key: one word of at most 512 characters, or empty to remove it.' } });
+        return true;
+      }
+      keys.setKey(body.provider, key);
+      // the status of the key just saved (its provider need not be the chosen one)
+      sendJson(res, 200, { ok: true, ...(await assistantInfo(body.provider)) });
+      return true;
+    }
+    if (testHooks && post && path === '/api/test/still') {
+      // tests only (LYNK_STUDIO_TEST=1): a still rendered in this process, as the assistant's render_frame will
+      const body = await jsonBody<{ t?: number; width?: number }>(req);
+      const png = await frameAction(store, body.t ?? 0, body.width, renderHost);
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.end(png);
       return true;
     }
     if (req.method === 'GET' && path === '/api/agent-config') {

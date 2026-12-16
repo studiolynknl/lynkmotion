@@ -50,6 +50,15 @@ describe('Windows packaging', () => {
     expect(read('src/main.ts')).toContain("entry: join(HERE, 'server-process.mjs')");
   });
 
+  it('bundles the assistant key check next to main.mjs, and the provider SDKs into it and the server process', () => {
+    expect(read('scripts/bundle.mjs')).toContain("entryPoints: [join(root, 'src', 'key-check.ts')], outfile: join(dist, 'key-check.mjs')");
+    expect(read('src/main.ts')).toContain("entry: join(HERE, 'key-check.mjs')");
+    // bundled, not installed next to the bundle: neither SDK is external
+    const external = listed('scripts/bundle.mjs', 'EXTERNAL') as string[];
+    expect(external).not.toContain('@anthropic-ai/sdk');
+    expect(external).not.toContain('openai');
+  });
+
   it('ships the face detection model and WASM inside the studio bundle (detection runs offline)', () => {
     // extraResources copies all of studio/dist, so the files only have to be in the build.
     const dir = resolve(ROOT, '../studio/dist/mediapipe');

@@ -233,6 +233,8 @@ export const nl: Strings = {
     updates: 'Automatisch bijwerken', updatesSub: 'Nieuwe versies worden op de achtergrond geïnstalleerd.',
     claude: 'Claude', claudeSub: 'Gekoppeld via de Claude-app', claudeNotConnected: 'Nog niet gekoppeld', reconnect: 'Opnieuw koppelen',
     done: 'Klaar', version: (v: string) => `Lynk Motion ${v}`,
+    keyNotEncrypted: 'Deze computer kan je sleutel niet versleuteld bewaren, dus hij is niet opgeslagen.',
+    notAKey: 'Dit is geen API-sleutel. Plak de sleutel zoals de aanbieder hem geeft.',
   },
   start: {
     title: 'Je projecten', subtitle: 'Kies een video om verder te gaan, of begin een nieuwe.', open: 'Project openen', new: 'Nieuw project',

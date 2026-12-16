@@ -42,6 +42,16 @@ export function desktopBridge(ipc: RendererIpc, platform: string, pathForFile: (
     /** The studio's settings (language, Rustige beweging, safe zones), the same for every project. */
     getPrefs: () => ipc.invoke('lynk:get-prefs'),
     setPrefs: (prefs: Record<string, unknown>) => ipc.invoke('lynk:set-prefs', prefs),
+    /**
+     * Settings › AI-assistent: main keeps the keys (safeStorage). Each call answers with the provider, the
+     * status of its key and the key's hint (`sk-ant-…3f9a`), never the key; `{ ok: false, error }` when
+     * nothing changed.
+     */
+    assistant: {
+      get: () => ipc.invoke('lynk:assistant-get'),
+      setKey: (provider: string, key: string) => ipc.invoke('lynk:assistant-set-key', { provider, key }),
+      setProvider: (provider: string) => ipc.invoke('lynk:assistant-set-provider', { provider }),
+    },
     /** Help › Connect: the studio opens its own "Claude koppelen" dialog. Returns an unsubscribe. */
     onOpenConnect: (cb: () => void) => {
       const listener = () => cb();

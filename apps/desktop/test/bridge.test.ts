@@ -13,13 +13,19 @@ describe('desktop bridge', () => {
     const ipc = Object.assign(new EventEmitter(), { invoke: async (...a: unknown[]) => { calls.push(a); return a[0]; } });
     const api = desktopBridge(ipc, 'win32');
     expect(api.platform).toBe('win32');
-    expect(Object.keys(api).sort()).toEqual(['forget', 'getAutoUpdate', 'getPrefs', 'importFiles', 'info', 'newProject', 'onOpenConnect', 'openProject', 'platform', 'setAutoUpdate', 'setPrefs', 'showItemInFolder', 'welcome'].sort());
+    expect(Object.keys(api).sort()).toEqual(['assistant', 'forget', 'getAutoUpdate', 'getPrefs', 'importFiles', 'info', 'newProject', 'onOpenConnect', 'openProject', 'platform', 'setAutoUpdate', 'setPrefs', 'showItemInFolder', 'welcome'].sort());
     await api.showItemInFolder('/p/exports/a.mp4');
     await api.getAutoUpdate();
     await api.setAutoUpdate(false);
     await api.getPrefs();
     await api.setPrefs({ lang: 'en' });
-    expect(calls).toEqual([['lynk:show-item', '/p/exports/a.mp4'], ['lynk:get-auto-update'], ['lynk:set-auto-update', false], ['lynk:get-prefs'], ['lynk:set-prefs', { lang: 'en' }]]);
+    await api.assistant.get();
+    await api.assistant.setKey('claude', 'sk-ant-x');
+    await api.assistant.setProvider('chatgpt');
+    expect(calls).toEqual([
+      ['lynk:show-item', '/p/exports/a.mp4'], ['lynk:get-auto-update'], ['lynk:set-auto-update', false], ['lynk:get-prefs'], ['lynk:set-prefs', { lang: 'en' }],
+      ['lynk:assistant-get'], ['lynk:assistant-set-key', { provider: 'claude', key: 'sk-ant-x' }], ['lynk:assistant-set-provider', { provider: 'chatgpt' }],
+    ]);
     let opened = 0;
     const off = api.onOpenConnect(() => opened++);
     ipc.emit('lynk:open-connect', {});
@@ -72,7 +78,7 @@ describe('automatic updates setting', () => {
     const data = tempDir();
     expect(loadSettings(data).autoUpdate).toBe(true);
     setAutoUpdate(data, false);
-    expect(loadSettings(data)).toEqual({ recent: [], autoUpdate: false, prefs: {} });
+    expect(loadSettings(data)).toEqual({ recent: [], autoUpdate: false, prefs: {}, assistant: { provider: 'claude' }, keys: {} });
   });
 });
 

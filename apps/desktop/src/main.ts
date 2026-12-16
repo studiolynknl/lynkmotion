@@ -5,10 +5,10 @@
  * screen opens or creates projects. Tools bundled with the app (FFmpeg, Chromium, whisper.cpp) are
  * found through LYNK_* variables, which the server process gets in its environment.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, utilityProcess, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, utilityProcess, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { editMenu, platformMenu } from './menu.ts';
 import { applyToolEnv, lynkCommand, resolveResources, testHook } from './paths.ts';
 import { agentConfigFor, insideFolder } from './agent.ts';
@@ -18,6 +18,8 @@ import { TEST_FLAG } from './bridge.ts';
 import { projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
 import { importPaths, startServerProcess, type ServerProcess } from './server-host.ts';
+import { assistantSettings, checkKey } from './keys.ts';
+import { createLog } from './log.ts';
 
 const HERE = import.meta.dirname;
 const GITHUB = 'https://github.com/studiolynknl/lynkmotion';
@@ -39,14 +41,8 @@ function autoUpdates(): boolean {
   }
 }
 
-function log(message: string) {
-  try {
-    mkdirSync(join(userData, 'logs'), { recursive: true });
-    appendFileSync(join(userData, 'logs', 'main.log'), `${new Date().toISOString()} ${message}\n`);
-  } catch {
-    // logging must never take the app down
-  }
-}
+/** main.log: written off main's thread (the server process's output goes here too), never with a key in it. */
+const log = createLog(join(userData, 'logs', 'main.log'));
 
 let win: BrowserWindow | null = null;
 let server: ServerProcess | null = null;
@@ -62,6 +58,26 @@ const testPick = () => testHook(process.env, 'LYNK_DESKTOP_TEST_PICK');
 
 /** The welcome screen's language: the one chosen in Instellingen, else the system's (Dutch unless it is English). */
 const lang = () => loadSettings(userData).prefs.lang ?? welcomeLang(app.getLocale());
+
+/**
+ * Settings › AI-assistent: the keys, encrypted with safeStorage in settings.json, and the provider. A key
+ * is checked in a short-lived process (main loads no provider SDK) and reaches the open project's server
+ * process, decrypted, by message.
+ */
+const assistant = assistantSettings({
+  dataDir: userData,
+  safe: safeStorage,
+  lang,
+  check: (provider, key) => checkKey({
+    fork: (entry, args, options) => utilityProcess.fork(entry, args, options),
+    entry: join(HERE, 'key-check.mjs'),
+    env: { ...process.env } as Record<string, string>,
+    provider,
+    key,
+  }),
+  send: (message) => server?.send(message),
+  secret: (key) => log.secret(key),
+});
 
 /** A card's first frame as an image the page can show: one tile cut from the cached filmstrip, read without blocking and cut once. */
 const firstFrameImage = thumbnails((bytes, f) => {
@@ -94,6 +110,8 @@ async function stopServer() {
   const s = server;
   server = null;
   if (s) await s.stop();
+  // the server's last lines are on disk once its project has closed
+  await log.flush();
 }
 
 /** Start the studio server for `dir` in a utility process; `create` makes the project there first. */
@@ -110,6 +128,8 @@ async function startServer(dir: string, create?: { name: string }): Promise<Serv
     log: (line) => log(`server: ${line}`),
   });
   s.on('exit', (code) => void serverExited(s, code));
+  // the assistant's keys and provider, decrypted, in the server process's memory only
+  s.send(assistant.keysMessage());
   return s;
 }
 
@@ -378,6 +398,24 @@ function registerIpc() {
     if (on) void updates?.check();
     return s.autoUpdate;
   });
+  // Settings › AI-assistent, from the start screen and from the studio (both are our own pages). The key
+  // goes from the page to main once; only its hint and status come back.
+  ipcMain.handle('lynk:assistant-get', (e) => (trusted(e) ? assistant.get() : null));
+  ipcMain.handle('lynk:assistant-set-key', (e, body: unknown) => {
+    if (!trusted(e)) return { ok: false, error: 'Not allowed.' };
+    const b = (body ?? {}) as { provider?: unknown; key?: unknown };
+    return assistant.setKey(b.provider, b.key).catch((err: Error) => {
+      log(`assistant: the key could not be saved: ${err.message}`);
+      return { ok: false, error: err.message };
+    });
+  });
+  ipcMain.handle('lynk:assistant-set-provider', (e, body: unknown) => {
+    if (!trusted(e)) return { ok: false, error: 'Not allowed.' };
+    return assistant.setProvider(((body ?? {}) as { provider?: unknown }).provider).catch((err: Error) => {
+      log(`assistant: the provider could not be saved: ${err.message}`);
+      return { ok: false, error: err.message };
+    });
+  });
   if (TESTING) registerTestIpc();
 }
 
@@ -470,6 +508,7 @@ if (!app.requestSingleInstanceLock()) {
       } catch (err) {
         log(`shutdown: ${(err as Error).stack ?? err}`);
       }
+      await log.flush();
       app.quit();
     })();
   });

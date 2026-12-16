@@ -234,6 +234,8 @@ export const en = {
     updates: 'Update automatically', updatesSub: 'New versions are installed in the background.',
     claude: 'Claude', claudeSub: 'Connected via the Claude app', claudeNotConnected: 'Not connected yet', reconnect: 'Connect again',
     done: 'Done', version: (v: string) => `Lynk Motion ${v}`,
+    keyNotEncrypted: "This computer can't store your key encrypted, so it was not saved.",
+    notAKey: 'This is not an API key. Paste the key as the provider gives it.',
   },
   start: {
     title: 'Your projects', subtitle: 'Pick a video to continue, or start a new one.', open: 'Open project', new: 'New project',

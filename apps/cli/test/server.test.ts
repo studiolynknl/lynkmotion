@@ -36,16 +36,21 @@ describe('studio server', () => {
         const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
         const hello = await nextMessage(ws, (m) => m.type === 'hello');
         ws.close();
-        return hello;
+        // and the test-only still route (see the desktop's close test) exists only then
+        const still = await fetch(`${srv.url}/api/test/still`, { method: 'POST', body: '{"width":0}' });
+        await still.arrayBuffer();
+        return { ...hello, stillRoute: still.status !== 404 } as Record<string, unknown>;
       } finally {
         await srv.close();
       }
     };
     try {
       delete process.env.LYNK_STUDIO_TEST;
-      expect((await helloOf()).testHooks).toBeUndefined();
+      const off = await helloOf();
+      expect(off.testHooks).toBeUndefined();
+      expect(off.stillRoute).toBe(false);
       process.env.LYNK_STUDIO_TEST = '1';
-      expect((await helloOf()).testHooks).toBe(true);
+      expect(await helloOf()).toMatchObject({ testHooks: true, stillRoute: true });
     } finally {
       if (prev === undefined) delete process.env.LYNK_STUDIO_TEST; else process.env.LYNK_STUDIO_TEST = prev;
     }

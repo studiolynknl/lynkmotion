@@ -9,13 +9,17 @@
     "./main": "./src/main.ts",
     "./server": "./src/server.ts",
     "./current": "./src/current.ts",
-    "./version": "./src/version.ts"
+    "./version": "./src/version.ts",
+    "./assistant": "./src/assistant/providers.ts",
+    "./assistant/keys": "./src/assistant/keys.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.21.0",
     "@lynkmotion/core": "workspace:*",
     "@lynkmotion/engine": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "commander": "^15.1.0",
+    "openai": "^7.76.0",
     "tsx": "^4.20.6",
     "ws": "^8.18.0",
     "zod": "^4.1.12"

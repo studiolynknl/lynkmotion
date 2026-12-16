@@ -10,6 +10,7 @@ import { addRecent, loadSettings, removeRecent } from '../src/settings.ts';
 import { installedAt, lynkCommand, resolveResources, testHook, toolEnv, userDataDir } from '../src/paths.ts';
 import { editMenu, platformMenu } from '../src/menu.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent } from '../src/updates.ts';
+import { createLog } from '../src/log.ts';
 
 function project(name: string) {
   const dir = join(tempDir(), name);
@@ -466,6 +467,54 @@ describe('welcome screen', () => {
   });
 });
 
+describe('main log', () => {
+  it('writes off the main thread: after the call returns, in order, in few appends, and all of it once flushed', async () => {
+    const file = join(tempDir(), 'logs', 'main.log');
+    const log = createLog(file);
+    for (let i = 0; i < 2000; i++) log(`server: line ${i}`);
+    // main runs on: nothing has been written yet
+    expect(existsSync(file)).toBe(false);
+    await log.flush();
+    const lines = readFileSync(file, 'utf8').trimEnd().split('\n');
+    expect(lines.map((l) => l.replace(/^\S+ /, ''))).toEqual(Array.from({ length: 2000 }, (_, i) => `server: line ${i}`));
+    expect(lines[0]).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z server: line 0$/);
+
+    // lines that come while a write is under way go out together with the next one
+    const appends: string[] = [];
+    const slow = createLog(file, { append: async (_f, text) => { appends.push(text); await new Promise((r) => setTimeout(r, 5)); } });
+    for (let i = 0; i < 500; i++) slow(`x ${i}`);
+    await slow.flush();
+    expect(appends.length).toBeLessThanOrEqual(2);
+    expect(appends.join('').trimEnd().split('\n')).toHaveLength(500);
+    // a failing disk never takes the app down, and the lines after it still go out
+    let fail = true;
+    const flaky = createLog(file, { append: async () => { if (fail) { fail = false; throw new Error('disk full'); } } });
+    flaky('a');
+    await flaky.flush();
+    flaky('b');
+    await expect(flaky.flush()).resolves.toBeUndefined();
+
+    // main itself writes no log line on its own thread
+    expect(readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8')).not.toMatch(/appendFileSync|writeFileSync/);
+  });
+
+  it('never writes a key', async () => {
+    const file = join(tempDir(), 'logs', 'main.log');
+    const log = createLog(file);
+    const odd = 'LynkTestKeyWithoutPrefix-0000-9f2c';
+    log.secret(odd);
+    log(`server: started with ${odd}`);
+    log('server: 401 invalid x-api-key sk-ant-api03-TESTKEY-log-0000-3f9a');
+    log('server: Incorrect API key provided: sk-proj-TESTKEY-log-0000-77b1.');
+    log('server: sk-abcdefghijklmnopqrstuvwx');
+    await log.flush();
+    const text = readFileSync(file, 'utf8');
+    for (const key of [odd, 'sk-ant-api03-TESTKEY-log-0000-3f9a', 'sk-proj-TESTKEY-log-0000-77b1', 'sk-abcdefghijklmnopqrstuvwx']) expect(text).not.toContain(key);
+    expect(text).toContain('server: started with [key hidden]');
+    expect(text).toContain('Incorrect API key provided: [key hidden].');
+  });
+});
+
 describe('studio server process', () => {
   const SRC = join(import.meta.dirname, '..', 'src');
   const REPO = join(import.meta.dirname, '..', '..', '..');
@@ -498,9 +547,10 @@ describe('studio server process', () => {
   const agentConfig = { config: { mcpServers: { lynkmotion: { command: '/Apps/Lynk Motion', args: ['/Apps/cli.mjs', 'mcp'] } } }, command: '"/Apps/bin/lynk"' };
 
   it.runIf(process.platform !== 'win32')('opens a project in a utility process, not in the main process', async () => {
-    // main loads neither the engine nor the server
+    // main loads neither the engine nor the server, nor a provider SDK (a key is checked in key-check.ts)
     const loaded = importsOf(join(SRC, 'main.ts'));
-    expect(loaded.filter((s) => /@lynkmotion\/(engine|core)|cli\/src\/(server|actions)/.test(s))).toEqual([]);
+    expect(loaded.filter((s) => /@lynkmotion\/(engine|core)|cli\/src\/(server|actions)|@anthropic-ai|^openai|@lynkmotion\/cli\/assistant$|assistant\/(providers|anthropic|openai)/.test(s))).toEqual([]);
+    expect(loaded).toContain('@lynkmotion/cli/assistant/keys');
 
     const dir = join(tempDir(), 'Klant video');
     mkdirSync(dir);
@@ -564,7 +614,8 @@ describe('studio server process', () => {
     const st = await ProjectStore.init(dir, { name: 'Sluiten', width: 360, height: 640 });
     await st.apply([{ op: 'clip.add', trackId: st.project.tracks[1].id, clip: { type: 'text', text: 'Tot ziens', start: 0, duration: 10 } }]);
     st.close();
-    const env = { ...process.env, LYNK_FACES: '1' } as Record<string, string>;
+    // LYNK_STUDIO_TEST: the server offers its test-only still route
+    const env = { ...process.env, LYNK_FACES: '1', LYNK_STUDIO_TEST: '1' } as Record<string, string>;
     const server = await startServerProcess(dir, { fork: nodeFork, entry: join(SRC, 'server-process.ts'), env, agentConfig, currentProjectFile: join(tempDir(), 'c.json') });
     const seen = new Map<number, string>();
     const note = () => { for (const [pid, c] of chromiumUnder(server.pid!)) seen.set(pid, c); };
@@ -575,9 +626,14 @@ describe('studio server process', () => {
       const faces = async () => ((await (await fetch(`${server.url}/api/state`)).json()) as { analysis: Record<string, { faces?: unknown }> }).analysis[asset.id]?.faces;
       await expect.poll(faces, { timeout: 90_000, interval: 250 }).toBeTruthy();
       note();
-      // an export, in a render session with parallel render pages (the server process renders no stills:
-      // an agent's stills render in its own `lynk mcp`). Followed as the studio follows it, by its
-      // 'export' events; she closes the project while it renders.
+      // a still, rendered in the server process as the in-app assistant's render_frame renders it
+      const still = await fetch(`${server.url}/api/test/still`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ t: 1, width: 180 }) });
+      expect(still.status).toBe(200);
+      expect(still.headers.get('content-type')).toBe('image/png');
+      expect((await still.arrayBuffer()).byteLength).toBeGreaterThan(100);
+      note();
+      // an export, in a render session with parallel render pages. Followed as the studio follows it, by
+      // its 'export' events; she closes the project while it renders.
       const ws = new WebSocket(`${server.url.replace('http', 'ws')}/ws`);
       const rendering = new Promise<void>((resolve) => ws.addEventListener('message', (e) => {
         note();

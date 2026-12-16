@@ -13,7 +13,9 @@ export type Reply =
   | { status: number; json: unknown; headers?: Record<string, string> }
   | { sse: Record<string, unknown> }
   /** No answer at all: the request waits until the client gives up or the fake closes. */
-  | { hold: true };
+  | { hold: true }
+  /** Another answer, after a while (a model that thinks first). */
+  | { delayMs: number; then: Reply };
 
 export interface FakeApi {
   url: string;
@@ -108,15 +110,21 @@ export async function startFakeApi(fallback: Reply = { status: 200, json: { id: 
           : { error: { message: refused, type: 'invalid_request_error', param: 'input', code: null } }));
         return;
       }
-      const reply = queued.shift() ?? api.fallback;
-      if ('hold' in reply) return;
-      if ('sse' in reply) {
-        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-        res.end(sseEvents(reply.sse));
-        return;
-      }
-      res.writeHead(reply.status, { 'content-type': 'application/json', 'x-should-retry': 'false', ...reply.headers });
-      res.end(JSON.stringify(reply.json));
+      const answer = (reply: Reply): void => {
+        if ('delayMs' in reply) {
+          setTimeout(() => answer(reply.then), reply.delayMs);
+          return;
+        }
+        if ('hold' in reply) return;
+        if ('sse' in reply) {
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+          res.end(sseEvents(reply.sse));
+          return;
+        }
+        res.writeHead(reply.status, { 'content-type': 'application/json', 'x-should-retry': 'false', ...reply.headers });
+        res.end(JSON.stringify(reply.json));
+      };
+      answer(queued.shift() ?? api.fallback);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

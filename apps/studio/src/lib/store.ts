@@ -1,8 +1,9 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { findClip, projectDuration, snapTime, type Analysis, type Clip, type Progress, type Project, type Transcript } from '@lynkmotion/core';
+import type { ProviderId } from './assistant.ts';
 import { deriveStage, type Stage } from './stage.ts';
-import { api, connectEvents, type ExportJob, type OpError, type ServerEvent } from './api.ts';
+import { api, connectEvents, type ChatSendResult, type ExportJob, type OpError, type ServerEvent } from './api.ts';
 import { playhead } from './playhead.ts';
 
 export interface Activity { id: number; source: string; kind: string; revision: number; at: number }
@@ -11,6 +12,11 @@ export interface Activity { id: number; source: string; kind: string; revision: 
 export type RailTool = 'media' | 'text' | 'captions' | 'music' | 'shapes' | 'notes';
 export const RAIL_TOOLS: readonly RailTool[] = ['media', 'text', 'captions', 'music', 'shapes', 'notes'];
 export type RightTab = 'inspector' | 'transcript';
+/**
+ * Why Settings opened on its AI tab by itself: no key yet, or a key that does not work now, for the
+ * provider she has chosen (named in the sentence).
+ */
+export interface SettingsReason { kind: 'needKey' | 'keyProblem'; provider: ProviderId }
 
 interface Studio {
   connected: boolean;
@@ -51,6 +57,11 @@ interface Studio {
   exportChoice: { preset: string; quality: string };
   /** The open settings or "Claude koppelen" dialog (export has `exportOpen`). */
   dialog: 'settings' | 'connect' | null;
+  /**
+   * Settings opened for a reason (Beginnen without a working key): on the AI tab, saying why. Null when
+   * she opened it herself (on Algemeen).
+   */
+  settingsReason: SettingsReason | null;
   /** An edit or progress report came in over MCP this session: Claude is connected. Never resets. */
   claudeSeen: boolean;
   /** Edits that arrived from somewhere else (agents via MCP/CLI, other windows). */
@@ -68,8 +79,12 @@ interface Studio {
   skipped: boolean;
   /** When the first hello arrived; null until then. */
   openedAt: number | null;
+  /** A reply of the in-app assistant is running (from her message until its `done` event). */
+  chatRunning: boolean;
 
   skipToEditor(): void;
+  /** Send her message to the in-app assistant; the reply counts as the agent at work at once. */
+  sendChat(text: string, lang: string): Promise<ChatSendResult>;
   /** Close the export dialog; a finished job is forgotten, a running one is still followed. */
   closeExport(): void;
   finishHandover(): void;
@@ -115,6 +130,7 @@ export const useStudio = create<Studio>((set, get) => ({
   exportJob: null,
   exportChoice: { preset: 'tiktok', quality: 'balanced' },
   dialog: null,
+  settingsReason: null,
   claudeSeen: false,
   activity: [],
   error: null,
@@ -125,6 +141,7 @@ export const useStudio = create<Studio>((set, get) => ({
   stoppedAt: null,
   skipped: false,
   openedAt: null,
+  chatRunning: false,
 
   closeExport() {
     const { exportJob, jobs } = get();
@@ -133,6 +150,15 @@ export const useStudio = create<Studio>((set, get) => ({
   },
   skipToEditor() {
     set({ skipped: true, stage: 'editing' });
+  },
+  async sendChat(text, lang) {
+    const r = await api.chat(text, lang);
+    // a reply that ended before this answer came (its `done` arrived first) is not running
+    if (r.ok && finishedReply !== r.replyId) {
+      set({ chatRunning: true });
+      evaluateStage();
+    }
+    return r;
   },
   finishHandover() {
     if (get().stage === 'handover') set({ stage: 'editing' });
@@ -214,6 +240,8 @@ export const useStudio = create<Studio>((set, get) => ({
 useStudio.subscribe((s, prev) => { if (s.time !== prev.time) playhead.set(s.time); });
 
 let evaluated = false;
+/** The id of the reply whose `done` came last: the answer to its POST may arrive after it. */
+let finishedReply: string | null = null;
 
 /** Re-derive the journey stage from the current store state. */
 export function evaluateStage(now = Date.now()) {
@@ -229,6 +257,7 @@ export function evaluateStage(now = Date.now()) {
     skipped: s.skipped,
     previous: evaluated ? s.stage : null,
     previousStoppedAt: s.stoppedAt,
+    replying: s.chatRunning,
   });
   evaluated = true;
   const stoppedAt = r.stoppedAt ?? null;
@@ -239,7 +268,8 @@ export function evaluateStage(now = Date.now()) {
 /** Forget the journey so a remount (StrictMode, HMR) starts clean. */
 export function resetJourney() {
   evaluated = false;
-  useStudio.setState({ openedAt: null, skipped: false, stage: 'waiting', stoppedAt: null, progress: null, progressAt: null });
+  finishedReply = null;
+  useStudio.setState({ openedAt: null, skipped: false, stage: 'waiting', stoppedAt: null, progress: null, progressAt: null, chatRunning: false });
 }
 
 /**
@@ -302,7 +332,7 @@ export function onEvent(e: ServerEvent) {
       useStudio.setState({
         // A reconnect must not count as a fresh open: the handover never replays.
         ...(first ? { openedAt: Date.now() } : {}),
-        progress: e.progress ?? null, progressAt: e.progressAt ?? null,
+        progress: e.progress ?? null, progressAt: e.progressAt ?? null, chatRunning: e.chatRunning === true,
         loaded: true, project: e.project, transcripts: e.transcripts, analysis: e.analysis, analyzing: e.analyzing,
         canUndo: e.canUndo, canRedo: e.canRedo, fonts: e.fonts, jobs: Object.fromEntries(e.jobs.map((j) => [j.id, j])),
         ...sceneVersionsUpdate(e.sceneVersions),
@@ -347,6 +377,12 @@ export function onEvent(e: ServerEvent) {
       break;
     case 'progress':
       useStudio.setState({ progress: e.progress, progressAt: e.at, ...(e.progress?.source === 'mcp' ? { claudeSeen: true } : {}) });
+      evaluateStage();
+      break;
+    case 'chat':
+      // every event of a reply comes before its `done`: running until then
+      if (e.event.type === 'done') finishedReply = e.event.replyId;
+      useStudio.setState({ chatRunning: e.event.type !== 'done' });
       evaluateStage();
       break;
     case 'export': {

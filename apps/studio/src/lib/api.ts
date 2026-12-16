@@ -23,7 +23,18 @@ export interface StudioState {
   progressAt?: number | null;
   /** Versions (mtimes) of the project's scene files in use: a new one reloads that scene. */
   sceneVersions?: Record<string, number>;
+  /** A reply of the in-app assistant is running. */
+  chatRunning?: boolean;
 }
+
+/**
+ * One event of a reply of the in-app assistant (the server's ChatEvent). The studio reads only what it
+ * needs here: a reply runs until its `done`, which carries the reply's id.
+ */
+export type ChatEvent = { type: 'done'; replyId: string } | { type: 'text' | 'tool' | 'progress' | 'error' };
+
+/** Why her message was not sent: the assistant is still on the last one, or anything else. */
+export type ChatSendResult = { ok: true; replyId: string } | { ok: false; code: 'BUSY' | 'FAILED' };
 
 export interface OpError { opIndex: number; op?: string; code: string; path?: string; message: string; hint?: string }
 /** The project is not in the reply: it reaches every client once, in the 'change' broadcast. */
@@ -38,7 +49,8 @@ export type ServerEvent =
   /** 'faces': face detection finished after the analysis ('done'), and `analysis` now has them. */
   | { type: 'analysis'; mediaId: string; status: 'running' | 'done' | 'faces' | 'error'; analysis?: Analysis; error?: string }
   | ({ type: 'export' } & ExportJob)
-  | { type: 'progress'; progress: Progress | null; at: number };
+  | { type: 'progress'; progress: Progress | null; at: number }
+  | { type: 'chat'; event: ChatEvent };
 
 async function post<T>(path: string, body?: unknown): Promise<T> {
   const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -67,6 +79,17 @@ export const api = {
     const data = await r.json().catch(() => null);
     if (!r.ok) throw new Error(data?.error?.message ?? t().errors.upload(r.status));
     return data as { ok: true; asset: { id: string } };
+  },
+  /** Her message to the assistant, in the app's language; the reply follows over the socket. Never throws. */
+  chat: async (text: string, lang: string): Promise<ChatSendResult> => {
+    try {
+      const r = await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, lang }) });
+      const data = await r.json().catch(() => null) as { ok?: boolean; replyId?: unknown; error?: { code?: unknown } } | null;
+      if (r.ok && data?.ok && typeof data.replyId === 'string') return { ok: true, replyId: data.replyId };
+      return { ok: false, code: data?.error?.code === 'BUSY' ? 'BUSY' : 'FAILED' };
+    } catch {
+      return { ok: false, code: 'FAILED' };
+    }
   },
   agentConfig: async (): Promise<{ config: Record<string, unknown>; command: string }> => {
     const r = await fetch('/api/agent-config');

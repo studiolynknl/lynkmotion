@@ -94,7 +94,7 @@ function KeyHint({ hint }: { hint: string }) {
  * as dots, outside any form: a password field in a form that goes away would look like a login to the
  * browser, which would offer to keep the key in its password manager.
  */
-function AssistantSettings({ onConnect }: { onConnect(): void }) {
+function AssistantSettings({ onConnect, reason }: { onConnect(): void; reason?: string }) {
   const s = useStrings(); const S = s.settings;
   const keyId = useId();
   /** What the backend last said: the chosen provider, its key's status and hint. */
@@ -200,6 +200,9 @@ function AssistantSettings({ onConnect }: { onConnect(): void }) {
 
   return (
     <div className="ui-assistant">
+      {reason && !(known && info.status === 'ok') && (
+        <p className="ui-settings-reason t-body-sm" role="status" data-testid="settings-reason"><Icon name="alert" size={18} />{reason}</p>
+      )}
       <DialogSection title={S.providerQuestion}>
         <div role="radiogroup" aria-label={S.providerGroup} className="ui-provider-grid" data-testid="settings-providers">
           {PROVIDERS.map((p, i) => (
@@ -275,10 +278,11 @@ function AssistantSettings({ onConnect }: { onConnect(): void }) {
 
 /**
  * Instellingen (screen 11, R3-01): two tabs, Algemeen and AI-assistent. The same dialog opens in a
- * project and on the desktop app's start screen; the settings apply to every project.
+ * project and on the desktop app's start screen; the settings apply to every project. `reason`: why it
+ * opened by itself (Beginnen on "Wat wil je maken?" without a key that works), shown on the AI tab.
  */
-export function SettingsDialog({ onClose, onConnect, initialTab = 'general' }: {
-  onClose(): void; onConnect(): void; initialTab?: SettingsTab;
+export function SettingsDialog({ onClose, onConnect, initialTab = 'general', reason }: {
+  onClose(): void; onConnect(): void; initialTab?: SettingsTab; reason?: string;
 }) {
   const s = useStrings(); const S = s.settings;
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -294,7 +298,7 @@ export function SettingsDialog({ onClose, onConnect, initialTab = 'general' }: {
         options={[{ value: 'general', label: S.tabs.general, testId: 'settings-tab-general' }, { value: 'assistant', label: S.tabs.assistant, testId: 'settings-tab-assistant' }]}
       />
       <TabPanel idBase={tabs} value="general" selected={tab === 'general'}><GeneralSettings /></TabPanel>
-      <TabPanel idBase={tabs} value="assistant" selected={tab === 'assistant'}><AssistantSettings onConnect={onConnect} /></TabPanel>
+      <TabPanel idBase={tabs} value="assistant" selected={tab === 'assistant'}><AssistantSettings onConnect={onConnect} reason={reason} /></TabPanel>
     </Dialog>
   );
 }

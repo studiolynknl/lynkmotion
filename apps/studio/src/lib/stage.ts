@@ -31,6 +31,11 @@ export interface StageInput {
   previous: Stage | null;
   /** The stoppedAt from the previous evaluation; it stays while in handover/editing. */
   previousStoppedAt?: { step: number; total: number } | null;
+  /**
+   * A reply of the in-app assistant is running (her message from "Wat wil je maken?" or the chat). It
+   * counts as the agent at work from the moment she sent it, before its first plan or edit.
+   */
+  replying?: boolean;
 }
 
 export interface StageResult {
@@ -75,12 +80,15 @@ export function effectiveProgress(progress: Progress | null, lastProgressAt: num
 }
 
 export function deriveStage(input: StageInput): StageResult {
-  const progress = effectiveProgress(input.progress, input.lastProgressAt, input.lastAgentEditAt, input.openedAt);
+  let progress = effectiveProgress(input.progress, input.lastProgressAt, input.lastAgentEditAt, input.openedAt);
+  // A running reply has not announced its plan yet: a plan that stopped before is not its plan.
+  if (input.replying && progress && !progress.done && progress.stopped) progress = null;
   const i = { ...input, progress };
   const { now } = i;
   const plan = progress && !progress.done ? progress : null;
   const agentEditAt = i.lastAgentEditAt !== null && i.lastAgentEditAt >= i.openedAt ? i.lastAgentEditAt : null;
-  const lastSignal = lastSignalAt(i.lastProgressAt, i.lastAgentEditAt, i.openedAt);
+  // a running reply is a sign of the agent right now
+  const lastSignal = i.replying ? now : lastSignalAt(i.lastProgressAt, i.lastAgentEditAt, i.openedAt);
   // a plan that ended as stopped (she stopped the assistant, or its reply failed) is stopped at once
   const stalled = !!progress?.stopped || !Number.isFinite(lastSignal) || now - lastSignal >= STALL_WINDOW_MS;
   const stoppedAt = plan ? stopped(plan) : undefined;
@@ -93,6 +101,7 @@ export function deriveStage(input: StageInput): StageResult {
 
   // First evaluation after load: never replay the handover for work that already happened.
   if (i.previous === null) {
+    if (i.replying && !plan) return { stage: 'working' };
     if (plan) {
       if (!stalled) return { stage: 'working' };
       return i.hasClips ? { stage: 'editing', stoppedAt } : { stage: 'waiting' };
@@ -108,6 +117,7 @@ export function deriveStage(input: StageInput): StageResult {
     if (!stalled) return { stage: 'working' };
     return wasWorking ? { stage: 'handover', stoppedAt } : { stage: i.hasClips ? 'editing' : 'waiting', ...(i.hasClips ? { stoppedAt } : {}) };
   }
+  if (i.replying) return { stage: 'working' };
   if (progress?.done) {
     // Finished plan: hand over if we watched it work, otherwise just open the editor.
     if (wasWorking || agentEditAt !== null) return { stage: 'handover' };

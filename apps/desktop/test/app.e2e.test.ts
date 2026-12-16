@@ -58,8 +58,8 @@ describe('desktop app', () => {
       await first.page.waitForSelector('[data-testid=welcome]');
       expect(await first.page.locator('[data-testid=recent-item]').count()).toBe(0);
       await first.page.click('[data-testid=new-project]');
-      // a new project is empty: it opens on "Klaar voor Claude"
-      await first.page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      // a new project is empty: it opens on "Wat wil je maken?"
+      await first.page.waitForSelector('[data-testid=start-screen]', { timeout: 30_000 });
       expect(existsSync(join(projectDir, 'project.json'))).toBe(true);
       expect(await first.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).toContain('Mijn eerste reel');
       expect(first.errors).toEqual([]);
@@ -74,7 +74,7 @@ describe('desktop app', () => {
       expect(await item.count()).toBe(1);
       expect(await item.textContent()).toContain('Mijn eerste reel');
       await item.click();
-      await second.page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      await second.page.waitForSelector('[data-testid=start-screen]', { timeout: 30_000 });
     } finally {
       await second.app.close();
     }
@@ -179,7 +179,7 @@ async function emptyProject(name: string): Promise<string> {
 async function waitForStudio(page: Page, userData: string, timeout = 30_000) {
   const t0 = Date.now();
   try {
-    await page.waitForSelector('[data-testid=waiting-screen]', { timeout });
+    await page.waitForSelector('[data-testid=start-screen]', { timeout });
   } catch (e) {
     const shows = await page.evaluate(() => ({
       url: location.href,
@@ -238,7 +238,7 @@ describe('welcome screen', () => {
       expect(lime).toEqual(['new-project']);
       // the New project card starts a project like the button does
       await page.click('[data-testid=new-project-card]');
-      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      await page.waitForSelector('[data-testid=start-screen]', { timeout: 30_000 });
       expect(existsSync(join(fresh, 'project.json'))).toBe(true);
       expect(errors).toEqual([]);
     } finally {
@@ -306,7 +306,7 @@ describe('settings across projects', () => {
     const { app, page, errors } = await launch(userData, {}, 'nl');
     const open = async (name: string) => {
       await page.locator('[data-testid=recent-item]', { hasText: name }).click();
-      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      await page.waitForSelector('[data-testid=start-screen]', { timeout: 30_000 });
     };
     try {
       await page.waitForSelector('[data-testid=recent-item]');
@@ -496,9 +496,9 @@ describe('studio server process', () => {
     const loopDelay = (cmd: 'start' | 'stop') => page.evaluate((c) => (window as unknown as { lynkDesktopTest: { loopDelay(c: string): Promise<unknown> } }).lynkDesktopTest.loopDelay(c), cmd) as Promise<Delay | true>;
     try {
       await page.locator('[data-testid=recent-item]', { hasText: 'Lange clip' }).click();
-      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      await page.waitForSelector('[data-testid=start-screen]', { timeout: 30_000 });
       expect(await loopDelay('start')).toBe(true);
-      await page.setInputFiles('[data-testid=waiting-file-input]', clip);
+      await page.setInputFiles('[data-testid=start-file-input]', clip);
       // imported and analysed: proxy, waveform and filmstrip are made
       await expect.poll(async () => {
         const s = await page.evaluate(() => fetch('/api/state').then((r) => r.json())) as { project: { media: { id: string }[] }; analysis: Record<string, unknown>; analyzing: string[] };
@@ -523,9 +523,9 @@ describe('studio server process', () => {
     page.on('request', (r) => { if (r.url().includes('/api/import')) uploads.push(r.url()); });
     try {
       await page.locator('[data-testid=recent-item]', { hasText: 'Op pad' }).click();
-      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
-      await page.setInputFiles('[data-testid=waiting-file-input]', clip);
-      await page.locator('.drop-added', { hasText: '1 bestand toegevoegd' }).waitFor({ timeout: 30_000 });
+      await page.waitForSelector('[data-testid=start-screen]', { timeout: 30_000 });
+      await page.setInputFiles('[data-testid=start-file-input]', clip);
+      await page.locator('[data-testid=start-added]', { hasText: '1 video toegevoegd' }).waitFor({ timeout: 30_000 });
       const s = await page.evaluate(() => fetch('/api/state').then((r) => r.json())) as { project: { media: { name: string; path: string }[] } };
       expect(s.project.media.map((m) => [m.name, m.path])).toEqual([['Mijn-clip.mp4', 'media/Mijn-clip.mp4']]);
       expect(uploads).toEqual([]);

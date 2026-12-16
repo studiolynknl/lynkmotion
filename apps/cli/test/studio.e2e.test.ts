@@ -14,7 +14,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
 import { BUILTIN_SCENES, CAPTION_STYLE_PRESETS, clipBox, clipViewport, coverage, TEMPLATES, TEXT_STYLE_PRESETS, type Clip, type Project, type VisualClip } from '@lynkmotion/core';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
-import { fileKeyStore } from '../src/assistant/keys.ts';
+import { fileKeyStore, memoryKeyStore } from '../src/assistant/keys.ts';
 import { startStudioServer } from '../src/server.ts';
 import { headerText, startFakeApi, type FakeApi } from './fake-providers.ts';
 import { cutsProject } from './playback-bench.ts';
@@ -1207,16 +1207,41 @@ describe('journey: waiting, working and handover (e2e)', () => {
     await jp?.srv.close();
   });
 
-  it('shows the waiting screen for an empty project', async () => {
-    await pj.locator('[data-testid=waiting-screen]').waitFor();
+  it('an empty project opens on Wat wil je maken?', async () => {
+    const screen = pj.locator('[data-testid=start-screen]');
+    await screen.waitFor();
     expect(await stageOf(pj)).toBe('waiting');
-    expect(await pj.textContent('[data-testid=waiting-screen] h1')).toBe('Klaar voor Claude');
+    expect(await pj.textContent('[data-testid=start-screen] h1')).toBe('Wat wil je maken?');
+    // the provider's name fills the line, the composer's label and the quiet note
+    await expect.poll(() => screen.textContent()).toContain('Vertel Claude wat voor video je wilt.');
+    expect(await screen.textContent()).toContain('Claude via je eigen sleutel');
     const drop = (await pj.locator('[data-testid=drop-zone]').boundingBox())!;
     expect([drop.width, drop.height]).toEqual([300, 533]);
     expect(await pj.getByRole('button', { name: 'Bestanden kiezen' }).isVisible()).toBe(true);
-    expect(await pj.getByRole('button', { name: 'Claude koppelen' }).isVisible()).toBe(true);
+    expect(await pj.locator('[data-testid=start-screen] input[type=file]').count()).toBe(1);
+    const composer = pj.getByRole('textbox', { name: 'Bericht aan Claude' });
+    expect(await composer.getAttribute('placeholder')).toBe('Bijvoorbeeld: maak een Reel van mijn tuin');
+    // Beginnen waits for her words
+    const begin = pj.getByRole('button', { name: 'Beginnen', exact: true });
+    expect(await begin.isDisabled()).toBe(true);
+    const chips = screen.locator('[data-testid=start-chips] button');
+    expect(await chips.allTextContents()).toEqual(['Reel van 30 seconden', 'Knip de stiltes weg', 'Zet er ondertitels onder', 'Voeg muziek toe']);
+    // a chip fills the composer and focuses it, a second one is added to it; neither sends
+    await chips.nth(0).click();
+    expect(await composer.inputValue()).toBe('Reel van 30 seconden');
+    expect(await composer.evaluate((el) => el === document.activeElement)).toBe(true);
+    await chips.nth(1).click();
+    expect(await composer.inputValue()).toBe('Reel van 30 seconden. Knip de stiltes weg');
+    expect(await begin.isDisabled()).toBe(false);
+    expect(await stageOf(pj)).toBe('waiting');
+    // Shift+Enter is a new line, not a send
+    await composer.press('Shift+Enter');
+    expect(await composer.inputValue()).toBe('Reel van 30 seconden. Knip de stiltes weg\n');
+    await composer.fill('');
+    expect(await begin.isDisabled()).toBe(true);
     expect(await pj.getByRole('button', { name: 'Zelf beginnen' }).isVisible()).toBe(true);
-    expect(await pj.locator('[data-testid=waiting-screen] input[type=file]').count()).toBe(1);
+    // the old screen's connect button is gone: other AI apps are in Settings, AI-assistent
+    expect(await pj.getByRole('button', { name: 'Claude koppelen' }).count()).toBe(0);
     expect(await pj.textContent('[data-testid=activity]')).toContain('Nog niet begonnen');
     expect(await pj.locator('[data-testid=tool-rail]').count()).toBe(0);
     expect(await pj.locator('[data-testid=export-open]').count()).toBe(0);
@@ -1270,7 +1295,7 @@ describe('journey: waiting, working and handover (e2e)', () => {
     const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
     try {
       await p.goto(rp.srv.url);
-      await p.locator('[data-testid=waiting-screen]').waitFor();
+      await p.locator('[data-testid=start-screen]').waitFor();
       await lynk('progress', rp.dir, '--steps', STEPS, '--current', '1');
       await p.locator('[data-testid=progress-card]').waitFor();
       const before = await p.evaluate(() => getComputedStyle(document.querySelector('[data-testid=viewer-stage]')!).transform);
@@ -1300,7 +1325,7 @@ describe('journey: waiting, working and handover (e2e)', () => {
     const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
     try {
       await p.goto(wp.srv.url);
-      await p.locator('[data-testid=waiting-screen]').waitFor();
+      await p.locator('[data-testid=start-screen]').waitFor();
       // an agent puts her footage in and announces its plan
       const talk = await wp.srv.store.importMedia(testMedia().talk, { id: 'm_talk' });
       const r = await wp.srv.store.apply([{ op: 'clip.add', trackId: wp.srv.store.project.tracks[0].id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } }], { source: 'cli' });
@@ -1357,7 +1382,7 @@ describe('journey: waiting, working and handover (e2e)', () => {
     const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
     try {
       await p.goto(hp.srv.url);
-      await p.locator('[data-testid=waiting-screen]').waitFor();
+      await p.locator('[data-testid=start-screen]').waitFor();
       // a finished plan without any edit yet keeps the empty project waiting
       await lynk('progress', hp.dir, '--steps', STEPS, '--current', '2', '--done');
       await p.waitForTimeout(300);
@@ -1391,9 +1416,15 @@ describe('journey: waiting, working and handover (e2e)', () => {
     process.env.OPENAI_BASE_URL = `http://127.0.0.1:${(asr.address() as AddressInfo).port}`;
     try {
       await p.goto(up.srv.url);
-      await p.locator('[data-testid=waiting-screen]').waitFor();
-      await p.setInputFiles('[data-testid=waiting-file-input]', testMedia().talk);
-      await p.locator('.drop-added', { hasText: '1 bestand toegevoegd' }).waitFor();
+      await p.locator('[data-testid=start-screen]').waitFor();
+      await p.setInputFiles('[data-testid=start-file-input]', testMedia().talk);
+      // her file in the list: its name and duration, under the count
+      await p.locator('[data-testid=start-added]', { hasText: '1 video toegevoegd' }).waitFor();
+      const file = p.locator('[data-testid=start-files] li');
+      expect(await file.count()).toBe(1);
+      expect(await file.locator('.start-file-name').textContent()).toBe('talk.mp4');
+      expect(await file.locator('.start-file-dur').textContent()).toBe('0:06');
+      expect(await p.textContent('[data-testid=drop-zone]')).toContain('Sleep meer beelden hierheen');
       // the same request the studio's transcribe button sends
       const mediaId = up.srv.store.project.media[0].id;
       const r = await fetch(`${up.srv.url}/api/transcribe`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mediaId, provider: 'openai' }) });
@@ -1445,22 +1476,178 @@ describe('journey: waiting, working and handover (e2e)', () => {
   });
 });
 
+describe('start screen: Wat wil je maken? (e2e)', () => {
+  // test-only key: never a real one; the provider is the fake below
+  const KEY = `sk-ant-api03-${'startkey'.repeat(6)}`;
+  let fake: FakeApi;
+
+  beforeAll(async () => {
+    fake = await startFakeApi();
+  });
+
+  afterAll(async () => {
+    await fake?.close();
+  });
+
+  /** An empty project whose server has a working Claude key, answered by the fake. */
+  async function withKey(name: string): Promise<{ dir: string; srv: Server }> {
+    const d = tempDir('lynk-e2e-start-');
+    (await ProjectStore.init(d, { name })).close();
+    const keys = memoryKeyStore();
+    keys.load({ claude: KEY });
+    return { dir: d, srv: await startStudioServer({ dir: d, port: 0, assistant: { keys, endpoints: { claude: fake.url } } }) };
+  }
+
+  const message = (id: string, content: unknown[], stop = 'tool_use') => ({
+    sse: { id, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 5 } },
+  });
+
+  it('Beginnen sends the text and moves to the working stage', async () => {
+    const sp = await withKey('Beginnen');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(sp.srv.url);
+      await p.locator('[data-testid=start-screen]').waitFor();
+      // the key has been looked at (the fake said it works) before her first message is scripted
+      await expect.poll(() => fake.seen.some((x) => x.path.startsWith('/v1/models'))).toBe(true);
+      // the reply: the model thinks a while, announces a plan of three steps, then keeps thinking
+      fake.queue(
+        { delayMs: 2_000, then: message('msg_1', [{ type: 'tool_use', id: 'toolu_1', name: 'report_progress', input: { steps: ['Beelden bekijken', 'Stiltes weghalen', 'Ondertitels maken'], current: 0 } }]) },
+        { hold: true },
+      );
+      const before = fake.seen.length;
+      const text = 'Maak hier een Reel van voor Instagram, met ondertitels en rustige muziek.';
+      await p.getByRole('textbox', { name: 'Bericht aan Claude' }).fill(text);
+      await p.getByRole('button', { name: 'Beginnen', exact: true }).click();
+      // the working stage at once, before the model has a plan: the reply itself is the agent at work
+      await p.locator('[data-testid=working-screen]').waitFor({ timeout: 1_500 });
+      expect(await stageOf(p)).toBe('working');
+      expect(await p.locator('[data-testid=progress-card] li').count()).toBe(0);
+      expect(await p.textContent('[data-testid=activity]')).toContain('Claude is bezig');
+      // then its plan
+      await expect.poll(() => p.textContent('[data-testid=progress-card]'), { timeout: 10_000 }).toContain('Stap 1 van 3');
+      expect(await stageOf(p)).toBe('working');
+      expect(await p.locator('[data-testid=start-screen]').count()).toBe(0);
+      // her words went to the model from the server, in Dutch, the app's language
+      const sent = fake.seen.slice(before).find((x) => x.path.startsWith('/v1/messages'))!;
+      expect(JSON.stringify(sent.body.messages.at(-1))).toContain(text);
+      expect(JSON.stringify(sent.body.system)).toContain('Dutch');
+      const chat = await (await fetch(`${sp.srv.url}/api/chat`)).json() as { running: boolean; messages: { role: string; text: string }[] };
+      expect(chat.running).toBe(true);
+      expect(chat.messages[0]).toMatchObject({ role: 'user', text });
+    } finally {
+      await fetch(`${sp.srv.url}/api/chat/stop`, { method: 'POST' });
+      await p.close();
+      await sp.srv.close();
+    }
+  });
+
+  it('without a key Beginnen opens Settings on the AI tab', async () => {
+    const np = await emptyProject('Zonder sleutel');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(np.srv.url);
+      await p.locator('[data-testid=start-screen]').waitFor();
+      const composer = p.getByRole('textbox', { name: 'Bericht aan Claude' });
+      await composer.fill('Maak een Reel van mijn tuin');
+      await p.getByRole('button', { name: 'Beginnen', exact: true }).click();
+      const dlg = p.locator('[data-testid=settings-dialog]');
+      await dlg.waitFor();
+      expect(await dlg.getByRole('tab', { name: 'AI-assistent' }).getAttribute('aria-selected')).toBe('true');
+      // why, in her language, above the key field
+      expect(await dlg.locator('[data-testid=settings-reason]').textContent()).toBe('Claude heeft eerst je sleutel nodig. Zet hem hieronder erin, dan kun je beginnen.');
+      await dlg.getByLabel('Sleutel van Anthropic', { exact: true }).and(dlg.locator('input')).waitFor();
+      await p.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'detached' });
+      // nothing was sent, and her text is still there
+      expect(await composer.inputValue()).toBe('Maak een Reel van mijn tuin');
+      expect(await stageOf(p)).toBe('waiting');
+      const chat = await (await fetch(`${np.srv.url}/api/chat`)).json() as { messages: unknown[] };
+      expect(chat.messages).toEqual([]);
+      // Enter in the composer is Beginnen too
+      await composer.press('Enter');
+      await dlg.locator('[data-testid=settings-reason]').waitFor();
+      expect(await composer.inputValue()).toBe('Maak een Reel van mijn tuin');
+      await p.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'detached' });
+      // Settings opened from the top bar starts on Algemeen, without the reason
+      await p.click('[data-testid=settings-open]');
+      await dlg.waitFor();
+      expect(await dlg.getByRole('tab', { name: 'Algemeen' }).getAttribute('aria-selected')).toBe('true');
+      expect(await dlg.locator('[data-testid=settings-reason]').count()).toBe(0);
+      await p.keyboard.press('Escape');
+    } finally {
+      await p.close();
+      await np.srv.close();
+    }
+  });
+
+  it('Zelf beginnen opens the editor', async () => {
+    const zp = await emptyProject('Zelf beginnen');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(zp.srv.url);
+      await p.locator('[data-testid=start-screen]').waitFor();
+      await p.getByRole('button', { name: 'Zelf beginnen' }).click();
+      await p.locator('[data-testid=tool-rail]').waitFor({ state: 'visible' });
+      expect(await stageOf(p)).toBe('editing');
+      expect(await p.locator('[data-testid=start-screen]').count()).toBe(0);
+      expect(await p.isVisible('[data-testid=export-open]')).toBe(true);
+    } finally {
+      await p.close();
+      await zp.srv.close();
+    }
+  });
+
+  it('only Beginnen is lime', async () => {
+    const lp = await emptyProject('Limoen');
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await p.goto(lp.srv.url);
+      await p.locator('[data-testid=start-screen]').waitFor();
+      await p.getByRole('textbox', { name: 'Bericht aan Claude' }).fill('Een Reel');
+      await p.mouse.move(1, 1);
+      const lime = await p.evaluate(() => {
+        const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+        const probe = document.createElement('div');
+        probe.style.background = accent;
+        document.body.append(probe);
+        const rgb = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return [...document.querySelectorAll<HTMLElement>('.app *')]
+          .filter((el) => el.getClientRects().length > 0 && getComputedStyle(el).backgroundColor === rgb)
+          .map((el) => el.textContent?.trim() ?? '');
+      });
+      expect(lime).toEqual(['Beginnen']);
+    } finally {
+      await p.close();
+      await lp.srv.close();
+    }
+  });
+});
+
 describe('connect dialog (e2e)', () => {
   it('copies the MCP config and notices when Claude connects', async () => {
     const cp = await emptyProject('Koppelen');
     const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
     try {
       await p.goto(cp.srv.url);
-      await p.locator('[data-testid=waiting-screen]').waitFor();
+      await p.locator('[data-testid=start-screen]').waitFor();
       const dlg = p.locator('[data-testid=connect-dialog]');
-      // Escape closes it and focus goes back to the button that opened it
-      await p.click('[data-testid=connect-claude]');
-      await dlg.waitFor();
+      // from the start screen it is in Settings, AI-assistent: Andere AI-app koppelen
+      const openConnect = async () => {
+        await p.click('[data-testid=settings-open]');
+        const settings = p.locator('[data-testid=settings-dialog]');
+        await settings.getByRole('tab', { name: 'AI-assistent' }).click();
+        await settings.getByRole('button', { name: 'Koppelen' }).click();
+        await dlg.waitFor();
+      };
+      // Escape closes it and focus goes back to the button that opened Settings
+      await openConnect();
       await p.keyboard.press('Escape');
       await dlg.waitFor({ state: 'detached' });
-      expect(await p.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe('connect-claude');
-      await p.click('[data-testid=connect-claude]');
-      await dlg.waitFor();
+      expect(await p.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe('settings-open');
+      await openConnect();
       expect(await dlg.locator('h2').textContent()).toBe('Claude koppelen');
       expect(await dlg.locator('ol > li').count()).toBe(3);
       expect(await p.textContent('[data-testid=connect-status]')).toContain('Nog niet gekoppeld');
@@ -1510,7 +1697,7 @@ describe('settings: Algemeen and AI-assistent (e2e)', () => {
     ps = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
     ps.on('pageerror', (e) => pageErrors.push(e.message));
     await ps.goto(sp.srv.url);
-    await ps.locator('[data-testid=waiting-screen]').waitFor();
+    await ps.locator('[data-testid=start-screen]').waitFor();
   });
 
   afterAll(async () => {
@@ -2303,11 +2490,13 @@ describe.runIf(SHOTS)('screenshots of every stage (LYNK_SCREENSHOTS=1)', () => {
         const jp = await emptyProject(c.name);
         const p = await open(jp.srv.url, lang, size);
         try {
-          // 02 waiting, 10 connect (over the waiting screen)
-          await p.locator('[data-testid=waiting-screen]').waitFor();
+          // 02 Wat wil je maken?, 10 connect (from Settings, AI-assistent, over the start screen)
+          await p.locator('[data-testid=start-screen]').waitFor();
           await settle(p);
-          await shot(p, '02-klaar-voor-claude', size, lang);
-          await p.click('[data-testid=connect-claude]');
+          await shot(p, '02-wat-wil-je-maken', size, lang);
+          await p.click('[data-testid=settings-open]');
+          await p.locator('[data-testid=settings-tab-assistant]').click();
+          await p.click('[data-testid=settings-connect]');
           await p.locator('[data-testid=connect-dialog]').waitFor();
           await settle(p);
           await shot(p, '10-claude-koppelen', size, lang);

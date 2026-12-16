@@ -149,6 +149,12 @@
 
 /* ---------- Instellingen › AI-assistent ---------- */
 .ui-assistant { display: flex; flex-direction: column; gap: var(--space-6); }
+/* why Settings opened by itself (Beginnen without a key that works): above the providers */
+.ui-settings-reason {
+  display: flex; align-items: flex-start; gap: var(--space-2); margin: 0;
+  padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--fill-subtle); color: var(--text);
+}
+.ui-settings-reason svg { flex: none; margin-top: 1px; color: var(--text-dim-glass); }
 .ui-provider-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
 .ui-key, .ui-key-edit { display: flex; flex-direction: column; gap: var(--space-2); }
 .ui-key-label { display: block; padding-bottom: var(--space-1); color: var(--text-dim-glass); }

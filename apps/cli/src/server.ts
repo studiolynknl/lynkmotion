@@ -265,6 +265,8 @@ export async function startStudioServer(opts: {
     jobs: [...jobs.values()],
     progress: store.progress,
     progressAt: store.progressAt,
+    // a reply of the in-app assistant runs: the studio shows the working stage (also after a reload)
+    chatRunning: chat.running(),
   });
 
   const onChange = (ev: ChangeEvent) => {

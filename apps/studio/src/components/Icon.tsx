@@ -62,6 +62,8 @@ export const ICONS: Record<string, IconDef> = {
   key: ds('<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/>'),
   // a status that needs her attention (Settings › AI-assistent)
   alert: ds('<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/>'),
+  // send a message to the assistant (Beginnen, the chat), as drawn on canvas R3-02 (not yet in design/lynk-motion/icons)
+  send: ds('<path d="M12 19V5M6 11l6-6 6 6"/>'),
   stepBack: legacy('M10 4L6 8l4 4'),
   stepFwd: legacy('M6 4l4 4-4 4'),
 };

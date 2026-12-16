@@ -14,7 +14,7 @@ import { TranscriptPanel } from './components/TranscriptPanel.tsx';
 import { SettingsDialog } from './components/SettingsDialog.tsx';
 import { Viewer } from './components/Viewer.tsx';
 import { Handover } from './components/stage/Handover.tsx';
-import { WaitingScreen } from './components/stage/WaitingScreen.tsx';
+import { StartScreen } from './components/stage/StartScreen.tsx';
 import { WorkingScreen } from './components/stage/WorkingScreen.tsx';
 import { api } from './lib/api.ts';
 import { desktop } from './lib/desktop.ts';
@@ -23,7 +23,7 @@ import { installShortcuts } from './lib/shortcuts.ts';
 import { startSync, useStudio } from './lib/store.ts';
 import { useStrings } from './strings/index.ts';
 
-const closeDialog = () => useStudio.setState({ dialog: null });
+const closeDialog = () => useStudio.setState({ dialog: null, settingsReason: null });
 
 function ErrorToast() {
   const s = useStrings();
@@ -78,7 +78,7 @@ function Workspace({ onCanvas }: { onCanvas: (c: HTMLCanvasElement | null) => vo
 }
 
 /**
- * The studio by journey stage (lib/stage.ts). `waiting`: the empty project, screen 02. `working`,
+ * The studio by journey stage (lib/stage.ts). `waiting`: the empty project, "Wat wil je maken?" (R3-02). `working`,
  * `handover` and `editing` share one editor tree, so the Viewer and its preview engine stay one instance
  * and her video never reloads: while Claude works the editor's panels are hidden and the working screen
  * is drawn over it, the handover animates the panels in around the video, then she edits.
@@ -91,6 +91,7 @@ export function App() {
   const stage = useStudio((s) => s.stage);
   const dialog = useStudio((s) => s.dialog);
   const claudeSeen = useStudio((s) => s.claudeSeen);
+  const settingsReason = useStudio((s) => s.settingsReason);
   const [frame, setFrame] = useState<HTMLCanvasElement | null>(null);
   const reducedMotion = useReducedMotion();
   useEffect(() => startSync(), []);
@@ -103,7 +104,13 @@ export function App() {
     <Fragment key="overlays">
       {!connected && <div className="toast">{s.disconnected}</div>}
       <ErrorToast />
-      {dialog === 'settings' && <SettingsDialog onClose={closeDialog} onConnect={() => useStudio.setState({ dialog: 'connect' })} />}
+      {dialog === 'settings' && (
+        <SettingsDialog
+          onClose={closeDialog} onConnect={() => useStudio.setState({ dialog: 'connect', settingsReason: null })}
+          initialTab={settingsReason ? 'assistant' : 'general'}
+          reason={settingsReason ? s.settings.reason[settingsReason.kind](s.settings.providers[settingsReason.provider].name) : undefined}
+        />
+      )}
       {dialog === 'connect' && <ConnectDialog onClose={closeDialog} connected={claudeSeen} loadConfig={api.agentConfig} />}
     </Fragment>
   );
@@ -112,7 +119,7 @@ export function App() {
       <div className="app" data-stage={stage} data-reduced-motion={reducedMotion || undefined}>
         <Backdrop source={null} />
         <TopBar editorControls={false} />
-        <WaitingScreen onConnect={() => useStudio.setState({ dialog: 'connect' })} />
+        <StartScreen />
         {toasts}
       </div>
     );

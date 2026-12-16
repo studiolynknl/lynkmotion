@@ -1,39 +1,63 @@
 /*
- * The journey screens: 02 Klaar voor Claude (waiting), 03 Claude bewerkt (working) and the handover (04).
+ * The journey screens: R3-02 Wat wil je maken? (waiting), 03 Claude bewerkt (working) and the handover (04).
  * Tokens only. Text on glass uses text-dim-glass; lime only for the primary action, progress and the logo.
  */
 
-/* ---------- 02 waiting ---------- */
-.waiting {
+/* ---------- R3-02 Wat wil je maken? (the waiting stage) ---------- */
+.start {
   position: relative; z-index: 2; min-height: 0; overflow: auto;
   display: flex; align-items: center; justify-content: center; padding: var(--space-6);
 }
-.waiting-grid { display: grid; grid-template-columns: 300px 440px; gap: var(--space-18); align-items: center; }
+.start-grid { display: grid; grid-template-columns: 300px 500px; gap: calc(2 * var(--space-8)); align-items: center; }
 .drop-zone {
   position: relative; width: 300px; height: 533px; max-height: calc(100vh - var(--topbar-height) - 2 * var(--space-6));
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-4);
-  padding: var(--space-6); text-align: center;
+  display: flex; flex-direction: column; gap: 18px; padding: 22px;
   border: 1px dashed var(--line-strong); border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--bg-000) 30%, transparent);
   transition: background var(--duration-fast), border-color var(--duration-fast);
 }
 .drop-zone.is-over { border-color: var(--text); background: var(--fill-subtle); }
-.drop-icon { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--fill-selected); color: var(--text); }
-.drop-types, .drop-added { color: var(--text-dim-glass); }
-.drop-added { position: absolute; left: 0; right: 0; bottom: var(--space-6); }
-.waiting-text { display: flex; flex-direction: column; gap: var(--space-7); }
-.waiting-intro { display: flex; flex-direction: column; gap: var(--space-4); }
-.waiting-intro h1 { margin: 0; }
-.waiting-intro p { margin: 0; color: var(--text-dim-glass); }
-.waiting-steps { list-style: none; margin: 0; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-5); }
-.waiting-steps li { display: flex; align-items: flex-start; gap: var(--space-4); }
-.waiting-step-n {
-  flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
-  background: var(--fill-selected); color: var(--text); font-size: 13px; font-weight: 600; line-height: 1;
+.start-added { font-size: 15px; line-height: 22px; font-weight: 600; }
+/* empty, the live region stays (so the first file is announced) but takes no room */
+.start-added:empty { position: absolute; }
+.start-files {
+  list-style: none; margin: 0; padding: 0; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 14px; scrollbar-width: thin; scrollbar-color: var(--fill-strong) transparent;
 }
-.waiting-step-title { font-size: 15px; line-height: 22px; font-weight: 600; }
-.waiting-step-body { color: var(--text-dim-glass); }
-.waiting-actions { display: flex; align-items: center; gap: var(--space-3); }
+.start-file { display: flex; align-items: center; gap: var(--space-3); }
+.start-file-thumb {
+  flex: none; display: grid; place-items: center; width: 36px; height: 52px; border-radius: var(--radius-xs); overflow: hidden;
+  background: var(--bg-300) no-repeat; color: var(--text-dim-glass);
+}
+.start-file-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.start-file-name { font-size: 14px; line-height: 20px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.start-file-dur { font-size: 12px; line-height: 16px; color: var(--text-dim-glass); }
+/* without files: everything in the middle, as a large drop target */
+.start-drop {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-4);
+  text-align: center;
+}
+.drop-zone.has-files .start-drop {
+  flex: none; margin-top: auto; gap: 10px; color: var(--text-dim-glass); font-size: 13px; line-height: 18px;
+}
+.drop-icon { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--fill-selected); color: var(--text); }
+.start-drop-icon { display: grid; place-items: center; }
+.drop-types { color: var(--text-dim-glass); }
+.start-text { display: flex; flex-direction: column; gap: var(--space-6); min-width: 0; }
+.start-intro { display: flex; flex-direction: column; gap: var(--space-4); }
+.start-intro h1 { margin: 0; }
+.start-intro p { margin: 0; color: var(--text-dim-glass); }
+.start-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+/* a suggestion: quiet, an outline only; it fills the composer */
+.start-chip {
+  height: var(--target-sm); padding: 0 var(--space-3); border: 1px solid var(--fill-strong); border-radius: var(--radius-pill);
+  background: transparent; color: var(--text-dim-glass); font-size: 13px; line-height: 1; font-weight: 500; white-space: nowrap;
+  transition: background var(--duration-fast), color var(--duration-fast);
+}
+.start-chip:hover { background: var(--fill-subtle); color: var(--text); }
+.start-self { display: flex; align-items: center; gap: var(--space-4); }
+.start-self-btn { padding: 0 var(--space-1); }
+.start-self-note { color: var(--text-dim-glass); font-weight: 400; }
 
 /* ---------- 03 working: drawn over the editor, whose panels are hidden ---------- */
 .app[data-stage='working'] [data-panel] { visibility: hidden; }

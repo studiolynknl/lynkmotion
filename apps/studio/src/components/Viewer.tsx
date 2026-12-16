@@ -216,6 +216,8 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
       if (cancelled) return;
       engine.resize(box.w, box.h, window.devicePixelRatio || 1);
       await engine.render(time, false);
+      // the time of the paused frame on the canvas, for whoever follows its frame event (the tests)
+      if (!cancelled && canvasRef.current) canvasRef.current.dataset.frame = String(time);
       canvasRef.current?.dispatchEvent(new Event(FRAME_EVENT));
       if (!cancelled) force((n) => n + 1);
     })();

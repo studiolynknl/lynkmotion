@@ -321,6 +321,9 @@ export class PreviewEngine {
         if (Math.abs(el.currentTime - u.time) <= 0.5 / fps && el.readyState >= 2) return Promise.resolve();
         return waitSeek(el, u.time);
       }));
+      // A paused frame waits for its images as it waits for its videos: drawn before an image has
+      // loaded, it would stay without it until something else changes.
+      await Promise.all(nodes.map((n) => (n.clip.type === 'image' ? this.images.get(n.clip.mediaId)?.decode().catch(() => undefined) : undefined)));
       if (token !== this.token) return;
     }
 

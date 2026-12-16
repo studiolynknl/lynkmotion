@@ -22,7 +22,9 @@ export const PROVIDER_NAMES: Record<ProviderId, string> = { claude: 'Claude', ch
 
 export const isProviderId = (v: unknown): v is ProviderId => v === 'claude' || v === 'chatgpt';
 
-export type KeyStatus = 'ok' | 'missing' | 'invalid' | 'no-credit' | 'rate-limited' | 'offline';
+/** How a key does. The studio keeps the same list (apps/studio/src/lib/assistant.ts); a test holds them in step. */
+export const KEY_STATUSES = ['ok', 'missing', 'invalid', 'no-credit', 'rate-limited', 'offline'] as const;
+export type KeyStatus = typeof KEY_STATUSES[number];
 
 /**
  * Why a request to the provider failed. `failed`: the provider refused the request for another reason

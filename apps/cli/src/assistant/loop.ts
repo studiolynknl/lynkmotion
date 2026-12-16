@@ -9,7 +9,7 @@ import type { ChangeEvent, ProjectStore } from '@lynkmotion/engine';
 import type { RenderHost } from '../actions.ts';
 import { ASSISTANT_IMAGE_WIDTH, assistantTools, runTool, type ToolContext, type ToolDef } from '../tools.ts';
 import { boundHistory, capResult, fitMessages, replaceOlderReads, RESULT_CHARS } from './budget.ts';
-import { ProviderError, type ProviderErrorCode } from './keys.ts';
+import { KEY_STATUSES, ProviderError, type ProviderErrorCode } from './keys.ts';
 import { systemPrompt, type Lang } from './prompt.ts';
 import type { ChatMessage, Provider, ToolOutcome, TurnResult } from './providers.ts';
 
@@ -18,6 +18,9 @@ export const MAX_TOOL_ROUNDS = 30;
 
 /** Why a reply ended early: the key's status, the limits (rounds or tokens), a refusal, or another refusal of the request. */
 export type ChatErrorCode = ProviderErrorCode | 'limit' | 'refusal';
+
+/** Every ChatErrorCode. The studio keeps the same list (CHAT_ERRORS in apps/studio/src/lib/api.ts); a test holds them in step. */
+export const CHAT_ERROR_CODES: readonly ChatErrorCode[] = [...KEY_STATUSES.filter((s) => s !== 'ok'), 'failed', 'limit', 'refusal'];
 
 export type ChatEvent =
   | { type: 'text'; delta: string }

@@ -2,7 +2,7 @@
  * The in-app assistant's loop: one chat reply against the open project, with a scripted provider (the
  * provider interface, no network) and, where the real provider path matters, the fake API.
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
@@ -485,6 +485,37 @@ describe('assistant loop', () => {
     const replyId = (next.messages()[1] as { replyId: string }).replyId;
     expect(await next.undo(replyId)).toMatchObject({ ok: true, revision: before + 2 });
     expect(store.project.tracks[1].clips).toEqual([]);
+    store.close();
+  });
+
+  it('an odd entry in a hand-written chat.json is read with defaults and never breaks the next reply', async () => {
+    const store = await project('Vreemd');
+    mkdirSync(store.paths.cache, { recursive: true });
+    writeFileSync(join(store.paths.cache, 'chat.json'), JSON.stringify({ messages: [
+      { role: 'user', text: 'Hoi', at: 1 },
+      // a reply with only its id and provider: no tools, text, revisions or time
+      { role: 'assistant', replyId: 'r_kaal', provider: 'claude' },
+      { role: 'user', text: 'En nu?' },
+      // fields of the wrong kind
+      { role: 'assistant', replyId: 'r_raar', provider: 'chatgpt', text: 7, tools: 'apply_ops', revisionBefore: 'x', revisionAfter: null, changed: 'ja', error: 'kapot', at: 'gisteren' },
+      { role: 'assistant', replyId: 'r_half', provider: 'claude', text: 'Gedaan.', tools: [{ name: 'apply_ops', status: 'done' }, null, { status: 'error' }], revisionBefore: 0, revisionAfter: 0, error: 'offline', stopped: 1 },
+      null, 42, 'tekst', { role: 'system', text: 'niet van ons' },
+    ] }));
+    const provider = scripted([end('Hallo weer.')]);
+    const chat = createChat({ store, provider: () => provider, broadcast: () => {} });
+    const read = chat.messages();
+    expect(read).toHaveLength(5);
+    expect(read[1]).toEqual({ role: 'assistant', replyId: 'r_kaal', provider: 'claude', text: '', tools: [], revisionBefore: 0, revisionAfter: 0, changed: false, at: 0, undoable: false });
+    expect(read[3]).toEqual({ role: 'assistant', replyId: 'r_raar', provider: 'chatgpt', text: '', tools: [], revisionBefore: 0, revisionAfter: 0, changed: false, at: 0, undoable: false });
+    expect(read[4]).toMatchObject({ tools: [{ name: 'apply_ops', status: 'done' }], error: 'offline', stopped: true });
+    // the next reply runs, with the conversation as history
+    chat.send('Ben je er nog?');
+    await chat.idle();
+    const last = chat.messages().at(-1);
+    expect(last).toMatchObject({ role: 'assistant', text: 'Hallo weer.' });
+    expect((last as { error?: string }).error).toBeUndefined();
+    expect(provider.requests[0].messages.at(-1)).toEqual({ role: 'user', text: 'Ben je er nog?' });
+    expect(JSON.stringify(provider.requests[0].messages)).toContain('En nu?');
     store.close();
   });
 

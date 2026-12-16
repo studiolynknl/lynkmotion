@@ -13,7 +13,7 @@ import { newId } from '@lynkmotion/core';
 import type { ProjectStore } from '@lynkmotion/engine';
 import type { RenderHost } from '../actions.ts';
 import { isProviderId, type ProviderId } from './keys.ts';
-import { runReply, watchEdits, type ChatErrorCode, type ChatEvent } from './loop.ts';
+import { CHAT_ERROR_CODES, runReply, watchEdits, type ChatErrorCode, type ChatEvent } from './loop.ts';
 import type { Lang } from './prompt.ts';
 import type { ChatMessage, Provider } from './providers.ts';
 
@@ -54,18 +54,44 @@ const CLOSE_WAIT_MS = 4_000;
 
 const chatFile = (store: ProjectStore) => join(store.paths.cache, 'chat.json');
 
-/** The messages in chat.json; a reply left pending by a process that ended is stopped. Never throws. */
+const num = (v: unknown, otherwise: number) => (typeof v === 'number' && Number.isFinite(v) ? v : otherwise);
+
+/**
+ * A stored reply as the chat uses it, whatever the file held: each field of the right kind or its
+ * default, so one odd entry (a hand-edited file, an older version) never breaks a later reply. A reply
+ * left pending by a process that ended is stopped.
+ */
+function storedReply(m: Record<string, unknown>, replyId: string, provider: ProviderId): StoredReply {
+  const revisionBefore = num(m.revisionBefore, 0);
+  const revisionAfter = num(m.revisionAfter, revisionBefore);
+  const tools = Array.isArray(m.tools)
+    ? m.tools.flatMap((t: unknown): StoredReply['tools'] => {
+      const x = t as { name?: unknown; status?: unknown } | null;
+      return x && typeof x.name === 'string' ? [{ name: x.name, status: x.status === 'error' ? 'error' : 'done' }] : [];
+    })
+    : [];
+  return {
+    role: 'assistant', replyId, provider, text: typeof m.text === 'string' ? m.text : '', tools,
+    revisionBefore, revisionAfter, changed: m.changed === true,
+    ...(CHAT_ERROR_CODES.includes(m.error as ChatErrorCode) ? { error: m.error as ChatErrorCode } : {}),
+    ...(m.stopped || m.pending ? { stopped: true } : {}),
+    ...(m.mixed ? { mixed: true } : {}),
+    ...(m.undone ? { undone: true } : {}),
+    at: num(m.at, 0),
+  };
+}
+
+/** The messages in chat.json, each read with defaults (see storedReply). Never throws. */
 export function readChat(store: ProjectStore): StoredMessage[] {
   try {
     const raw = JSON.parse(readFileSync(chatFile(store), 'utf8')) as { messages?: unknown };
     if (!Array.isArray(raw.messages)) return [];
-    return raw.messages.flatMap((m: Record<string, unknown>): StoredMessage[] => {
-      if (m?.role === 'user' && typeof m.text === 'string') return [{ role: 'user', text: m.text, at: Number(m.at) || 0 }];
-      if (m?.role !== 'assistant' || typeof m.replyId !== 'string' || !isProviderId(m.provider)) return [];
-      const reply = m as unknown as StoredReply;
-      if (!reply.pending) return [reply];
-      const { pending: _p, ...rest } = reply;
-      return [{ ...rest, stopped: true }];
+    return raw.messages.flatMap((v: unknown): StoredMessage[] => {
+      if (!v || typeof v !== 'object') return [];
+      const m = v as Record<string, unknown>;
+      if (m.role === 'user' && typeof m.text === 'string') return [{ role: 'user', text: m.text, at: num(m.at, 0) }];
+      if (m.role !== 'assistant' || typeof m.replyId !== 'string' || !isProviderId(m.provider)) return [];
+      return [storedReply(m, m.replyId, m.provider)];
     });
   } catch {
     return [];

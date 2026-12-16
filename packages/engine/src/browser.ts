@@ -25,11 +25,22 @@ let faceGpuFailed = false;
 let faceBrowserPromise: Promise<Browser> | null = null;
 
 /**
+ * The face browser's flags on this machine. Tests replace `args` to take the GPU path where there is no
+ * GPU (a browser of its own, on SwiftShader flags), so it is covered on Linux too.
+ */
+export const faceGpu = { args: (gpuFailed: boolean): string[] => faceChromiumArgs(process.platform, { gpuFailed }) };
+
+/** Whether the GPU failed face detection in this process (it then runs on SwiftShader). */
+export function faceGpuHasFailed(): boolean {
+  return faceGpuFailed;
+}
+
+/**
  * The browser face detection runs in. On SwiftShader it is the render browser; with a GPU it is a
  * browser of its own, so the render browser keeps its flags. `gpu` says which one it is.
  */
 export async function getFaceBrowser(): Promise<{ browser: Browser; gpu: boolean }> {
-  const args = faceChromiumArgs(process.platform, { gpuFailed: faceGpuFailed });
+  const args = faceGpu.args(faceGpuFailed);
   if (args === CHROMIUM_ARGS) return { browser: await getBrowser(), gpu: false };
   faceBrowserPromise ??= chromium.launch({ headless: true, executablePath: process.env.LYNK_CHROMIUM_PATH || undefined, args });
   try {

@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { studioDist } from '../src/http/render-routes.ts';
 import { sendFile } from '../src/http/static.ts';
 import { tempDir } from './fixtures.ts';
 
@@ -56,5 +57,36 @@ describe('static files', () => {
     const stale = await fetch(url, { headers: { range: 'bytes=0-1023', 'if-range': etag! } });
     expect(stale.status).toBe(200);
     expect((await stale.arrayBuffer()).byteLength).toBe(8192);
+  });
+});
+
+describe('the built studio', () => {
+  const built = (dir: string) => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'render.html'), ''); return dir; };
+
+  it('is found from the engine sources, from the desktop bundle in a checkout, and from an installed app', () => {
+    const prev = process.env.LYNK_STUDIO_DIST;
+    delete process.env.LYNK_STUDIO_DIST;
+    try {
+      const repo = join(tempDir(), 'checkout');
+      const studio = built(join(repo, 'apps', 'studio', 'dist'));
+      expect(studioDist(join(repo, 'packages', 'engine', 'src', 'http'))).toBe(studio);
+      expect(studioDist(join(repo, 'apps', 'desktop', 'dist'))).toBe(studio);
+      // installed: resources/app/dist/*.mjs, the studio in resources/studio
+      const resources = join(tempDir(), 'Programs', 'Lynk Motion', 'resources');
+      const installed = built(join(resources, 'studio'));
+      expect(studioDist(join(resources, 'app', 'dist'))).toBe(installed);
+    } finally {
+      if (prev !== undefined) process.env.LYNK_STUDIO_DIST = prev;
+    }
+  });
+
+  it('is the one LYNK_STUDIO_DIST names, when it is set', () => {
+    const prev = process.env.LYNK_STUDIO_DIST;
+    process.env.LYNK_STUDIO_DIST = join(tempDir(), 'elsewhere');
+    try {
+      expect(studioDist(join(tempDir(), 'apps', 'desktop', 'dist'))).toBe(process.env.LYNK_STUDIO_DIST);
+    } finally {
+      if (prev === undefined) delete process.env.LYNK_STUDIO_DIST; else process.env.LYNK_STUDIO_DIST = prev;
+    }
   });
 });

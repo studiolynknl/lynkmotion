@@ -73,6 +73,8 @@ async function openFacesPage(store: ProjectStore, host?: { routes: RenderRoutes;
       return page;
     } catch (e) {
       await context.close().catch(() => undefined);
+      // closed while it loaded: that is no GPU failure, so the GPU (and the face browser other projects use) stays
+      await assertOpen(store);
       await faceGpuFailedNow((e as Error).message.split('\n')[0]);
       return openFacesPage(store, host);
     }

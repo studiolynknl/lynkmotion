@@ -7,7 +7,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { generateContext } from '@lynkmotion/core';
-import { closeRenderers, closeRenderSession, detectFaces, faceChromiumArgs, faceLimits, facesPage, faceSampleRate, getRenderSession, ProjectStore, renderPages, renderStill, withRenderSession } from '../src/index.ts';
+import { createServer, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { closeRenderers, closeRenderSession, detectFaces, faceChromiumArgs, faceGpu, faceGpuHasFailed, faceLimits, facesPage, faceSampleRate, getRenderSession, ProjectStore, RenderRoutes, renderPages, renderStill, withRenderSession } from '../src/index.ts';
 import { chromiumUnder, faceVideo, running, tempDir, testMedia } from './fixtures.ts';
 
 afterAll(async () => { await closeRenderers(); });
@@ -74,6 +76,44 @@ describe('face detection', () => {
     }
     expect(faceChromiumArgs('linux')).toContain('--enable-unsafe-swiftshader');
   });
+
+  it('a project closed while its GPU faces page loads leaves the GPU on, and the face browser open for other projects', async () => {
+    // the GPU path on a machine without one: its own face browser, on SwiftShader flags
+    const choose = faceGpu.args;
+    faceGpu.args = (failed) => (failed ? faceChromiumArgs('linux') : [...faceChromiumArgs('linux')]);
+    await closeRenderers();
+    const other = await ProjectStore.init(tempDir('lynk-faces-'), { name: 'A', width: 360, height: 640 });
+    const closing = await ProjectStore.init(tempDir('lynk-faces-'), { name: 'B', width: 360, height: 640 });
+    // B's faces page never finishes loading, so it is closed in the middle of it
+    const routes = new RenderRoutes(closing);
+    const held: ServerResponse[] = [];
+    let arrived!: () => void;
+    const loading = new Promise<void>((r) => { arrived = r; });
+    const server = createServer((req, res) => {
+      if (req.url?.startsWith('/faces.html')) { held.push(res); arrived(); return; }
+      void routes.handle(req, res).then((handled) => { if (!handled) { res.writeHead(404); res.end(); } });
+    });
+    server.on('upgrade', (req, sock, head) => { if (!routes.handleUpgrade(req, sock, head)) sock.destroy(); });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const ready = await facesPage(other);
+      const page = facesPage(closing, { routes, baseUrl });
+      await loading;
+      closing.close();
+      await expect(page).rejects.toThrow(/closed/);
+      expect(faceGpuHasFailed()).toBe(false);
+      expect(ready.isClosed()).toBe(false);
+      expect(await ready.evaluate(() => typeof (window as unknown as { lynkFaces?: unknown }).lynkFaces)).toBe('object');
+    } finally {
+      faceGpu.args = choose;
+      for (const res of held) res.destroy();
+      server.close();
+      routes.dispose();
+      other.close();
+      await closeRenderers();
+    }
+  }, 120_000);
 
   it('publishes the proxy before faces are found', async () => {
     const { store, asset } = await storeWithFace();

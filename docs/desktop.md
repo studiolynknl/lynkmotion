@@ -158,18 +158,18 @@ To update a bundled tool on Windows, change its `url` and `version` in `PINNED`,
 
 ## Releasing
 
-First set `"version"` in `apps/desktop/package.json` to the new version, for example `0.2.0`, and get that commit onto `main`. Then start the release in one of two ways.
+First set `"version"` in `apps/desktop/package.json` to the new version, for example `0.3.0`, and get that commit onto `main`. Then start the release in one of two ways.
 
 **With git.** Tag the commit and push the tag:
 
 ```bash
-git tag v0.2.0 origin/main
-git push origin v0.2.0
+git tag v0.3.0 origin/main
+git push origin v0.3.0
 ```
 
 The Release workflow creates a **draft** release with the Windows installer, the Mac `.dmg` and `.zip`, their `.blockmap` files, `latest.yml` and `latest-mac.yml`. Check the draft on GitHub, edit the notes, and publish it.
 
-**On GitHub's website.** Under **Releases**, choose **Draft a new release**. Type `v0.2.0` as the tag, pick **Create new tag: v0.2.0 on publish** with target `main`, write the title and notes, and click **Publish release**. Publishing starts the Release workflow, which adds the files to your release and leaves its title, notes and status alone. Saving the release as a draft starts nothing, so nothing is built until you publish.
+**On GitHub's website.** Under **Releases**, choose **Draft a new release**. Type `v0.3.0` as the tag, pick **Create new tag: v0.3.0 on publish** with target `main`, write the title and notes, and click **Publish release**. Publishing starts the Release workflow, which adds the files to your release and leaves its title, notes and status alone. Saving the release as a draft starts nothing, so nothing is built until you publish.
 
 Either way, the workflow (`.github/workflows/release.yml`) builds the Windows installer on Windows and the universal Mac app on an Intel Mac, and smoke-tests each packaged app with the system FFmpeg and Chromium out of reach: it creates a project, imports media (with face detection), transcribes it with the bundled whisper.cpp and exports an MP4. Only when both pass are the files attached, by one job, so the two builds never race to create the release. Installed apps pick up a release once it is published and has its files, on their next start. With the website route that is about 10 minutes after you click Publish.
 

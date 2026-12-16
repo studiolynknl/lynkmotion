@@ -191,9 +191,9 @@ describe('updates', () => {
     expect(updater.checks).toBe(1);
     expect(updater.autoDownload).toBe(true);
     expect(updater.autoInstallOnAppQuit).toBe(true);
-    updater.emit('update-available', { version: '0.2.0' });
-    updater.emit('update-downloaded', { version: '0.2.0' });
-    expect(events).toEqual([{ type: 'available', version: '0.2.0' }, { type: 'ready', version: '0.2.0' }]);
+    updater.emit('update-available', { version: '0.3.0' });
+    updater.emit('update-downloaded', { version: '0.3.0' });
+    expect(events).toEqual([{ type: 'available', version: '0.3.0' }, { type: 'ready', version: '0.3.0' }]);
   });
 
   it('only announces a new version when the build cannot install updates itself (unsigned macOS)', async () => {

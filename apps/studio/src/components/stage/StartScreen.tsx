@@ -219,7 +219,7 @@ export function StartScreen() {
             onChange={(e) => { if (e.target.files) void upload(e.target.files); e.target.value = ''; }}
           />
         </section>
-        <div className="start-text">
+        <div className="start-text glass">
           <div className="start-intro">
             <LynkMark size={36} decorative />
             <h1 className="t-title-lg">{w.title}</h1>

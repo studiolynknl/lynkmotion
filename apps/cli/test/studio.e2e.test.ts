@@ -212,6 +212,75 @@ async function smallTargets(p: Page): Promise<string[]> {
   });
 }
 
+/** The window as RGB bytes (a screenshot, decoded). */
+async function pixels(p: Page): Promise<{ data: Buffer; w: number; h: number }> {
+  const { width: w, height: h } = p.viewportSize()!;
+  const png = await p.screenshot();
+  const data = execFileSync('ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { input: png, maxBuffer: 64 << 20 });
+  if (data.length !== w * h * 3) throw new Error(`screenshot is ${data.length} bytes, expected ${w}x${h}`);
+  return { data, w, h };
+}
+
+/**
+ * Text under WCAG AA contrast against the pixels really drawn behind it: each visible text (and a
+ * shown placeholder) in `scope`, against the lightest pixel of its box in a screenshot taken with all
+ * text made transparent. For light text on footage, the lightest pixel is the worst case.
+ */
+async function lowContrastOnPixels(p: Page, scope: string): Promise<string[]> {
+  type Box = { name: string; color: [number, number, number]; large: boolean; x: number; y: number; w: number; h: number };
+  const boxes: Box[] = await p.evaluate((sel) => {
+    const rgb = (c: string): [number, number, number] => { const v = /rgba?\(([^)]+)\)/.exec(c)![1].split(',').map((x) => parseFloat(x)); return [v[0], v[1], v[2]]; };
+    const out: Box[] = [];
+    const add = (el: Element, name: string, color: string, size: number, weight: number, r: DOMRect) => {
+      if (r.width < 1 || r.height < 1) return;
+      out.push({ name, color: rgb(color), large: size >= 24 || (weight >= 700 && size >= 18.66), x: r.x, y: r.y, w: r.width, h: r.height });
+    };
+    for (const el of document.querySelectorAll<HTMLElement>(`${sel} *`)) {
+      const s = getComputedStyle(el);
+      if (s.visibility === 'hidden' || el.closest('[aria-hidden=true], [inert], :disabled, [aria-disabled=true]')) continue;
+      for (const n of el.childNodes) {
+        if (n.nodeType !== 3 || !n.textContent?.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(n);
+        for (const r of range.getClientRects()) add(el, `${el.className || el.tagName} "${n.textContent.trim().slice(0, 30)}"`, s.color, parseFloat(s.fontSize), Number(s.fontWeight), r);
+      }
+      if ((el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && !el.value && el.placeholder) {
+        const ph = getComputedStyle(el, '::placeholder');
+        const r = el.getBoundingClientRect();
+        const line = parseFloat(ph.lineHeight) || parseFloat(ph.fontSize) * 1.4;
+        add(el, `placeholder "${el.placeholder.slice(0, 30)}"`, ph.color, parseFloat(ph.fontSize), Number(ph.fontWeight), new DOMRect(r.x + parseFloat(s.paddingLeft), r.y + parseFloat(s.paddingTop), Math.min(200, r.width / 2), line));
+      }
+    }
+    return out;
+  }, scope);
+  const hide = await p.addStyleTag({ content: '*, *::placeholder { color: transparent !important; caret-color: transparent !important; }' });
+  await p.waitForTimeout(100);
+  const img = await pixels(p);
+  await hide.evaluate((el) => (el as Element).remove());
+  const lum = ([r, g, b]: number[]) => {
+    const f = (v: number) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const out: string[] = [];
+  for (const b of boxes) {
+    let worst: number[] | null = null;
+    let worstLum = -1;
+    for (let y = Math.max(0, Math.ceil(b.y)); y < Math.min(img.h, Math.floor(b.y + b.h)); y++) {
+      for (let x = Math.max(0, Math.ceil(b.x)); x < Math.min(img.w, Math.floor(b.x + b.w)); x++) {
+        const i = (y * img.w + x) * 3;
+        const px = [img.data[i], img.data[i + 1], img.data[i + 2]];
+        const l = lum(px);
+        if (l > worstLum) { worstLum = l; worst = px; }
+      }
+    }
+    if (!worst) continue;
+    const t = lum(b.color);
+    const ratio = (Math.max(t, worstLum) + 0.05) / (Math.min(t, worstLum) + 0.05);
+    if (ratio < (b.large ? 3 : 4.5)) out.push(`${b.name} ${ratio.toFixed(2)} on rgb(${worst.join(',')})`);
+  }
+  return out;
+}
+
 /**
  * Text under WCAG AA contrast (4.5:1, 3:1 for large text), visible text only. The background is every
  * background colour from the page down to the text, laid over bg-000; on glass also over black and white,
@@ -1676,6 +1745,40 @@ describe('start screen: Wat wil je maken? (e2e)', () => {
     }
   });
 
+  it('every text on the start screen holds AA contrast with a pure white frame behind it', async () => {
+    const d = tempDir('lynk-e2e-start-white-');
+    const white = join(d, 'wit.png');
+    await promisify(execFile)('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=white:size=1080x1920', '-frames:v', '1', white]);
+    const store = await ProjectStore.init(d, { name: 'Wit' });
+    await store.importMedia(white, { id: 'm_white' });
+    store.close();
+    const wp = { dir: d, srv: await startStudioServer({ dir: d, port: 0 }) };
+    try {
+      for (const lang of ['nl', 'en'] as const) {
+        for (const [w, h] of [[1440, 900], [1280, 800]] as const) {
+          const p = await (await getBrowser()).newPage({ viewport: { width: w, height: h } });
+          try {
+            await p.addInitScript((l) => { localStorage.setItem('lynk.lang', l); }, lang);
+            await p.goto(wp.srv.url);
+            await p.locator('[data-testid=start-screen]').waitFor();
+            await p.evaluate(() => document.fonts.ready.then(() => undefined));
+            // the white frame, blurred and dimmed, behind the whole screen
+            await expect.poll(() => p.isVisible('[data-testid=backdrop] .backdrop-frame'), { timeout: 30_000 }).toBe(true);
+            await p.waitForTimeout(500);
+            const behind = await pixels(p);
+            const i = ((h - 20) * behind.w + 20) * 3;
+            expect(behind.data[i], 'the backdrop is drawn from the white frame').toBeGreaterThan(60);
+            expect(await lowContrastOnPixels(p, '.app'), `${lang} ${w}x${h}`).toEqual([]);
+          } finally {
+            await p.close();
+          }
+        }
+      }
+    } finally {
+      await wp.srv.close();
+    }
+  });
+
   it('Zelf beginnen opens the editor', async () => {
     const zp = await emptyProject('Zelf beginnen');
     const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
@@ -2431,15 +2534,6 @@ describe('backdrop (e2e)', () => {
     await p.addStyleTag({ content: '.topbar, .workspace, .timeline-dock, .toast { visibility: hidden !important; }' });
     await settled(p);
     return p;
-  }
-
-  /** The window as RGB bytes. */
-  async function pixels(p: Page): Promise<{ data: Buffer; w: number; h: number }> {
-    const { width: w, height: h } = p.viewportSize()!;
-    const png = await p.screenshot();
-    const data = execFileSync('ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { input: png, maxBuffer: 64 << 20 });
-    if (data.length !== w * h * 3) throw new Error(`screenshot is ${data.length} bytes, expected ${w}x${h}`);
-    return { data, w, h };
   }
 
   /** Wait until two screenshots 400 ms apart are the same (the copy follows the frame within 250 ms). */

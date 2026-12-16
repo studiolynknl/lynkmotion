@@ -170,13 +170,76 @@ async function emptyProject(name: string): Promise<string> {
 }
 
 /**
- * Wait for the studio's waiting screen; when it does not come, say what the window shows instead and
- * what the app logged (server output and errors), so a failure on a CI machine can be read from its log.
+ * The FFmpeg, Chromium and Electron processes running on this computer now: each FFmpeg with its CPU time
+ * and start, and how many of the others with their CPU time together.
  */
-async function waitForStudio(page: Page, userData: string, timeout = 30_000) {
+function toolProcesses(): string {
+  let rows: { pid: string; name: string; cpuS: number; started: string }[];
+  try {
+    if (process.platform === 'win32') {
+      const script = "Get-Process | Where-Object { $_.ProcessName -match '^(ffmpeg|ffprobe|chrome|headless_shell|electron)' } | "
+        + "ForEach-Object { '{0}|{1}|{2}|{3:HH:mm:ss}' -f $_.Id, $_.ProcessName, $_.TotalProcessorTime.TotalSeconds, $_.StartTime }";
+      rows = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 20_000 }).split(/\r?\n/).filter(Boolean).map((l) => {
+        const [pid, name, cpu, started] = l.split('|');
+        return { pid, name, cpuS: Number(cpu.replace(',', '.')), started };
+      });
+    } else {
+      rows = execFileSync('ps', ['-eo', 'pid=,times=,etimes=,comm='], { encoding: 'utf8', timeout: 20_000 }).split('\n').map((l) => l.trim().split(/\s+/))
+        .filter((c) => /^(ffmpeg|ffprobe|chrome|headless_shell|electron)/.test(c[3] ?? ''))
+        .map(([pid, cpu, age, name]) => ({ pid, name, cpuS: Number(cpu), started: new Date(Date.now() - Number(age) * 1000).toISOString().slice(11, 19) }));
+    }
+  } catch (e) {
+    return `(could not list them: ${(e as Error).message.split('\n')[0]})`;
+  }
+  const ffmpeg = rows.filter((r) => /^ff/.test(r.name)).map((r) => `${r.name} ${r.pid} (CPU ${r.cpuS.toFixed(1)} s, since ${r.started})`);
+  const others = new Map<string, { n: number; cpuS: number }>();
+  for (const r of rows.filter((r) => !/^ff/.test(r.name))) {
+    const o = others.get(r.name) ?? { n: 0, cpuS: 0 };
+    others.set(r.name, { n: o.n + 1, cpuS: o.cpuS + r.cpuS });
+  }
+  return [ffmpeg.length ? ffmpeg.join(', ') : 'no FFmpeg', ...[...others].map(([name, o]) => `${o.n} ${name} (CPU ${o.cpuS.toFixed(1)} s together)`)].join('; ');
+}
+
+/**
+ * The times at which a test opening a project saw each step, from its click on: the window's navigation,
+ * the waiting screen, and what main logged (the server process's start and output). On a slow CI machine
+ * it says where the time went; `report()` adds the FFmpeg and Chromium processes still running.
+ */
+function openTimeline(page: Page, userData: string) {
   const t0 = Date.now();
+  const marks: string[] = [];
+  const mark = (what: string, at = Date.now()) => marks.push(`+${((at - t0) / 1000).toFixed(2)} s ${what}`);
+  page.on('framenavigated', (f) => { if (f === page.mainFrame()) mark(`navigated to ${f.url().slice(0, 80)}`); });
+  page.on('load', () => mark('page loaded'));
+  const mainLog = () => {
+    try {
+      return readFileSync(join(userData, 'logs', 'main.log'), 'utf8').split('\n').filter((l) => Date.parse(l.slice(0, 24)) >= t0 - 1000)
+        .map((l) => `+${((Date.parse(l.slice(0, 24)) - t0) / 1000).toFixed(2)} s main.log: ${l.slice(25, 300)}`);
+    } catch {
+      return [];
+    }
+  };
+  return {
+    mark,
+    report: (processes = true) => [...marks, ...mainLog()].sort((a, b) => parseFloat(a.slice(1)) - parseFloat(b.slice(1))).join('\n')
+      + (processes ? `\nprocesses now: ${toolProcesses()}` : ''),
+  };
+}
+
+/**
+ * Click a recent project and wait for the studio's waiting screen; when it does not come, say what the
+ * window shows instead, when each step came and what else runs, so a failure on a CI machine can be read
+ * from its log. Every run prints the steps' times.
+ */
+async function openRecent(page: Page, userData: string, name: string, timeout = 30_000) {
+  const steps = openTimeline(page, userData);
+  steps.mark(`before the click, processes: ${toolProcesses()}`);
+  await page.locator('[data-testid=recent-item]', { hasText: name }).click();
+  steps.mark('clicked');
   try {
     await page.waitForSelector('[data-testid=waiting-screen]', { timeout });
+    steps.mark('waiting screen');
+    console.log(`opening ${name}:\n${steps.report(false)}`);
   } catch (e) {
     const shows = await page.evaluate(() => ({
       url: location.href,
@@ -184,9 +247,7 @@ async function waitForStudio(page: Page, userData: string, timeout = 30_000) {
       stage: document.querySelector('.app')?.getAttribute('data-stage') ?? null,
       text: document.body?.innerText.slice(0, 300) ?? '',
     })).catch((err: Error) => ({ error: err.message }));
-    let log = '';
-    try { log = readFileSync(join(userData, 'logs', 'main.log'), 'utf8').split('\n').slice(-40).join('\n'); } catch { /* no log */ }
-    throw new Error(`${(e as Error).message}\nafter ${Date.now() - t0} ms the window shows ${JSON.stringify(shows)}\nmain.log:\n${log}`);
+    throw new Error(`${(e as Error).message}\nthe window shows ${JSON.stringify(shows)}\nopening ${name}:\n${steps.report()}`);
   }
 }
 
@@ -354,21 +415,26 @@ describe('studio server process', () => {
     execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1080x1920:rate=30:duration=60', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=60',
       '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', clip]);
     const dir = await emptyProject('Lange clip');
-    const { app, page, errors } = await launch(withRecent([dir]), { LYNK_DESKTOP_TEST: '1', LYNK_FACES: process.env.LYNK_E2E_FACES ?? '0' }, 'nl');
-    type Delay = { maxMs: number; p99Ms: number; meanMs: number; count: number };
+    const userData = withRecent([dir]);
+    const { app, page, errors } = await launch(userData, { LYNK_DESKTOP_TEST: '1', LYNK_FACES: process.env.LYNK_E2E_FACES ?? '0' }, 'nl');
+    type Delay = { maxMs: number; p99Ms: number; meanMs: number; count: number; stalls: { at: string; ms: number; cpuMs: number }[] };
     const loopDelay = (cmd: 'start' | 'stop') => page.evaluate((c) => (window as unknown as { lynkDesktopTest: { loopDelay(c: string): Promise<unknown> } }).lynkDesktopTest.loopDelay(c), cmd) as Promise<Delay | true>;
     try {
-      await page.locator('[data-testid=recent-item]', { hasText: 'Lange clip' }).click();
-      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      await openRecent(page, userData, 'Lange clip');
       expect(await loopDelay('start')).toBe(true);
+      const steps = openTimeline(page, userData);
       await page.setInputFiles('[data-testid=waiting-file-input]', clip);
+      steps.mark('clip chosen');
       // imported and analysed: proxy, waveform and filmstrip are made
       await expect.poll(async () => {
         const s = await page.evaluate(() => fetch('/api/state').then((r) => r.json())) as { project: { media: { id: string }[] }; analysis: Record<string, unknown>; analyzing: string[] };
         return s.project.media.length === 1 && !!s.analysis[s.project.media[0].id] && s.analyzing.length === 0;
       }, { timeout: 240_000, interval: 500 }).toBe(true);
       const d = await loopDelay('stop') as Delay;
-      console.log(`main-process event-loop delay during a 60 s import: max ${d.maxMs.toFixed(1)} ms, p99 ${d.p99Ms.toFixed(1)} ms, mean ${d.meanMs.toFixed(1)} ms (${d.count} samples)`);
+      steps.mark('imported and analysed');
+      // each hold-up of main's event loop, among what the window and main did then
+      for (const st of d.stalls) steps.mark(`main's event loop was held up for the ${st.ms} ms before this (main process CPU in them: ${st.cpuMs} ms)`, Date.parse(st.at));
+      console.log(`main-process event-loop delay during a 60 s import: max ${d.maxMs.toFixed(1)} ms, p99 ${d.p99Ms.toFixed(1)} ms, mean ${d.meanMs.toFixed(1)} ms (${d.count} samples)\n${steps.report()}`);
       expect(d.count).toBeGreaterThan(0);
       expect(d.maxMs).toBeLessThan(50);
       expect(errors).toEqual([]);
@@ -381,12 +447,12 @@ describe('studio server process', () => {
     const dir = await emptyProject('Op pad');
     const clip = join(tempDir(), 'Mijn clip.mp4');
     writeFileSync(clip, readFileSync(testMedia().talk));
-    const { app, page, errors } = await launch(withRecent([dir]), {}, 'nl');
+    const userData = withRecent([dir]);
+    const { app, page, errors } = await launch(userData, {}, 'nl');
     const uploads: string[] = [];
     page.on('request', (r) => { if (r.url().includes('/api/import')) uploads.push(r.url()); });
     try {
-      await page.locator('[data-testid=recent-item]', { hasText: 'Op pad' }).click();
-      await page.waitForSelector('[data-testid=waiting-screen]', { timeout: 30_000 });
+      await openRecent(page, userData, 'Op pad');
       await page.setInputFiles('[data-testid=waiting-file-input]', clip);
       await page.locator('.drop-added', { hasText: '1 bestand toegevoegd' }).waitFor({ timeout: 30_000 });
       const s = await page.evaluate(() => fetch('/api/state').then((r) => r.json())) as { project: { media: { name: string; path: string }[] } };
@@ -404,8 +470,7 @@ describe('studio server process', () => {
     const userData = withRecent([dir]);
     const { app, page } = await launch(userData, {}, 'nl');
     try {
-      await page.locator('[data-testid=recent-item]', { hasText: 'Breekbaar' }).click();
-      await waitForStudio(page, userData);
+      await openRecent(page, userData, 'Breekbaar');
       const pids = await app.evaluate(({ app: a }) => ({ main: process.pid, server: a.getAppMetrics().find((m) => m.type === 'Utility' && m.name === 'Lynk Motion studio server')?.pid }));
       expect(pids.server).toBeTypeOf('number');
       expect(pids.server).not.toBe(pids.main);
@@ -419,8 +484,7 @@ describe('studio server process', () => {
       await expect.poll(() => app.evaluate(() => (globalThis as unknown as { shownErrors: string[] }).shownErrors)).toEqual([expect.stringContaining('onverwacht')]);
       expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).toBe('Lynk Motion');
       // the project opens again
-      await page.locator('[data-testid=recent-item]', { hasText: 'Breekbaar' }).click();
-      await waitForStudio(page, userData);
+      await openRecent(page, userData, 'Breekbaar');
     } finally {
       await app.close();
     }

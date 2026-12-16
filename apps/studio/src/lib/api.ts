@@ -21,6 +21,8 @@ export interface StudioState {
   jobs: ExportJob[];
   progress?: Progress | null;
   progressAt?: number | null;
+  /** Versions (mtimes) of the project's scene files in use: a new one reloads that scene. */
+  sceneVersions?: Record<string, number>;
 }
 
 export interface OpError { opIndex: number; op?: string; code: string; path?: string; message: string; hint?: string }
@@ -28,8 +30,11 @@ export interface OpError { opIndex: number; op?: string; code: string; path?: st
 export type OpsResult = { ok: true; revision: number; created: string[]; warnings: string[] } | { ok: false; error: OpError };
 
 export type ServerEvent =
-  | ({ type: 'hello' } & StudioState)
-  | { type: 'change'; kind: string; source: string; revision: number; project: Project; transcripts: Record<string, Transcript | null>; canUndo: boolean; canRedo: boolean }
+  /** `testHooks`: the server runs for the e2e tests (LYNK_STUDIO_TEST=1), see exposeTestHooks. */
+  | ({ type: 'hello'; testHooks?: boolean } & StudioState)
+  | { type: 'change'; kind: string; source: string; revision: number; project: Project; transcripts: Record<string, Transcript | null>; sceneVersions?: Record<string, number>; canUndo: boolean; canRedo: boolean }
+  /** A scene file in use was changed on disk (an agent rewrote it). */
+  | { type: 'scenes'; sceneVersions: Record<string, number> }
   /** 'faces': face detection finished after the analysis ('done'), and `analysis` now has them. */
   | { type: 'analysis'; mediaId: string; status: 'running' | 'done' | 'faces' | 'error'; analysis?: Analysis; error?: string }
   | ({ type: 'export' } & ExportJob)
@@ -43,7 +48,6 @@ async function post<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export const api = {
-  state: async (): Promise<StudioState> => (await fetch('/api/state')).json(),
   project: async (): Promise<{ project: Project }> => {
     const r = await fetch('/api/project');
     if (!r.ok) throw new Error(`HTTP ${r.status}`);

@@ -22,6 +22,8 @@ interface Studio {
   canUndo: boolean;
   canRedo: boolean;
   fonts: { family: string; url: string }[];
+  /** Versions of the scene files in use, from the server: the preview reloads a scene when its version changes. */
+  sceneVersions: Record<string, number>;
   jobs: Record<string, ExportJob>;
 
   /**
@@ -97,6 +99,7 @@ export const useStudio = create<Studio>((set, get) => ({
   canUndo: false,
   canRedo: false,
   fonts: [],
+  sceneVersions: {},
   jobs: {},
   time: 0,
   playing: false,
@@ -145,13 +148,24 @@ export const useStudio = create<Studio>((set, get) => ({
   },
   setPlaying(playing) {
     const p = get().project;
-    if (playing && p && get().time >= projectDuration(p) - 1e-3) set({ time: 0 });
+    // Playing from where it would stop at once starts again from the other end: forwards from the end
+    // starts at 0, backwards from 0 starts at the end. Backwards from the end plays.
+    if (playing && p) {
+      const end = projectDuration(p);
+      const { time, rate } = get();
+      if (rate >= 0 && time >= end - 1e-3) set({ time: 0 });
+      else if (rate < 0 && time <= 1e-3) set({ time: end });
+    }
     set({ playing });
   },
   setRate(rate) {
+    // NaN or an endless rate would put the clock and the playhead line nowhere
+    if (!Number.isFinite(rate)) return;
     set({ rate });
   },
   togglePlay() {
+    // Space plays forwards at normal speed, whatever the shuttle did
+    if (!get().playing) get().setRate(1);
     get().setPlaying(!get().playing);
   },
   select(ids) {
@@ -274,6 +288,14 @@ function untilRevision(revision: number): Promise<void> {
   });
 }
 
+/** New scene versions as a state update, or none when they are the same (the preview then keeps its frame). */
+function sceneVersionsUpdate(next: Record<string, number> | undefined): { sceneVersions?: Record<string, number> } {
+  if (!next) return {};
+  const cur = useStudio.getState().sceneVersions;
+  const same = Object.keys(next).length === Object.keys(cur).length && Object.entries(next).every(([k, v]) => cur[k] === v);
+  return same ? {} : { sceneVersions: next };
+}
+
 export function onEvent(e: ServerEvent) {
   switch (e.type) {
     case 'hello': {
@@ -284,8 +306,10 @@ export function onEvent(e: ServerEvent) {
         progress: e.progress ?? null, progressAt: e.progressAt ?? null,
         loaded: true, project: e.project, transcripts: e.transcripts, analysis: e.analysis, analyzing: e.analyzing,
         canUndo: e.canUndo, canRedo: e.canRedo, fonts: e.fonts, jobs: Object.fromEntries(e.jobs.map((j) => [j.id, j])),
+        ...sceneVersionsUpdate(e.sceneVersions),
         ...(e.progress?.source === 'mcp' ? { claudeSeen: true } : {}),
       });
+      if (e.testHooks) exposeTestHooks();
       settleRevisions();
       // after a reload, follow an export that is still running (so a second one is not started by mistake)
       const running = e.jobs.find((j) => j.status === 'running');
@@ -299,7 +323,7 @@ export function onEvent(e: ServerEvent) {
         if (t) transcripts[id] = t;
         else delete transcripts[id];
       }
-      useStudio.setState({ transcripts, canUndo: e.canUndo, canRedo: e.canRedo });
+      useStudio.setState({ transcripts, canUndo: e.canUndo, canRedo: e.canRedo, ...sceneVersionsUpdate(e.sceneVersions) });
       // Revisions only grow (undo/redo also bump them), so the newest wins.
       acceptProject(e.project);
       if (e.source !== 'studio') {
@@ -319,6 +343,9 @@ export function onEvent(e: ServerEvent) {
       useStudio.setState({ analyzing: [...analyzing], analysis });
       break;
     }
+    case 'scenes':
+      useStudio.setState(sceneVersionsUpdate(e.sceneVersions));
+      break;
     case 'progress':
       useStudio.setState({ progress: e.progress, progressAt: e.at, ...(e.progress?.source === 'mcp' ? { claudeSeen: true } : {}) });
       evaluateStage();
@@ -376,7 +403,13 @@ export function usePlayheadTime(hz: number): number {
   return usePlayheadValue(identity, hz);
 }
 
-// Test hook: the e2e tests drive the clock and read the playhead only when the page is opened with ?lynk-test.
-if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('lynk-test')) {
+/**
+ * Test hook: the e2e tests drive the clock and read the playhead through `window.__lynk`. Only a server
+ * started for tests (LYNK_STUDIO_TEST=1) offers it, in its hello, and only a page opened with ?lynk-test
+ * takes it, so the studio she uses never puts its store on the page. As the desktop app's
+ * LYNK_DESKTOP_TEST, it is read at run time: the e2e tests drive the same build that ships.
+ */
+function exposeTestHooks() {
+  if (typeof location === 'undefined' || !new URLSearchParams(location.search).has('lynk-test')) return;
   Object.assign(window, { __lynk: { useStudio, playhead } });
 }

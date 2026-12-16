@@ -25,6 +25,31 @@ function nextMessage(ws: WebSocket, pred: (m: Record<string, unknown>) => boolea
 }
 
 describe('studio server', () => {
+  it('offers the page its test hook only when started for tests (LYNK_STUDIO_TEST=1)', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Hooks' });
+    const prev = process.env.LYNK_STUDIO_TEST;
+    const helloOf = async () => {
+      const srv = await startStudioServer({ dir, port: 0 });
+      try {
+        const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+        const hello = await nextMessage(ws, (m) => m.type === 'hello');
+        ws.close();
+        return hello;
+      } finally {
+        await srv.close();
+      }
+    };
+    try {
+      delete process.env.LYNK_STUDIO_TEST;
+      expect((await helloOf()).testHooks).toBeUndefined();
+      process.env.LYNK_STUDIO_TEST = '1';
+      expect((await helloOf()).testHooks).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.LYNK_STUDIO_TEST; else process.env.LYNK_STUDIO_TEST = prev;
+    }
+  });
+
   it('serves state, applies ops, undoes, and broadcasts external edits', async () => {
     const dir = tempDir();
     await ProjectStore.init(dir, { name: 'Server' });

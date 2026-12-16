@@ -6,6 +6,7 @@ import {
 } from '@lynkmotion/core';
 import { playhead, type Motion } from '../lib/playhead.ts';
 import { PreviewEngine } from '../preview/engine.ts';
+import { modKey } from '../lib/platform.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
 import { cropDrag, dragTransform, gestureOps, handlePoints, panClamp, snap, type CropStart, type DragStart, type Handle, type TransformValues } from '../lib/handles.ts';
 import { useStrings } from '../strings/index.ts';
@@ -99,6 +100,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
   const project = useStudio((s) => s.project)!;
   const analysis = useStudio((s) => s.analysis);
   const fonts = useStudio((s) => s.fonts);
+  const sceneVersions = useStudio((s) => s.sceneVersions);
   /** The paused playhead (the store's time); while playing, `now` below is the frame on screen. */
   const time = useStudio((s) => s.time);
   const playing = useStudio((s) => s.playing);
@@ -210,7 +212,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
     if (!engine || playing || !measured) return;
     let cancelled = false;
     (async () => {
-      await engine.setProject(shown, analysis, fonts);
+      await engine.setProject(shown, analysis, fonts, sceneVersions);
       if (cancelled) return;
       engine.resize(box.w, box.h, window.devicePixelRatio || 1);
       await engine.render(time, false);
@@ -218,7 +220,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
       if (!cancelled) force((n) => n + 1);
     })();
     return () => { cancelled = true; };
-  }, [shown, analysis, fonts, time, playing, box.w, box.h, measured]);
+  }, [shown, analysis, fonts, sceneVersions, time, playing, box.w, box.h, measured]);
 
   // Playback clock. It runs from an anchor (position, moment, rate) and publishes every new anchor, so the
   // timeline's playhead line can move with it on the compositor.
@@ -238,7 +240,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
       playhead.setMotion(anchor);
       playhead.set(anchor.from);
     });
-    void engine.setProject(project, analysis, fonts).then(() => engine.resize(box.w, box.h, window.devicePixelRatio || 1));
+    void engine.setProject(project, analysis, fonts, sceneVersions).then(() => engine.resize(box.w, box.h, window.devicePixelRatio || 1));
     // The clock writes the playhead, not the store: only what shows the playhead follows it.
     const tick = (now: number) => {
       if (stopped || !useStudio.getState().playing) return;
@@ -566,7 +568,7 @@ export function Viewer({ onCanvas }: { onCanvas?: (canvas: HTMLCanvasElement | n
           </>
         )}
         <select
-          className="zoom-select tabular" data-testid="zoom" title={s.viewer.zoomHint} aria-label={s.viewer.zoomHint} value={String(zoom)}
+          className="zoom-select tabular" data-testid="zoom" title={s.viewer.zoomHint(modKey())} aria-label={s.viewer.zoomHint(modKey())} value={String(zoom)}
           onChange={(e) => {
             const v = e.target.value === 'fit' ? 'fit' : (Number(e.target.value) as ViewZoom);
             const r = wrapRef.current!.getBoundingClientRect();

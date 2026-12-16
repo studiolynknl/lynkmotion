@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { cssVar } from '../../lib/cssVar.ts';
-import { copyBlur, edgePad, footageFilter, parsePx } from '../../lib/backdrop.ts';
+import { copyBlur, edgePad, footageFilter, footageLook } from '../../lib/backdrop.ts';
 
 /** Width of the copy of her frame: the blur hides everything finer, so a tiny copy is enough. */
 const COPY_WIDTH = 64;
@@ -15,9 +15,9 @@ export const FRAME_EVENT = 'lynk:frame';
  * while the window is hidden (it catches up when the window shows again). Until there is a frame to
  * copy it shows plain `bg-000`.
  *
- * The copy is blurred (`--blur-footage`) and desaturated once, in the canvas, with its edges extended so
- * they stay opaque; the compositor only scales it. Where a canvas cannot filter what it draws, the plain
- * copy gets the same blur as a CSS filter instead.
+ * The copy is blurred (`--blur-footage`) and desaturated (`--saturate-footage`) once, in the canvas, with its
+ * edges extended so they stay opaque; the compositor only scales it. Where a canvas cannot filter what it
+ * draws, or a token is not a value it can read, the plain copy gets the same look as a CSS filter instead.
  */
 export function Backdrop({ source }: { source: HTMLCanvasElement | null }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -33,7 +33,8 @@ export function Backdrop({ source }: { source: HTMLCanvasElement | null }) {
     const smallCtx = small.getContext('2d');
     const pad = document.createElement('canvas');
     const padCtx = pad.getContext('2d');
-    const inCanvas = 'filter' in ctx && !!smallCtx && !!padCtx;
+    const canvasFilters = 'filter' in ctx && !!smallCtx && !!padCtx;
+    let inCanvas = canvasFilters;
     setCssBlur(!inCanvas);
     let hasCopy = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -42,10 +43,21 @@ export function Backdrop({ source }: { source: HTMLCanvasElement | null }) {
 
     /** Blur the copy into the frame at the frame's size. While the frame has no size yet, the resize observer calls again. */
     const blur = () => {
-      const token = parsePx(cssVar('--blur-footage'));
-      if (!hasCopy || !smallCtx || !padCtx || token === null || !out.clientWidth || !out.clientHeight) return;
+      if (!inCanvas || !hasCopy || !smallCtx || !padCtx) return;
+      const look = footageLook(canvasFilters, cssVar('--blur-footage'), cssVar('--saturate-footage'));
+      if (!look) {
+        // a token the canvas cannot read: the CSS filter class reads it, on the plain copy from now on
+        inCanvas = false;
+        resize?.disconnect();
+        setCssBlur(true);
+        out.width = small.width;
+        out.height = small.height;
+        ctx.drawImage(small, 0, 0);
+        return;
+      }
+      if (!out.clientWidth || !out.clientHeight) return;
       const { width: w, height: h } = small;
-      const r = copyBlur(token, { width: out.clientWidth, height: out.clientHeight }, small);
+      const r = copyBlur(look.blurPx, { width: out.clientWidth, height: out.clientHeight }, small);
       const e = edgePad(r);
       pad.width = w + 2 * e;
       pad.height = h + 2 * e;
@@ -63,7 +75,7 @@ export function Backdrop({ source }: { source: HTMLCanvasElement | null }) {
       if (out.width !== w) out.width = w;
       if (out.height !== h) out.height = h;
       ctx.clearRect(0, 0, w, h);
-      ctx.filter = footageFilter(r);
+      ctx.filter = footageFilter(r, look.saturate);
       ctx.drawImage(pad, -e, -e);
       ctx.filter = 'none';
     };

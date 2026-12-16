@@ -7,9 +7,23 @@ function isTyping(e: KeyboardEvent) {
   return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
 }
 
-/** Editor shortcuts (spec §12): space, J/K/L, ←/→, S, ⌫/⇧⌫, ⌘Z/⇧⌘Z, ⌘D, +/−, Home/End. */
+/** The J/K/L shuttle's rates: L steps up, J steps down, backwards at normal speed at the bottom. */
+const SHUTTLE = [-1, 1, 2, 4];
+
+/** One step along the shuttle: from a pause J plays backwards and L forwards, while playing they change the rate. */
+function shuttle(step: -1 | 1) {
+  const s = useStudio.getState();
+  if (!s.playing) {
+    s.setRate(step);
+    s.setPlaying(true);
+    return;
+  }
+  const at = SHUTTLE.indexOf(s.rate);
+  s.setRate(SHUTTLE[Math.min(SHUTTLE.length - 1, Math.max(0, (at < 0 ? SHUTTLE.indexOf(1) : at) + step))]);
+}
+
+/** Editor shortcuts (spec §12): space, J/K/L, ←/→, S, ⌫/⇧⌫, ⌘Z/⇧⌘Z on macOS and Ctrl+Z/Ctrl+Y elsewhere, ⌘D or Ctrl+D, +/−, Home/End. */
 export function installShortcuts(): () => void {
-  let shuttle = 0;
   const onKey = (e: KeyboardEvent) => {
     if (isTyping(e)) return;
     const s = useStudio.getState();
@@ -36,12 +50,9 @@ export function installShortcuts(): () => void {
     if (mod) return;
     switch (k) {
       case ' ': e.preventDefault(); s.togglePlay(); break;
-      case 'k': case 'K': s.setPlaying(false); shuttle = 0; break;
-      case 'l': case 'L':
-        if (s.playing) shuttle++;
-        else s.setPlaying(true);
-        break;
-      case 'j': case 'J': s.setPlaying(false); s.setTime(snapToFrame(now - 1)); break;
+      case 'k': case 'K': s.setPlaying(false); s.setRate(1); break;
+      case 'l': case 'L': shuttle(1); break;
+      case 'j': case 'J': shuttle(-1); break;
       case 'ArrowLeft': e.preventDefault(); s.setPlaying(false); s.setTime(snapToFrame(now - (e.shiftKey ? 1 : 1 / fps))); break;
       case 'ArrowRight': e.preventDefault(); s.setPlaying(false); s.setTime(snapToFrame(now + (e.shiftKey ? 1 : 1 / fps))); break;
       case 'Home': s.setTime(0); break;
@@ -65,7 +76,6 @@ export function installShortcuts(): () => void {
       case '-': case '_': s.setZoom(s.zoom / 1.4); break;
       case 'm': case 'M': void s.apply([{ op: 'marker.add', t: now }]); break;
     }
-    void shuttle;
   };
   window.addEventListener('keydown', onKey);
   return () => window.removeEventListener('keydown', onKey);

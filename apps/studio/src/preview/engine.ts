@@ -65,7 +65,12 @@ function waitSeek(el: HTMLMediaElement, t: number, timeout = 1500): Promise<void
 export class PreviewEngine {
   readonly compositor: Compositor;
   private ctx: CanvasRenderingContext2D;
-  private three = new ThreeHost({ loadModule: async (path) => (await import(/* @vite-ignore */ `/project-files/${path}?v=${Date.now()}`)).default });
+  /** Versions of the scene files, from the server: a new one reloads the scene, as in the export. */
+  private sceneVersions: Record<string, number> = {};
+  private three = new ThreeHost({
+    version: (path) => this.sceneVersions[path],
+    loadModule: async (path, version) => (await import(/* @vite-ignore */ `/project-files/${path}?v=${version}`)).default,
+  });
   private images = new Map<string, HTMLImageElement>();
   private slots: Slot[] = [];
   private project: Project | null = null;
@@ -94,9 +99,10 @@ export class PreviewEngine {
     this.compositor.setScale(w / W);
   }
 
-  async setProject(project: Project, analysis: Record<string, Analysis>, fonts: { family: string; url: string }[]) {
+  async setProject(project: Project, analysis: Record<string, Analysis>, fonts: { family: string; url: string }[], sceneVersions: Record<string, number> = {}) {
     this.project = project;
     this.analysis = analysis;
+    this.sceneVersions = sceneVersions;
     const key = JSON.stringify(fonts) + project.tracks.map((t) => t.clips.map((c) => ('style' in c ? JSON.stringify(c.style) : '')).join()).join();
     if (key !== this.fontsKey) {
       this.fontsKey = key;

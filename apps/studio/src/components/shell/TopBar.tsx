@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react';
 import { overallProgress } from '../../lib/exportPlan.ts';
-import { desktopPlatform } from '../../lib/platform.ts';
+import { desktopPlatform, onMac } from '../../lib/platform.ts';
 import { useStudio } from '../../lib/store.ts';
 import { useStrings } from '../../strings/index.ts';
 import { LynkMark } from '../brand/LynkMark.tsx';
@@ -15,7 +15,7 @@ function UndoRedo() {
   const canRedo = useStudio((x) => x.canRedo);
   const undo = useStudio((x) => x.undo);
   const redo = useStudio((x) => x.redo);
-  const mac = desktopPlatform() === 'darwin' || /Mac/.test(navigator.platform);
+  const mac = onMac();
   const undoTitle = `${s.common.undo} (${mac ? '⌘Z' : 'Ctrl+Z'})`;
   const redoTitle = `${s.common.redo} (${mac ? '⇧⌘Z' : 'Ctrl+Y'})`;
   return (

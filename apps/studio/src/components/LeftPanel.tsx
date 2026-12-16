@@ -248,7 +248,6 @@ export function humanize(id: string): string {
 
 /** What a rail tool shows in its panel next to the rail. */
 function ToolContent({ tool }: { tool: RailTool }) {
-  const s = useStrings();
   switch (tool) {
     case 'media': return <MediaTab />;
     case 'text': return <TextTab />;

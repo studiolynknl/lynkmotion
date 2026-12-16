@@ -86,6 +86,7 @@
   /* blur */
   --blur-glass: 28px;
   --blur-footage: 80px;
+  --saturate-footage: 0.75;
   /* duration */
   --duration-fast: 150ms;
   --duration-base: 250ms;

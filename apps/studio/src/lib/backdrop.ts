@@ -3,9 +3,6 @@
  * on every frame (a CSS blur over the window costs over 100 ms a frame on software GL).
  */
 
-/** Saturation of the blurred footage, as the CSS filter had it. */
-export const FOOTAGE_SATURATE = 0.75;
-
 interface Size { width: number; height: number }
 
 /**
@@ -25,13 +22,26 @@ export function edgePad(blurPx: number): number {
   return Math.ceil(3 * blurPx) + 1;
 }
 
-/** The canvas filter for a blur of `blurPx` copy pixels. */
-export function footageFilter(blurPx: number): string {
-  return `blur(${+blurPx.toFixed(3)}px) saturate(${FOOTAGE_SATURATE})`;
+/** The canvas filter for a blur of `blurPx` copy pixels and the footage's saturation. */
+export function footageFilter(blurPx: number, saturate: number): string {
+  return `blur(${+blurPx.toFixed(3)}px) saturate(${saturate})`;
+}
+
+/**
+ * The look the canvas gives the footage, from the `--blur-footage` and `--saturate-footage` tokens; null
+ * when the CSS filter class has to do it instead: the canvas cannot filter, or a token does not parse
+ * (the browser still reads it in CSS, so the backdrop never goes empty).
+ */
+export function footageLook(canvasFilters: boolean, blurToken: string, saturateToken: string): { blurPx: number; saturate: number } | null {
+  if (!canvasFilters) return null;
+  const blurPx = parsePx(blurToken);
+  // a number, as written or as the CSS minifier writes it (`.75`)
+  const saturate = /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(saturateToken.trim()) ? Number(saturateToken) : null;
+  return blurPx === null || saturate === null ? null : { blurPx, saturate };
 }
 
 /** A non-negative length in px (a token such as `80px`), or null. */
 export function parsePx(v: string): number | null {
-  const m = /^(\d+(?:\.\d+)?)px$/.exec(v.trim());
+  const m = /^(\d+(?:\.\d+)?|\.\d+)px$/.exec(v.trim());
   return m ? Number(m[1]) : null;
 }

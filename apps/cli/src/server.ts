@@ -5,11 +5,11 @@
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, watch, type FSWatcher } from 'node:fs';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { MediaAsset } from '@lynkmotion/core';
 import {
@@ -17,7 +17,7 @@ import {
   type ChangeEvent, type ExportOptions, type ExportResult,
 } from '@lynkmotion/engine';
 import {
-  applyOpsAction, cutoutAction, exportAction, frameAction, presetsAction, providersAction, sheetAction, transcribeAction,
+  applyOpsAction, cutoutAction, exportAction, frameAction, presetsAction, transcribeAction,
   type RenderHost,
 } from './actions.ts';
 import { clearCurrentProject, writeCurrentProject } from './current.ts';
@@ -168,8 +168,36 @@ export async function startStudioServer(opts: {
     for (const c of events.clients) if (c.readyState === c.OPEN) c.send(data);
   };
 
+  /**
+   * Versions (mtimes) of the scene files in use, as the export loads them. The preview reloads a scene when
+   * its version changes: with an edit, or when an agent rewrites the file and nothing else (the folders of
+   * the files in use are watched, and a 'scenes' event goes out).
+   */
+  let sceneVersions = routes.sceneVersions(store.project);
+  const sceneWatchers = new Map<string, FSWatcher>();
+  let sceneTimer: NodeJS.Timeout | null = null;
+  const updateScenes = (announce: boolean) => {
+    const next = routes.sceneVersions(store.project);
+    const changed = JSON.stringify(next) !== JSON.stringify(sceneVersions);
+    sceneVersions = next;
+    const dirs = new Set(Object.keys(next).map((f) => safeJoin(store.dir, f)).filter((f): f is string => !!f).map((f) => dirname(f)));
+    for (const [dir, w] of sceneWatchers) if (!dirs.has(dir)) { w.close(); sceneWatchers.delete(dir); }
+    for (const dir of dirs) {
+      if (sceneWatchers.has(dir)) continue;
+      try {
+        sceneWatchers.set(dir, watch(dir, { persistent: false }, () => {
+          if (sceneTimer) clearTimeout(sceneTimer);
+          sceneTimer = setTimeout(() => { sceneTimer = null; updateScenes(true); }, 100);
+        }));
+      } catch { /* the folder is not there yet: watched from the next edit on */ }
+    }
+    if (changed && announce) broadcast({ type: 'scenes', sceneVersions });
+  };
+  updateScenes(false);
+
   const state = async () => ({
     project: store.project,
+    sceneVersions,
     transcripts: store.transcripts,
     analysis: store.analysis,
     analyzing: [...store.analyzing],
@@ -184,7 +212,8 @@ export async function startStudioServer(opts: {
   const onChange = (ev: ChangeEvent) => {
     const transcripts: Record<string, unknown> = {};
     for (const id of ev.transcriptsChanged) transcripts[id] = store.transcripts[id] ?? null;
-    broadcast({ type: 'change', kind: ev.kind, source: ev.source, revision: ev.revision, project: ev.project, transcripts, canUndo: store.canUndo, canRedo: store.canRedo });
+    updateScenes(false);
+    broadcast({ type: 'change', kind: ev.kind, source: ev.source, revision: ev.revision, project: ev.project, transcripts, sceneVersions, canUndo: store.canUndo, canRedo: store.canRedo });
   };
   const onAnalysis = (ev: { mediaId: string; status: string; error?: string }) => {
     broadcast({ type: 'analysis', ...ev, analysis: ev.status === 'done' || ev.status === 'faces' ? store.analysis[ev.mediaId] : undefined });
@@ -194,8 +223,11 @@ export async function startStudioServer(opts: {
   const onProgress = (ev: { progress: unknown; at: number }) => broadcast({ type: 'progress', progress: ev.progress, at: ev.at });
   store.on('progress', onProgress);
 
+  // The e2e tests start the server with LYNK_STUDIO_TEST=1: the hello then offers the page its test hook
+  // (?lynk-test, see the studio's store). Read only here, so no other server ever offers it.
+  const testHooks = process.env.LYNK_STUDIO_TEST === '1';
   events.on('connection', (ws: WebSocket) => {
-    void state().then((s) => ws.send(JSON.stringify({ type: 'hello', ...s })));
+    void state().then((s) => ws.send(JSON.stringify({ type: 'hello', ...s, ...(testHooks ? { testHooks } : {}) })));
   });
 
   async function startExport(options: ExportOptions): Promise<ExportJob> {
@@ -261,11 +293,6 @@ export async function startStudioServer(opts: {
       }
       return true;
     }
-    if (post && path === '/api/analyze') {
-      const body = await jsonBody<{ mediaId: string }>(req);
-      sendJson(res, 200, { ok: true, analysis: await queueAnalysis(body.mediaId) });
-      return true;
-    }
     if (post && path === '/api/transcribe') {
       const body = await jsonBody<{ mediaId: string; provider?: string; language?: string; force?: boolean }>(req);
       sendJson(res, 200, { ok: true, results: await transcribeAction(store, body.mediaId, { provider: body.provider, language: body.language, force: body.force === true, source: 'studio' }) });
@@ -295,18 +322,8 @@ export async function startStudioServer(opts: {
       sendJson(res, 200, (opts.agentConfig ?? defaultAgentConfig)());
       return true;
     }
-    if (req.method === 'GET' && path === '/api/providers') {
-      sendJson(res, 200, await providersAction());
-      return true;
-    }
     if (req.method === 'GET' && path === '/api/still') {
       const png = await frameAction(store, Number(url.searchParams.get('t') ?? 0), Number(url.searchParams.get('width') ?? 0) || undefined, renderHost);
-      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
-      res.end(png);
-      return true;
-    }
-    if (req.method === 'GET' && path === '/api/sheet') {
-      const png = await sheetAction(store, { count: Number(url.searchParams.get('count') ?? 12) }, renderHost);
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
       res.end(png);
       return true;
@@ -397,6 +414,8 @@ export async function startStudioServer(opts: {
       store.off('change', onChange);
       store.off('analysis', onAnalysis);
       store.off('progress', onProgress);
+      if (sceneTimer) clearTimeout(sceneTimer);
+      for (const w of sceneWatchers.values()) w.close();
       for (const c of events.clients) c.terminate();
       events.close();
       // the project's render pages, faces page and export browsers close with it

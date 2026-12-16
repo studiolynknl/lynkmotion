@@ -17,6 +17,9 @@ import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { startStudioServer } from '../src/server.ts';
 import { cutsProject } from './playback-bench.ts';
 
+// The studio servers below run for tests: their pages may take the ?lynk-test hook (window.__lynk).
+process.env.LYNK_STUDIO_TEST = '1';
+
 type Server = Awaited<ReturnType<typeof startStudioServer>>;
 type Page = Awaited<ReturnType<Awaited<ReturnType<typeof getBrowser>>['newPage']>>;
 
@@ -1638,6 +1641,54 @@ describe('playback with 200 cuts (e2e)', () => {
     }
   });
 
+  it('the playhead line follows the J/K/L shuttle, backwards too', async () => {
+    type Lynk = { playhead: { get(): number }; useStudio: { getState(): { playing: boolean; rate: number; setPlaying(p: boolean): void } } };
+    /** For `ms`: how far the line strays from playhead.get() (seconds), and how far the playhead moved. */
+    const sample = (ms: number) => pc.evaluate((span) => new Promise<{ worst: number; n: number; moved: number }>((resolve) => {
+      const { playhead } = (window as unknown as { __lynk: Lynk }).__lynk;
+      const line = document.querySelector('[data-testid=playhead]')!;
+      const content = document.querySelector('[data-testid=timeline] .tl-content')!;
+      const zoom = Number((document.querySelector('input.zoom') as HTMLInputElement).value);
+      const first = playhead.get();
+      const end = performance.now() + span;
+      let worst = 0;
+      let n = 0;
+      const step = () => requestAnimationFrame(() => setTimeout(() => {
+        const x = line.getBoundingClientRect().x + 0.75 - content.getBoundingClientRect().x;
+        worst = Math.max(worst, Math.abs(x / zoom - playhead.get()));
+        n++;
+        if (performance.now() < end) step();
+        else resolve({ worst, n, moved: playhead.get() - first });
+      }, 0));
+      step();
+    }), ms);
+    const rate = () => pc.evaluate(() => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().rate);
+    await seekTo(20);
+    // the keys go to the editor, not to a field
+    await pc.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    try {
+      await pc.keyboard.press('l');
+      await pc.keyboard.press('l');
+      expect(await rate()).toBe(2);
+      const fast = await sample(800);
+      await pc.keyboard.press('j');
+      await pc.keyboard.press('j');
+      expect(await rate()).toBe(-1);
+      const back = await sample(800);
+      await pc.keyboard.press('k');
+      expect(await pc.evaluate(() => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().playing)).toBe(false);
+      for (const [name, r] of Object.entries({ fast, back })) {
+        expect(r.n, name).toBeGreaterThan(2);
+        expect(r.worst, `${name}: line off the playhead by ${r.worst.toFixed(3)} s`).toBeLessThan(1 / 30);
+      }
+      expect(fast.moved).toBeGreaterThan(1);
+      expect(back.moved).toBeLessThan(-0.4);
+    } finally {
+      await pc.keyboard.press('k');
+      await pc.waitForTimeout(300);
+    }
+  });
+
   it('playing does not re-render the clips', async () => {
     await seekTo(0);
     await pc.evaluate(() => {
@@ -1728,6 +1779,48 @@ describe('playback with 200 cuts (e2e)', () => {
   async function state0(): Promise<Project> {
     return (await (await fetch(`${cs.url}/api/state`)).json()).project as Project;
   }
+});
+
+describe('3D scene in the preview (e2e)', () => {
+  let ss: Server;
+  let d: string;
+  const scene = (hex: string) => `export default function ({ THREE }) { const scene = new THREE.Scene(); scene.background = new THREE.Color('${hex}');
+    return { scene, camera: new THREE.PerspectiveCamera(), update() {} }; }`;
+
+  beforeAll(async () => {
+    d = tempDir('lynk-scene-');
+    mkdirSync(join(d, 'scenes'), { recursive: true });
+    writeFileSync(join(d, 'scenes', 'box.js'), scene('#ff0000'));
+    const store = await ProjectStore.init(d, { name: 'Scene' });
+    const r = await store.apply([{ op: 'clip.add', trackId: store.project.tracks[0].id, clip: { id: 'c_box', type: 'three', scene: 'scenes/box.js', start: 0, duration: 4 } }], { source: 'test' });
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    store.close();
+    ss = await startStudioServer({ dir: d, port: 0 });
+  });
+
+  afterAll(async () => {
+    await ss?.close();
+  });
+
+  it('reloads a scene file an agent edits, as the export does', async () => {
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1280, height: 800 } });
+    try {
+      await p.goto(ss.url);
+      await p.waitForSelector('[data-testid=clip-c_box]', { state: 'attached' });
+      await waitForStableCanvas(p);
+      const centre = () => p.evaluate(() => {
+        const c = document.querySelector('[data-testid=viewer-canvas]') as HTMLCanvasElement;
+        return [...c.getContext('2d')!.getImageData(c.width >> 1, c.height >> 1, 1, 1).data.slice(0, 3)];
+      });
+      await expect.poll(async () => (await centre())[0], { timeout: 15_000 }).toBeGreaterThan(200);
+      // the agent changes the scene file and nothing else
+      await new Promise((r) => setTimeout(r, 20));
+      writeFileSync(join(d, 'scenes', 'box.js'), scene('#0000ff'));
+      await expect.poll(async () => { const [r, , b] = await centre(); return r < 50 && b > 200; }, { timeout: 15_000 }).toBe(true);
+    } finally {
+      await p.close();
+    }
+  });
 });
 
 describe('backdrop (e2e)', () => {
@@ -1859,6 +1952,20 @@ describe('backdrop (e2e)', () => {
     }
   });
 
+  it('falls back to the CSS filter when the blur token is not a length the canvas reads', async () => {
+    const p = await open([1100, 700], 1);
+    try {
+      // valid CSS, so the browser still blurs by it; not a plain px length
+      await p.evaluate(() => document.documentElement.style.setProperty('--blur-footage', 'calc(40px + 40px)'));
+      await p.setViewportSize({ width: 1000, height: 700 });
+      await expect.poll(() => p.evaluate(() => document.querySelector('.backdrop-frame')!.classList.contains('backdrop-frame-css'))).toBe(true);
+      expect(await p.evaluate(() => getComputedStyle(document.querySelector('.backdrop-frame')!).filter)).toBe('blur(80px) saturate(0.75)');
+      expect(await p.isVisible('.backdrop-frame')).toBe(true);
+    } finally {
+      await p.close();
+    }
+  });
+
   it('keeps the backdrop look', async () => {
     for (const size of [[1600, 1000], [1100, 700]] as [number, number][]) {
       for (const [name, at] of [['test pattern', (PATTERN.start + PATTERN.end) / 2], ['white', (WHITE.start + WHITE.end) / 2]] as const) {
@@ -1874,7 +1981,6 @@ describe('backdrop (e2e)', () => {
           const { w, h } = b;
           const centre = sample(b, w / 2 - 12, h / 2 - 12);
           const corners = [sample(b, 0, 0), sample(b, w - 24, 0), sample(b, 0, h - 24), sample(b, w - 24, h - 24)];
-          console.log(`backdrop look, ${name} at ${w}x${h}: mean difference R ${diff[0].toFixed(2)}, G ${diff[1].toFixed(2)}, B ${diff[2].toFixed(2)}; centre ${centre.toFixed(1)}, corners ${corners.map((c) => c.toFixed(1)).join(' ')} (CSS blur: centre ${sample(a, w / 2 - 12, h / 2 - 12).toFixed(1)}, corners ${[sample(a, 0, 0), sample(a, w - 24, 0), sample(a, 0, h - 24), sample(a, w - 24, h - 24)].map((c) => c.toFixed(1)).join(' ')})`);
           for (const d of diff) expect(d, `${name} at ${w}x${h}`).toBeLessThanOrEqual(6);
           // no dark rim: on the white frame every corner is as bright as the centre
           if (name === 'white') for (const c of corners) expect(centre - c, `corner against centre at ${w}x${h}`).toBeLessThanOrEqual(6);

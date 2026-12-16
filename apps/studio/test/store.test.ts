@@ -47,6 +47,31 @@ describe('store journey', () => {
   });
 });
 
+describe('store: test hooks', () => {
+  it('exposes the store and the playhead only when the server runs for tests and the page asks with ?lynk-test', () => {
+    const g = globalThis as { window?: { __lynk?: unknown }; location?: { search: string } };
+    const helloWith = (testHooks: boolean) =>
+      onEvent({ type: 'hello', project: project(0), transcripts: {}, analysis: {}, analyzing: [], canUndo: false, canRedo: false, fonts: [], jobs: [], progress: null, progressAt: null, ...(testHooks ? { testHooks } : {}) } as never);
+    g.window = {};
+    try {
+      g.location = { search: '?lynk-test' };
+      // a production server: no hooks, even when the page asks
+      helloWith(false);
+      expect(g.window.__lynk).toBeUndefined();
+      // a server started for tests, and a page that does not ask
+      g.location = { search: '' };
+      helloWith(true);
+      expect(g.window.__lynk).toBeUndefined();
+      g.location = { search: '?lynk-test' };
+      helloWith(true);
+      expect(g.window.__lynk).toEqual({ useStudio, playhead: expect.anything() });
+    } finally {
+      delete g.window;
+      delete g.location;
+    }
+  });
+});
+
 const change = (source: string, revision: number) =>
   onEvent({ type: 'change', kind: 'ops', source, revision, project: { ...project(1), revision }, transcripts: {}, canUndo: true, canRedo: false } as never);
 const job = (id: string, status: 'running' | 'done' | 'error') => ({ id, status, stage: status === 'running' ? 'render' : 'done', progress: status === 'running' ? 0.4 : 1 });

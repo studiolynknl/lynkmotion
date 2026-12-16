@@ -27,7 +27,7 @@ One dark theme. Lime is the only colour with a voice.
 - **Surfaces.** `bg-000` is the window; `bg-100` solid panels and dialogs; `bg-200` raised areas inside them; `bg-300` and `bg-400` control fills. Over footage, panels are `glass` with `blur-glass` and a `glass-edge` line.
 - **Text.** `text` for main text and icons. Secondary text is `text-dim` on solid surfaces and `text-dim-glass` on glass: never swap them, the glass one is lighter because glass can sit over bright footage.
 - **The lime rule.** `accent` appears in exactly three roles: (1) the one primary action on a screen (Exporteren, Claude koppelen, Map openen), (2) progress (the progress bar and the ring of the current step), (3) selection outlines (a selected title on the video, a selected clip). Plus the logo. Play buttons, active tools, toggles, chosen options and done-checks are white or grey, not lime.
-- **Her footage behind the UI.** A copy of the current video frame, `blur-footage` with saturate(0.75), under `backdrop-dim`. In her video itself, the caption style may use lime for the active word; that is content, not interface.
+- **Her footage behind the UI.** A copy of the current video frame, `blur-footage` with `saturate-footage`, under `backdrop-dim`. In her video itself, the caption style may use lime for the active word; that is content, not interface.
 - `danger` and `warn` only with words.
 
 ### Contrast (WCAG 2.2 AA, measured)

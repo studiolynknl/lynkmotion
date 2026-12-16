@@ -242,7 +242,8 @@ export function generateContext(
   const tail = L;
   const join = (lines: string[]) => [...head, ...spokenHead, ...lines, ...spokenFoot, ...tail].join('\n');
   const full = join(spoken.map((l) => l.text));
-  if (opts.maxChars === undefined || full.length <= opts.maxChars) return full;
+  // without spoken text there is nothing to shorten, and no sentences to point to
+  if (opts.maxChars === undefined || full.length <= opts.maxChars || !spoken.length) return full;
 
   // Too long: as many lines of the spoken text as fit, then where the rest starts and how to ask for it.
   const left = (n: number) => {

@@ -81,6 +81,13 @@ describe('generateContext', () => {
     expect(words).not.toContain('w_2 ');
   });
 
+  it('a project without spoken text over maxChars comes back whole, without a note about sentences left out', () => {
+    const all = generateContext(fixtureProject(), {}, { catalogue: false });
+    const short = generateContext(fixtureProject(), {}, { catalogue: false, maxChars: 10 });
+    expect(short).toBe(all);
+    expect(short).not.toContain('left out');
+  });
+
   it('stops the spoken text at maxChars and says where the rest starts and how to ask for it', () => {
     const data = { transcripts: { m_v: fixtureTranscript() } };
     const all = generateContext(fixtureProject(), data, { catalogue: false });

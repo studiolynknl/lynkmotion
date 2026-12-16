@@ -52,8 +52,37 @@ export function testMedia() {
   return { talk, wide, rotated, music, logo };
 }
 
+/** The folders tempDir() made in this test file, removed when the file's tests have run. */
+const madeDirs = new Set<string>();
+
+/** Remove this test file's temporary folders; LYNK_KEEP_TEST_DIRS=1 keeps them to look at a failure. */
+export function removeTempDirs() {
+  if (process.env.LYNK_KEEP_TEST_DIRS === '1') {
+    if (madeDirs.size) console.log(`[lynk] kept ${madeDirs.size} test folders (LYNK_KEEP_TEST_DIRS=1), e.g. ${[...madeDirs][0]}`);
+    return;
+  }
+  for (const dir of madeDirs) {
+    // a folder still held open (Windows) is left behind rather than failing the run
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* left */ }
+  }
+  madeDirs.clear();
+}
+
+// Each test file imports this module afresh (vitest isolates files), so the hook belongs to that file and
+// runs after its last test. Outside a vitest test file (a bench run by tsx, a process a test starts,
+// which inherits VITEST) nothing is registered.
+if (process.env.VITEST) {
+  try {
+    const { afterAll } = await import('vitest');
+    afterAll(removeTempDirs);
+  } catch { /* not in a test file: its folders stay, as a script's own output */ }
+}
+
+/** A new empty folder in the system's temp folder, removed after the test file (see removeTempDirs). */
 export function tempDir(prefix = 'lynk-') {
-  return mkdtempSync(join(tmpdir(), prefix));
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  madeDirs.add(dir);
+  return dir;
 }
 
 /** Synthetic speech (ffmpeg flite) with a pause, 16 kHz, plus a matching 1080x1920 video. */

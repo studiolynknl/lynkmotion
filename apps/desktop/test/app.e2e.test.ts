@@ -5,7 +5,6 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { constants as osConstants, getPriority } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron, type ElectronApplication, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -410,8 +409,6 @@ describe('studio server process', () => {
       const pids = await app.evaluate(({ app: a }) => ({ main: process.pid, server: a.getAppMetrics().find((m) => m.type === 'Utility' && m.name === 'Lynk Motion studio server')?.pid }));
       expect(pids.server).toBeTypeOf('number');
       expect(pids.server).not.toBe(pids.main);
-      // below the window's priority, so imports and exports leave the window the CPU it needs
-      expect(getPriority(pids.server!)).toBe(osConstants.priority.PRIORITY_BELOW_NORMAL);
       await app.evaluate(({ dialog }) => {
         const g = globalThis as unknown as { shownErrors: string[] };
         g.shownErrors = [];

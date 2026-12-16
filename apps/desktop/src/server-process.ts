@@ -5,7 +5,6 @@
  * the tool variables (LYNK_FFMPEG and the others) in the environment. Tests run this file with
  * Node's fork, so it also talks over Node's IPC channel.
  */
-import { constants, setPriority } from 'node:os';
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import { startStudioServer, type StudioServer } from '@lynkmotion/cli/server';
 import { CONFIG_ENV, type FromServer, type ServerConfig, type ToServer } from './server-host.ts';
@@ -18,16 +17,6 @@ const parent = process.parentPort
 /** API keys for the in-app assistant: in this process's memory only. Never logged, never written. */
 let keys: { claude?: string; chatgpt?: string } = {};
 export const apiKeys = () => keys;
-
-// Below normal priority, before any work starts: the FFmpeg and Chromium processes of imports and
-// exports inherit it, so they take the CPU only when the window's processes leave it. With 4 x264
-// threads at the window's own priority, Windows (its long time slices on Windows Server) held the
-// main process up to 250 ms during an import; Linux spread the time evenly.
-try {
-  setPriority(constants.priority.PRIORITY_BELOW_NORMAL);
-} catch (e) {
-  console.error(`could not lower the server's priority: ${(e as Error).message}`);
-}
 
 // one failing request must not take the open project down (as when the server ran in main)
 process.on('uncaughtException', (e) => console.error(`uncaught: ${e.stack ?? e}`));

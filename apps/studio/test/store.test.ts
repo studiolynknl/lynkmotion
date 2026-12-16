@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Progress, Project } from '@lynkmotion/core';
-import { evaluateStage, onEvent, resetJourney, useStudio } from '../src/lib/store.ts';
+import { evaluateStage, loadChat, onEvent, resetJourney, useStudio } from '../src/lib/store.ts';
 
 const steps = ['a', 'b', 'c', 'd', 'e', 'f'];
 const progress = (current: number, done = false): Progress => ({ steps, current: done ? 6 : current, done, source: 'mcp' });
@@ -38,6 +38,19 @@ describe('store journey', () => {
     expect(useStudio.getState().stage).toBe('editing');
     evaluateStage(t0 + 131_000);
     expect(useStudio.getState().stoppedAt).toEqual({ step: 3, total: 6 });
+  });
+
+  it('the stored conversation says whether a reply runs: a hello older than the reply\'s end does not keep the composer off', async () => {
+    // a hello that says running, built before the reply ended; its done came first and is not replayed
+    onEvent({ type: 'hello', project: project(1), transcripts: {}, analysis: {}, analyzing: [], canUndo: false, canRedo: false, fonts: [], jobs: [], progress: null, progressAt: null, chatRunning: true } as never);
+    expect(useStudio.getState().chatRunning).toBe(true);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ messages: [], running: false, provider: { id: 'claude', name: 'Claude' } }), { status: 200 })));
+    try {
+      await loadChat();
+      expect(useStudio.getState().chatRunning).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('her message to the assistant moves the start screen to working at once, and the reply\'s end hands over', async () => {

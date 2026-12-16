@@ -308,9 +308,12 @@ let chatSeq = 0;
 export async function loadChat(): Promise<void> {
   const seq = chatSeq;
   const log = await api.chatLog();
-  if (!log || seq !== chatSeq) return;
   // a reply she just sent is not stored yet when the fetch started: keep it
-  useStudio.setState({ chat: log.messages, chatProvider: log.provider });
+  if (!log || seq !== chatSeq) return;
+  // `running` as the server has it now: a hello built before a reply ended may have said it still ran
+  const changed = useStudio.getState().chatRunning !== log.running;
+  useStudio.setState({ chat: log.messages, chatProvider: log.provider, chatRunning: log.running });
+  if (changed) evaluateStage();
 }
 
 let chatFetch: Promise<void> | null = null;

@@ -282,22 +282,32 @@ export async function startStudioServer(opts: {
     return uiWrites;
   };
 
-  const state = async () => ({
-    project: store.project,
-    sceneVersions,
-    transcripts: store.transcripts,
-    analysis: store.analysis,
-    analyzing: [...store.analyzing],
-    canUndo: store.canUndo,
-    canRedo: store.canRedo,
-    fonts: (await routes.projectPayload()).fonts,
-    jobs: [...jobs.values()],
-    progress: store.progress,
-    progressAt: store.progressAt,
-    // a reply of the in-app assistant runs: the studio shows the working stage (also after a reload)
-    chatRunning: chat.running(),
-    ui: await readUi(),
-  });
+  /**
+   * The project's state for a page that (re)connects. The awaits come first and every live value is read
+   * after them, in one go: a page's socket gets broadcasts while this is built, and a value read before
+   * an await could be older than an event the page got meanwhile (a reply that ended, an analysis that
+   * finished), which the page would then keep until a reload.
+   */
+  const state = async () => {
+    const { fonts } = await routes.projectPayload();
+    const ui = await readUi();
+    return {
+      project: store.project,
+      sceneVersions,
+      transcripts: store.transcripts,
+      analysis: store.analysis,
+      analyzing: [...store.analyzing],
+      canUndo: store.canUndo,
+      canRedo: store.canRedo,
+      fonts,
+      jobs: [...jobs.values()],
+      progress: store.progress,
+      progressAt: store.progressAt,
+      // a reply of the in-app assistant runs: the studio shows the working stage (also after a reload)
+      chatRunning: chat.running(),
+      ui,
+    };
+  };
 
   const onChange = (ev: ChangeEvent) => {
     const transcripts: Record<string, unknown> = {};

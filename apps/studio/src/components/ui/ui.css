@@ -88,6 +88,9 @@
   width: 22px; height: 22px; border-radius: var(--radius-pill); background: var(--text); color: var(--accent-ink);
 }
 .ui-export-option-check svg { stroke-width: 2.4; }
+/* nine platform cards in three rows (R3-07): name and format line closer together */
+.ui-export-grid .ui-export-option { gap: var(--space-1); }
+.ui-export-grid .ui-export-option-name { line-height: 20px; }
 
 /* ---------- export, connect and settings content ---------- */
 .ui-progress { height: 4px; border-radius: var(--radius-pill); background: var(--fill-selected); overflow: hidden; }

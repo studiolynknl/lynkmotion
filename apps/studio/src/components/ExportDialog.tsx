@@ -82,11 +82,8 @@ export function ExportDialog({ frame = null }: { frame?: HTMLCanvasElement | nul
   const platformName = E.platforms[preset] ?? platform?.label ?? preset;
   const lang = getLang();
 
-  const meta = (p: Presets['platforms'][number]) => {
-    if (p.id === 'custom') return E.customSubtitle;
-    const a = p.aspects[0] ?? aspect;
-    return p.targetSizeMB ? `${a} · ${E.whatsappLimit}` : a;
-  };
+  /** The card's format line: its own words for the platform (R3-07), else the preset's first aspect. */
+  const meta = (p: Presets['platforms'][number]) => E.platformMeta[p.id] ?? p.aspects[0] ?? aspect;
 
   const start = async () => {
     setError(null);

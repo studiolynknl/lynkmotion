@@ -133,7 +133,7 @@ export const nl: Strings = {
     failed: 'Exporteren is mislukt', close: 'Sluiten',
     stages: { prepare: 'Voorbereiden', audio: 'Geluid mengen', render: 'Beelden maken', encode: 'H.264 maken', done: 'Klaar' } as Record<string, string>,
     subtitle: 'We stellen alles goed in voor het platform dat je kiest.', where: 'Waar plaats je de video?',
-    platforms: { tiktok: 'TikTok', 'instagram-reels': 'Instagram Reels', 'youtube-shorts': 'YouTube Shorts', 'instagram-feed': 'Instagram feed', youtube: 'YouTube', linkedin: 'LinkedIn', x: 'X (Twitter)', whatsapp: 'WhatsApp', custom: 'Eigen instelling' } as Record<string, string>,
+    platforms: { tiktok: 'TikTok', 'instagram-reels': 'Instagram Reels', 'youtube-shorts': 'YouTube Shorts', 'instagram-feed': 'Instagram feed', youtube: 'YouTube', linkedin: 'LinkedIn', x: 'X', whatsapp: 'WhatsApp', custom: 'Eigen instelling' } as Record<string, string>,
     platformNotes: {
       tiktok: '1080×1920, tot 60 fps. Houd tekst binnen de veilige zone (onderkant en rechterrand worden bedekt door knoppen van TikTok).',
       'instagram-reels': '1080×1920 met 30 fps (Instagram zet hogere framesnelheden opnieuw om).',
@@ -147,7 +147,11 @@ export const nl: Strings = {
     } as Record<string, string>,
     aspectWarning: (aspect: string) => `Je project is ${aspect}: het wordt zo geëxporteerd, zonder bijsnijden, met een waarschuwing.`,
     noTarget: '–',
-    customSubtitle: 'Alles zelf kiezen', whatsappLimit: 'max. 15 MB',
+    /** The format line under each platform card (R3-07). */
+    platformMeta: {
+      tiktok: '9:16', 'instagram-reels': '9:16', 'youtube-shorts': '9:16', 'instagram-feed': '4:5', youtube: '16:9 liggend',
+      linkedin: '1:1 of 4:5', x: '16:9 of 1:1', whatsapp: 'max. 15 MB', custom: 'Alles zelf kiezen',
+    } as Record<string, string>,
     qualityOptions: { small: 'Klein', balanced: 'Gebalanceerd', high: 'Hoog' } as Record<string, string>,
     qualityHints: { small: 'kleinste bestand', balanced: 'aanbevolen', high: 'meeste detail' } as Record<string, string>,
     estimate: (mb: string) => `Geschat ± ${mb} MB`,

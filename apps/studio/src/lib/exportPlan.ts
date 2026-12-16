@@ -3,8 +3,11 @@
  * roughly weigh, and one progress value over all export stages.
  */
 
-/** The platform cards of the export dialog, in their order (engine preset ids). */
-export const EXPORT_PLATFORMS = ['tiktok', 'instagram-reels', 'youtube-shorts', 'instagram-feed', 'whatsapp', 'custom'] as const;
+/**
+ * The platform cards of the export dialog, in their order (engine preset ids): a 3 x 3 grid read left to
+ * right, as on R3-07. Each card exports with the engine preset of the same id.
+ */
+export const EXPORT_PLATFORMS = ['tiktok', 'instagram-reels', 'youtube-shorts', 'instagram-feed', 'youtube', 'linkedin', 'x', 'whatsapp', 'custom'] as const;
 
 export interface PlatformLimits { maxLongSide: number; maxFps: number; audioKbps?: number; targetSizeMB?: number }
 export interface QualityCap { maxrateKbps: number }

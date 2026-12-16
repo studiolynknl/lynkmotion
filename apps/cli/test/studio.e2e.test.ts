@@ -890,6 +890,44 @@ describe('studio (e2e)', () => {
     }
   });
 
+  it('export shows nine platforms in the order of R3-07', async () => {
+    const expected = {
+      nl: ['TikTok9:16', 'Instagram Reels9:16', 'YouTube Shorts9:16', 'Instagram feed4:5', 'YouTube16:9 liggend', 'LinkedIn1:1 of 4:5', 'X16:9 of 1:1', 'WhatsAppmax. 15 MB', 'Eigen instellingAlles zelf kiezen'],
+      en: ['TikTok9:16', 'Instagram Reels9:16', 'YouTube Shorts9:16', 'Instagram feed4:5', 'YouTube16:9 landscape', 'LinkedIn1:1 or 4:5', 'X16:9 or 1:1', 'WhatsAppmax. 15 MB', 'CustomChoose it all yourself'],
+    };
+    for (const lang of ['nl', 'en'] as const) {
+      const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+      await p.addInitScript((l) => { localStorage.setItem('lynk.lang', l); }, lang);
+      try {
+        await p.goto(srv.url);
+        await p.waitForSelector('[data-testid=viewer-canvas]');
+        await p.click('[data-testid=export-open]');
+        const dlg = p.locator('[data-testid=export-dialog]');
+        await dlg.waitFor();
+        // one radio group of nine cards, each mapped to its engine preset
+        const cards = dlg.getByRole('radiogroup', { name: lang === 'nl' ? 'Waar plaats je de video?' : 'Where will you post the video?' }).getByRole('radio');
+        expect(await cards.allTextContents(), lang).toEqual(expected[lang]);
+        expect(await cards.evaluateAll((els) => els.map((el) => el.getAttribute('data-testid'))))
+          .toEqual(['tiktok', 'instagram-reels', 'youtube-shorts', 'instagram-feed', 'youtube', 'linkedin', 'x', 'whatsapp', 'custom'].map((id) => `platform-${id}`));
+        // a 3 x 3 grid: three columns, three rows, read left to right
+        const boxes = await cards.evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: r.width, h: r.height }; }));
+        expect(new Set(boxes.map((b) => b.x)).size, lang).toBe(3);
+        expect(new Set(boxes.map((b) => b.y)).size, lang).toBe(3);
+        for (let i = 0; i < 9; i++) {
+          expect(boxes[i].x, `card ${i} column`).toBe(boxes[i % 3].x);
+          expect(boxes[i].y, `card ${i} row`).toBe(boxes[Math.floor(i / 3) * 3].y);
+        }
+        expect(boxes[1].x).toBeGreaterThan(boxes[0].x);
+        expect(boxes[3].y).toBeGreaterThan(boxes[0].y);
+        // the whole dialog fits the window, its actions included
+        const d = (await dlg.boundingBox())!;
+        expect(inside({ x: d.x, y: d.y, w: d.width, h: d.height }, { x: 0, y: 0, w: 1440, h: 900 })).toBe(true);
+      } finally {
+        await p.close();
+      }
+    }
+  });
+
   it('export dialog: choosing Instagram Reels and Gebalanceerd starts an export and shows the done state', async () => {
     // Export the talking-head edit only: the landscape clips added above make the timeline
     // half as long again, which pushes the export past its time budget on slower CI runners.
@@ -905,9 +943,7 @@ describe('studio (e2e)', () => {
     const dlg = page.locator('[data-testid=export-dialog]');
     await dlg.waitFor();
     expect(await dlg.locator('h2').textContent()).toBe('Exporteren');
-    // six platform cards in one radio group; arrow keys move the choice
-    const cards = dlg.getByRole('radiogroup', { name: 'Waar plaats je de video?' }).getByRole('radio');
-    expect(await cards.allTextContents()).toEqual(['TikTok9:16', 'Instagram Reels9:16', 'YouTube Shorts9:16', 'Instagram feed4:5', 'WhatsApp9:16 · max. 15 MB', 'Eigen instellingAlles zelf kiezen']);
+    // the platform cards are one radio group (the nine cards themselves: the test above); arrow keys move the choice
     await page.click('[data-testid=platform-instagram-reels]');
     expect(await page.getAttribute('[data-testid=platform-instagram-reels]', 'aria-checked')).toBe('true');
     await page.keyboard.press('ArrowRight');
@@ -983,6 +1019,34 @@ describe('studio (e2e)', () => {
     await dlg.waitFor();
     expect(await dlg.locator('h2').textContent()).toBe('Exporteren');
     expect(await page.getAttribute('[data-testid=platform-instagram-reels]', 'aria-checked')).toBe('true');
+    await page.keyboard.press('Escape');
+    await dlg.waitFor({ state: 'detached' });
+  });
+
+  it('LinkedIn exports with the linkedin preset', async () => {
+    await page.click('[data-testid=export-open]');
+    const dlg = page.locator('[data-testid=export-dialog]');
+    await dlg.waitFor();
+    await page.click('[data-testid=platform-linkedin]');
+    expect(await page.getAttribute('[data-testid=platform-linkedin]', 'aria-checked')).toBe('true');
+    // a 9:16 project: LinkedIn takes it as it is, so no aspect warning
+    expect(await dlg.locator('.ui-export-warn').count()).toBe(0);
+    expect(await page.textContent('[data-testid=export-info]')).toMatch(/^1080×1920 · 30 fps · 0:\d\d$/);
+    const sent = page.waitForRequest((r) => r.url().endsWith('/api/export') && r.method() === 'POST');
+    await page.click('[data-testid=export-start]');
+    expect((await sent).postDataJSON()).toMatchObject({ preset: 'linkedin', quality: 'balanced' });
+    await page.locator('[data-testid=export-progress]').waitFor();
+    expect(await page.textContent('[data-testid=export-dialog]')).toContain('Je video wordt klaargemaakt voor LinkedIn.');
+    await page.waitForSelector('[data-testid=export-result]', { timeout: 110_000 });
+    expect(await dlg.textContent()).toContain('Je kunt hem nu op LinkedIn plaatsen.');
+    const result = await page.textContent('[data-testid=export-result]');
+    expect(result).toMatch(/\d+,\d MB · 0:\d\d · 1080×1920/);
+    // the engine resolved the linkedin preset: its 30 fps cap and its limits, not another platform's
+    const jobs = (await (await fetch(`${srv.url}/api/state`)).json()).jobs as { result?: { preset: string; file: string } }[];
+    const done = jobs.map((j) => j.result).filter((r) => r?.preset === 'linkedin');
+    expect(done.length).toBe(1);
+    const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate', '-of', 'json', done[0]!.file], { encoding: 'utf8' }));
+    expect(probe.streams[0]).toMatchObject({ width: 1080, height: 1920, r_frame_rate: '30/1' });
     await page.keyboard.press('Escape');
     await dlg.waitFor({ state: 'detached' });
   });
@@ -2232,6 +2296,45 @@ describe('chat panel (e2e)', () => {
         // the panel itself does not clip: its composer is inside it
         const composer = (await box(p, '.workspace [data-testid=chat-composer]'))!;
         expect(inside({ x: composer.x, y: composer.y, w: composer.width, h: composer.height }, c), where).toBe(true);
+      } finally {
+        await p.close();
+        await cp.close();
+      }
+    }
+  });
+
+  it('the inspector bottom is level with the video bottom within 2 px', async () => {
+    const cases = [[1440, 900, 9 / 16], [1280, 800, 9 / 16], [1440, 900, 16 / 9], [1280, 800, 16 / 9]] as const;
+    for (const [w, h, aspect] of cases) {
+      const cp = await chatProject(`Inspector ${w} ${aspect.toFixed(2)}`, aspect > 1 ? { width: 1920, height: 1080 } : {});
+      const p = await openEditor(cp.srv.url, w, h);
+      try {
+        // a text clip selected: the inspector shows its properties, longer than any video is tall
+        await p.click('[data-testid=clip-c_title]', { position: { x: 10, y: 10 } });
+        await p.locator('[data-testid=inspector-column] .insp-name').waitFor();
+        for (const chat of [false, true]) {
+          const where = `${w}x${h} ${aspect > 1 ? '16:9' : '9:16'}, chat ${chat ? 'open' : 'closed'}`;
+          if (chat) await openChat(p);
+          await expectEditorFits(p, w, h, aspect);
+          // the inspector settles after the video: wait one more frame pair
+          await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+          const b = await editorBoxes(p);
+          const video = b.video!;
+          const insp = b.inspector!;
+          // centred next to the video, at the same height: level at the top and at the bottom
+          expect(Math.abs(insp.y + insp.h - (video.y + video.h)), `${where}: bottom ${JSON.stringify(insp)} vs ${JSON.stringify(video)}`).toBeLessThanOrEqual(2);
+          expect(Math.abs(insp.y - video.y), `${where}: top`).toBeLessThanOrEqual(2);
+          // longer content scrolls inside the inspector; the page itself never scrolls
+          const scroll = await p.evaluate(() => {
+            const panel = document.querySelector('[data-testid=inspector-column] .panel-scroll')!;
+            const doc = document.scrollingElement!;
+            return { inner: panel.scrollHeight > panel.clientHeight, overflowY: getComputedStyle(panel).overflowY, page: doc.scrollHeight - doc.clientHeight, pageX: doc.scrollWidth - doc.clientWidth };
+          });
+          expect(scroll.inner, `${where}: inspector content longer than the panel`).toBe(true);
+          expect(scroll.overflowY, where).toBe('auto');
+          expect(scroll.page, `${where}: page scrolls`).toBe(0);
+          expect(scroll.pageX, `${where}: page scrolls sideways`).toBe(0);
+        }
       } finally {
         await p.close();
         await cp.close();

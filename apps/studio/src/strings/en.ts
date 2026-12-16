@@ -134,7 +134,7 @@ export const en = {
     failed: 'Export failed', close: 'Close',
     stages: { prepare: 'Preparing', audio: 'Mixing audio', render: 'Rendering frames', encode: 'Encoding H.264', done: 'Done' } as Record<string, string>,
     subtitle: 'We set everything up for the platform you choose.', where: 'Where will you post the video?',
-    platforms: { tiktok: 'TikTok', 'instagram-reels': 'Instagram Reels', 'youtube-shorts': 'YouTube Shorts', 'instagram-feed': 'Instagram feed', youtube: 'YouTube', linkedin: 'LinkedIn', x: 'X (Twitter)', whatsapp: 'WhatsApp', custom: 'Custom' } as Record<string, string>,
+    platforms: { tiktok: 'TikTok', 'instagram-reels': 'Instagram Reels', 'youtube-shorts': 'YouTube Shorts', 'instagram-feed': 'Instagram feed', youtube: 'YouTube', linkedin: 'LinkedIn', x: 'X', whatsapp: 'WhatsApp', custom: 'Custom' } as Record<string, string>,
     platformNotes: {
       tiktok: '1080×1920, up to 60 fps. Keep text inside the safe zone (bottom 20% and right edge are covered by TikTok buttons).',
       'instagram-reels': '1080×1920 at 30 fps (Instagram re-encodes higher frame rates).',
@@ -148,7 +148,11 @@ export const en = {
     } as Record<string, string>,
     aspectWarning: (aspect: string) => `Your project is ${aspect}: it will be exported as-is (no crop), with a warning.`,
     noTarget: '–',
-    customSubtitle: 'Choose everything yourself', whatsappLimit: 'max. 15 MB',
+    /** The format line under each platform card (R3-07). */
+    platformMeta: {
+      tiktok: '9:16', 'instagram-reels': '9:16', 'youtube-shorts': '9:16', 'instagram-feed': '4:5', youtube: '16:9 landscape',
+      linkedin: '1:1 or 4:5', x: '16:9 or 1:1', whatsapp: 'max. 15 MB', custom: 'Choose it all yourself',
+    } as Record<string, string>,
     qualityOptions: { small: 'Small', balanced: 'Balanced', high: 'High' } as Record<string, string>,
     qualityHints: { small: 'smallest file', balanced: 'recommended', high: 'most detail' } as Record<string, string>,
     estimate: (mb: string) => `Estimated ± ${mb} MB`,

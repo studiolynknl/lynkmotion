@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { LynkMark } from './components/brand/LynkMark.tsx';
 import { Backdrop } from './components/shell/Backdrop.tsx';
 import { ToolRail } from './components/shell/ToolRail.tsx';
@@ -12,7 +12,7 @@ import { ToolFlyout } from './components/LeftPanel.tsx';
 import { Timeline } from './components/Timeline.tsx';
 import { TranscriptPanel } from './components/TranscriptPanel.tsx';
 import { SettingsDialog } from './components/SettingsDialog.tsx';
-import { Viewer } from './components/Viewer.tsx';
+import { Viewer, type VideoFit } from './components/Viewer.tsx';
 import { Handover } from './components/stage/Handover.tsx';
 import { StartBackdrop, StartScreen } from './components/stage/StartScreen.tsx';
 import { WorkingScreen } from './components/stage/WorkingScreen.tsx';
@@ -46,7 +46,10 @@ function ErrorToast() {
   );
 }
 
-/** The inspector column: Eigenschappen and Gesproken tekst, as two tabs on one glass panel. */
+/**
+ * The inspector column: Eigenschappen and Gesproken tekst, as two tabs on one glass panel. It is as tall as
+ * her video and level with it, centred next to it (R3-05A); longer content scrolls inside it.
+ */
 function RightPanel() {
   const s = useStrings();
   const tab = useStudio((s) => s.rightTab);
@@ -83,9 +86,13 @@ function Workspace({ onCanvas }: { onCanvas: (c: HTMLCanvasElement | null) => vo
     // back to where she opens it again
     requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=rail-chat]')?.focus());
   };
-  const cls = ['workspace', chatOpen && 'has-chat', layout.narrow && 'chat-narrow', layout.floating && 'chat-floating'].filter(Boolean).join(' ');
+  // the inspector is as tall as her video and level with it (round 3 section 3.6): the viewer reports where the video sits
+  const [fit, setFit] = useState<VideoFit | null>(null);
+  const onFit = useCallback((f: VideoFit | null) => setFit((prev) => (prev?.top === f?.top && prev?.height === f?.height ? prev : f)), []);
+  const cls = ['workspace', chatOpen && 'has-chat', layout.narrow && 'chat-narrow', layout.floating && 'chat-floating', fit && 'video-fitted'].filter(Boolean).join(' ');
+  const fitVars = fit ? ({ '--video-top': `${fit.top}px`, '--video-height': `${fit.height}px` } as CSSProperties) : undefined;
   return (
-    <div className={cls}>
+    <div className={cls} style={fitVars}>
       <div className="rail-column" data-panel="rail">
         <ToolRail
           active={tool} onChange={(t) => setTool(tool === t ? null : t)}
@@ -95,7 +102,7 @@ function Workspace({ onCanvas }: { onCanvas: (c: HTMLCanvasElement | null) => vo
       </div>
       {chatOpen && !working && <ChatPanel mode="editing" onClose={closeChat} />}
       {chatOpen && working && !layout.floating && <div className="chat-column" data-panel="chat" aria-hidden />}
-      <Viewer onCanvas={onCanvas} />
+      <Viewer onCanvas={onCanvas} onFit={onFit} />
       <RightPanel />
     </div>
   );

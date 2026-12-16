@@ -13,7 +13,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { MediaAsset } from '@lynkmotion/core';
 import {
-  closeRenderSession, ProjectStore, readBody, RenderRoutes, safeJoin, sendFile, sendJson, studioDist,
+  ProjectStore, readBody, RenderRoutes, safeJoin, sendFile, sendJson, studioDist,
   type ChangeEvent, type ExportOptions, type ExportResult,
 } from '@lynkmotion/engine';
 import {
@@ -438,15 +438,17 @@ export async function startStudioServer(opts: {
       store.off('change', onChange);
       store.off('analysis', onAnalysis);
       store.off('progress', onProgress);
+      // The project first, before anything that takes time: Ctrl+C stops FFmpeg too, and an analysis
+      // whose FFmpeg exits before the project counts as closed reads as failed, not interrupted, and is
+      // not run again at the next open. Its render pages, faces page and export browsers close with it.
+      const projectClosed = store.close();
       if (sceneTimer) clearTimeout(sceneTimer);
       if (sceneCheck) clearImmediate(sceneCheck);
       for (const w of sceneWatchers.values()) w.watcher.close();
       for (const c of events.clients) c.terminate();
       events.close();
-      // the project's render pages, faces page and export browsers close with it
-      await closeRenderSession(store);
+      await projectClosed;
       routes.dispose();
-      await store.close();
       const closed = new Promise<void>((r) => server.close(() => r()));
       server.closeAllConnections();
       await closed;

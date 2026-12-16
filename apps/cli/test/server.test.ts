@@ -556,6 +556,24 @@ describe('studio server', () => {
     }
   }, 120_000);
 
+  it('closing the server marks the project closed before anything else it waits for', async () => {
+    // Ctrl+C stops FFmpeg as well as the server. An analysis whose FFmpeg exits before the project
+    // counts as closed reads as failed, and loses its mark as interrupted: the next open would not run it.
+    const dir = tempDir();
+    await ProjectStore.init(dir, {});
+    const srv = await startStudioServer({ dir, port: 0 });
+    const order: string[] = [];
+    const close = srv.store.close.bind(srv.store);
+    srv.store.close = () => {
+      order.push('project closed');
+      return close();
+    };
+    const closing = srv.close();
+    order.push('server.close() returned its promise');
+    await closing;
+    expect(order).toEqual(['project closed', 'server.close() returned its promise']);
+  });
+
   it('a file this process is still analysing is not queued again when the project opens', async () => {
     const dir = tempDir();
     const st = await ProjectStore.init(dir, {});

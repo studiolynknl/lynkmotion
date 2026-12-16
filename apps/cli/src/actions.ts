@@ -47,9 +47,10 @@ export class Workspace {
     this.stores.set(store.dir, Promise.resolve(store));
   }
 
+  /** Close the open projects; resolves once their analyses have stopped and their pages and browsers are closed. */
   async close() {
     for (const s of this.stores.values()) {
-      try { (await s).close(); } catch { /* ignore */ }
+      try { await (await s).close(); } catch { /* ignore */ }
     }
     this.stores.clear();
   }

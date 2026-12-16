@@ -39,7 +39,7 @@ program.command('init')
   .action(async (dir: string, o) => {
     const s = await ProjectStore.init(dir, { name: o.name, width: o.width, height: o.height, fps: o.fps });
     print(o.json, { dir: s.dir, project: s.project }, () => `Created ${s.project.name} (${o.width}×${o.height} @ ${o.fps} fps) in ${s.dir}\nNext: lynk import ${dir} <video>  ·  lynk context ${dir}`);
-    s.close();
+    await s.close();
   });
 
 program.command('import')

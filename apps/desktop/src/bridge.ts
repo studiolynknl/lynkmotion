@@ -68,7 +68,7 @@ export function desktopBridge(ipc: RendererIpc, platform: string, pathForFile: (
 /**
  * Test-only calls, exposed as `window.lynkDesktopTest` when the app runs with LYNK_DESKTOP_TEST=1
  * (main then also answers them). `loopDelay('start')` starts measuring the main process's event-loop
- * delay; `loopDelay('stop')` returns max, p99 and mean in milliseconds.
+ * delay; `loopDelay('stop')` returns max, p99 and mean in milliseconds, and each hold-up of 40 ms or more.
  */
 export function testBridge(ipc: RendererIpc) {
   return {

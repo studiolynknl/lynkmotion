@@ -4,7 +4,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
+import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { currentProjectFile, writeCurrentProject, clearCurrentProject } from '../src/current.ts';
 import { createMcpServer } from '../src/mcp.ts';
@@ -84,6 +84,24 @@ describe('MCP server', () => {
     expect(client.getInstructions()).toBe(before.instructions);
     expect((await client.listTools()).tools).toEqual(before.tools);
     await client.close();
+  });
+
+  it('closing the server closes its projects and the browser they rendered in before it returns', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Closing reel', width: 540, height: 960 });
+    await closeRenderers();
+    const server = createMcpServer({ project: dir });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test', version: '0' });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const frame = await client.callTool({ name: 'render_frame', arguments: { time: 0 } });
+    expect(frame.isError).toBeFalsy();
+    const browser = await getBrowser();
+    expect(browser.isConnected()).toBe(true);
+    // `lynk mcp` exits right after this (closeRenderers has nothing left to close): a browser still
+    // closing would outlive it, as it does on Windows
+    await server.close();
+    expect(browser.isConnected()).toBe(false);
   });
 
   it('runs over stdio as `lynk mcp <dir>`', async () => {

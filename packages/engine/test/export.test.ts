@@ -287,10 +287,20 @@ describe('export pipeline', () => {
 
   it('hits a target file size', async () => {
     const m = testMedia();
+    const t0 = Date.now();
     const s = await ProjectStore.init(tempDir(), {});
     const talk = await s.importMedia(m.talk, { analyze: false });
     await s.apply([{ op: 'clip.add', trackId: s.project.tracks[0].id, clip: { type: 'video', mediaId: talk.id, start: 0, duration: 6 } }], { source: 'test' });
-    const result = await exportProject(s, { preset: 'custom', targetSizeMB: 0.5 });
+    // when each stage first reported progress (render: after its first 5 frames), so a slow machine's log says where the time went
+    const steps = [`project and import ${Date.now() - t0} ms`];
+    const t1 = Date.now();
+    let stage = '';
+    const result = await exportProject(s, { preset: 'custom', targetSizeMB: 0.5 }, (p) => {
+      const now = p.stage === 'encode' ? `encode pass ${p.progress < 0.5 ? 1 : 2}` : p.stage;
+      if (now !== stage) steps.push(`${now} at ${Date.now() - t1} ms`);
+      stage = now;
+    });
+    console.log(`target-size export of 6 s at ${result.width}x${result.height}: ${steps.join(', ')}, all ${Date.now() - t0} ms`);
     expect(result.size / 1024 / 1024).toBeLessThan(0.55);
     expect(result.size / 1024 / 1024).toBeGreaterThan(0.3);
   });

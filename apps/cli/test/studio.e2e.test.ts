@@ -2163,7 +2163,7 @@ describe('playback with 200 cuts (e2e)', () => {
       await setRate(1);
       const again = await sample(800);
       for (const [name, r] of Object.entries({ normal, fast, held, again })) {
-        expect(r.n, name).toBeGreaterThan(2);
+        expect(r.n, name).toBeGreaterThanOrEqual(5);
         expect(r.worst, `${name}: line off the playhead by ${r.worst.toFixed(3)} s`).toBeLessThan(frame);
       }
       expect(normal.moved).toBeGreaterThan(0.6);
@@ -2217,7 +2217,7 @@ describe('playback with 200 cuts (e2e)', () => {
       await pc.keyboard.press('k');
       expect(await pc.evaluate(() => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().playing)).toBe(false);
       for (const [name, r] of Object.entries({ fast, back })) {
-        expect(r.n, name).toBeGreaterThan(2);
+        expect(r.n, name).toBeGreaterThanOrEqual(5);
         expect(r.worst, `${name}: line off the playhead by ${r.worst.toFixed(3)} s`).toBeLessThan(1 / 30);
       }
       expect(fast.moved).toBeGreaterThan(1);
@@ -2400,15 +2400,18 @@ describe('backdrop (e2e)', () => {
   async function open(size: [number, number], t: number, cssBlur = false) {
     const p = await (await getBrowser()).newPage({ viewport: { width: size[0], height: size[1] } });
     if (cssBlur) await p.addInitScript(() => { delete (CanvasRenderingContext2D.prototype as { filter?: string }).filter; });
-    // Record the filter of every draw into the backdrop's canvas.
+    // Record the filter and moment of every draw into the backdrop's canvas, and the viewer's frame events
+    // (the paused frame's time is on the viewer canvas as data-frame).
     await p.addInitScript(() => {
-      const w = window as unknown as { __backdropDraws: { filter: string; box: [number, number]; copy: [number, number] }[] };
+      const w = window as unknown as { __backdropDraws: { filter: string; box: [number, number]; copy: [number, number]; at: number }[]; __frames: { t?: string; at: number }[] };
       w.__backdropDraws = [];
+      w.__frames = [];
+      window.addEventListener('lynk:frame', (e) => w.__frames.push({ t: (e.target as HTMLCanvasElement).dataset.frame, at: performance.now() }), true);
       const draw = CanvasRenderingContext2D.prototype.drawImage as (...a: unknown[]) => void;
       CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, ...a: unknown[]) {
         const c = this.canvas;
         if (c instanceof HTMLCanvasElement && c.classList.contains('backdrop-frame')) {
-          w.__backdropDraws.push({ filter: String(this.filter), box: [c.clientWidth, c.clientHeight], copy: [c.width, c.height] });
+          w.__backdropDraws.push({ filter: String(this.filter), box: [c.clientWidth, c.clientHeight], copy: [c.width, c.height], at: performance.now() });
         }
         return draw.apply(this, a);
       } as typeof CanvasRenderingContext2D.prototype.drawImage;
@@ -2417,6 +2420,12 @@ describe('backdrop (e2e)', () => {
     await p.waitForSelector('[data-testid=clip-c_white]', { state: 'attached' });
     await waitForStableCanvas(p);
     await p.evaluate((x) => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().setTime(x), t);
+    // the viewer has drawn the frame at t, and the backdrop has copied it since (a draw after that frame's event)
+    await expect.poll(() => p.evaluate((x) => {
+      const w = window as unknown as { __backdropDraws: { at: number }[]; __frames: { t?: string; at: number }[] };
+      const frame = w.__frames.filter((f) => f.t === String(x)).at(-1);
+      return !!frame && w.__backdropDraws.some((d) => d.at >= frame.at);
+    }, t), { timeout: 20_000 }).toBe(true);
     await expect.poll(() => p.isVisible('.backdrop-frame'), { timeout: 10_000 }).toBe(true);
     // The panels are the same either way: hide them, so the whole window shows the backdrop.
     await p.addStyleTag({ content: '.topbar, .workspace, .timeline-dock, .toast { visibility: hidden !important; }' });
@@ -2500,6 +2509,84 @@ describe('backdrop (e2e)', () => {
       await expect.poll(() => p.evaluate(() => document.querySelector('.backdrop-frame')!.classList.contains('backdrop-frame-css'))).toBe(true);
       expect(await p.evaluate(() => getComputedStyle(document.querySelector('.backdrop-frame')!).filter)).toBe('blur(80px) saturate(0.75)');
       expect(await p.isVisible('.backdrop-frame')).toBe(true);
+    } finally {
+      await p.close();
+    }
+  });
+
+  it('shows an image clip that loads late, without anything else changing', async () => {
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1100, height: 700 } });
+    try {
+      // the test pattern (on screen at 0 s) arrives a second late, as on a busy machine
+      await p.route('**/api/media/m_pattern', async (route) => {
+        await new Promise((r) => setTimeout(r, 1000));
+        await route.continue();
+      });
+      await p.goto(`${bs.url}/?lynk-test`);
+      await p.waitForSelector('[data-testid=clip-c_white]', { state: 'attached' });
+      await waitForStableCanvas(p);
+      /** Mean brightness of the viewer's frame, 0-255 (the pattern is bright, an empty frame black). */
+      const brightness = () => p.evaluate(() => {
+        const c = document.querySelector('[data-testid=viewer-canvas]') as HTMLCanvasElement;
+        const s = document.createElement('canvas');
+        s.width = 16;
+        s.height = 16;
+        const ctx = s.getContext('2d')!;
+        ctx.drawImage(c, 0, 0, 16, 16);
+        const d = ctx.getImageData(0, 0, 16, 16).data;
+        let sum = 0;
+        for (let i = 0; i < d.length; i += 4) sum += (d[i] + d[i + 1] + d[i + 2]) / 3;
+        return sum / (d.length / 4);
+      });
+      await expect.poll(brightness, { timeout: 10_000 }).toBeGreaterThan(60);
+    } finally {
+      await p.close();
+    }
+  });
+
+  it('draws a paused frame without an image that does not arrive, and again with it once it does', async () => {
+    const p = await (await getBrowser()).newPage({ viewport: { width: 1100, height: 700 } });
+    try {
+      // each paused frame, with the brightness of the viewer's frame when it was drawn (the pattern is
+      // bright, an empty frame black)
+      await p.addInitScript(() => {
+        const frames: { at: number; bright: number }[] = [];
+        (window as unknown as { __shown: typeof frames }).__shown = frames;
+        window.addEventListener('lynk:frame', (e) => {
+          const c = e.target as HTMLCanvasElement;
+          if (!c.dataset?.frame) return;
+          const s = document.createElement('canvas');
+          s.width = 16;
+          s.height = 16;
+          const ctx = s.getContext('2d')!;
+          ctx.drawImage(c, 0, 0, 16, 16);
+          const d = ctx.getImageData(0, 0, 16, 16).data;
+          let sum = 0;
+          for (let i = 0; i < d.length; i += 4) sum += (d[i] + d[i + 1] + d[i + 2]) / 3;
+          frames.push({ at: Date.now(), bright: sum / (d.length / 4) });
+        }, true);
+      });
+      // the test pattern (on screen at 0 s) does not arrive until the test lets it
+      let asked = 0;
+      let release!: () => void;
+      const released = new Promise<void>((r) => { release = r; });
+      await p.route('**/api/media/m_pattern', async (route) => {
+        asked ||= Date.now();
+        await released;
+        await route.continue();
+      });
+      await p.goto(`${bs.url}/?lynk-test`);
+      const shown = () => p.evaluate(() => (window as unknown as { __shown: { at: number; bright: number }[] }).__shown);
+      // the frame is drawn without it, once the image has had as long as a video seek gets (1.5 s)
+      await expect.poll(async () => (await shown()).length, { timeout: 10_000 }).toBeGreaterThan(0);
+      const [first] = await shown();
+      expect(first.bright).toBeLessThan(60);
+      expect(asked).toBeGreaterThan(0);
+      expect(first.at - asked).toBeLessThan(3_000);
+      // it arrives: the paused frame is drawn again, with it, though nothing else changed
+      const before = (await shown()).length;
+      release();
+      await expect.poll(async () => (await shown()).slice(before).some((f) => f.bright > 60), { timeout: 10_000 }).toBe(true);
     } finally {
       await p.close();
     }

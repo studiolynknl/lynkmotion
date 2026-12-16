@@ -13,7 +13,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { MediaAsset } from '@lynkmotion/core';
 import {
-  closeRenderSession, ProjectStore, readBody, RenderRoutes, safeJoin, sendFile, sendJson, studioDist,
+  ProjectStore, readBody, RenderRoutes, safeJoin, sendFile, sendJson, studioDist,
   type ChangeEvent, type ExportOptions, type ExportResult,
 } from '@lynkmotion/engine';
 import {
@@ -523,6 +523,16 @@ export async function startStudioServer(opts: {
   // face detection loads its page from this server
   store.renderHost = renderHost;
   store.resumeFaces();
+  // media whose analysis was interrupted (the project closed while it ran or waited its turn, or its
+  // process was killed): analysed now, so its clips get their filmstrip, waveform, silences and scenes
+  let interrupted: string[] = [];
+  try {
+    interrupted = store.interruptedAnalyses();
+  } catch (e) {
+    // the project opens all the same; they are found at the next open
+    console.warn(`[lynk] could not check for interrupted analyses: ${(e as Error).message}`);
+  }
+  for (const id of interrupted) queueAnalysis(id).catch(() => undefined);
   if (opts.currentProjectFile) writeCurrentProject(opts.currentProjectFile, store.dir);
 
   return {
@@ -540,22 +550,25 @@ export async function startStudioServer(opts: {
       return assets;
     },
     async close() {
-      // a running reply stops first: its edits so far stay, the chat keeps it with a stopped note
-      await chat.close();
+      // a running reply stops first: its edits so far stay, the chat keeps it with a stopped note. The
+      // wait for its running tool comes after the project has closed (below).
+      const chatClosed = chat.close();
       analyses.clear('The project was closed.');
       if (opts.currentProjectFile) clearCurrentProject(opts.currentProjectFile, store.dir);
       store.off('change', onChange);
       store.off('analysis', onAnalysis);
       store.off('progress', onProgress);
+      // The project first, before anything that takes time: Ctrl+C stops FFmpeg too, and an analysis
+      // whose FFmpeg exits before the project counts as closed reads as failed, not interrupted, and is
+      // not run again at the next open. Its render pages, faces page and export browsers close with it.
+      const projectClosed = store.close();
       if (sceneTimer) clearTimeout(sceneTimer);
       if (sceneCheck) clearImmediate(sceneCheck);
       for (const w of sceneWatchers.values()) w.watcher.close();
       for (const c of events.clients) c.terminate();
       events.close();
-      // the project's render pages, faces page and export browsers close with it
-      await closeRenderSession(store);
+      await Promise.all([chatClosed, projectClosed]);
       routes.dispose();
-      store.close();
       const closed = new Promise<void>((r) => server.close(() => r()));
       server.closeAllConnections();
       await closed;

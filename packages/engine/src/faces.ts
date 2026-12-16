@@ -44,6 +44,29 @@ export function facesWaitMs(asset: Pick<MediaAsset, 'kind' | 'probe'> | undefine
 type PageFace = { x: number; y: number; w: number; h: number; score: number };
 type FacesWindow = { lynkFaces: { model: string; detect(j: string[]): Promise<PageFace[][]> }; lynkFacesReady?: boolean; lynkFacesError?: string };
 
+/**
+ * Proxies the face step's FFmpeg is reading. On Windows nothing can replace or move a file FFmpeg has
+ * open, so a new proxy waits for these reads before it takes the old one's place.
+ */
+const proxyReads = new Map<string, Set<Promise<unknown>>>();
+
+/** Note that `reading` reads the proxy at `path` until it settles. */
+export function noteProxyRead(path: string, reading: Promise<unknown>) {
+  let set = proxyReads.get(path);
+  if (!set) proxyReads.set(path, (set = new Set()));
+  set.add(reading);
+  const done = () => {
+    set.delete(reading);
+    if (!set.size && proxyReads.get(path) === set) proxyReads.delete(path);
+  };
+  reading.then(done, done);
+}
+
+/** Resolves once nothing noted with noteProxyRead reads the proxy at `path`. */
+export async function proxyReadsDone(path: string): Promise<void> {
+  for (let set = proxyReads.get(path); set?.size; set = proxyReads.get(path)) await Promise.allSettled([...set]);
+}
+
 /** One open faces page per project, and its jobs one at a time. */
 const pages = new WeakMap<ProjectStore, Promise<Page>>();
 const queues = new WeakMap<ProjectStore, Promise<unknown>>();
@@ -106,13 +129,13 @@ export async function facesPage(store: ProjectStore, host?: { routes: RenderRout
  * Faces in a video (sampled, see faceSampleRate) or an image. `host` is the studio server's routes,
  * so no second server is started for the page; without it the render session starts its own.
  */
-export function detectFaces(store: ProjectStore, asset: MediaAsset, host?: { routes: RenderRoutes; baseUrl: string }): Promise<NonNullable<Analysis['faces']>> {
-  const run = (queues.get(store) ?? Promise.resolve()).then(() => detect(store, asset, host), () => detect(store, asset, host));
+export function detectFaces(store: ProjectStore, asset: MediaAsset, host?: { routes: RenderRoutes; baseUrl: string }, signal?: AbortSignal): Promise<NonNullable<Analysis['faces']>> {
+  const run = (queues.get(store) ?? Promise.resolve()).then(() => detect(store, asset, host, signal), () => detect(store, asset, host, signal));
   queues.set(store, run.catch(() => undefined));
   return run;
 }
 
-async function detect(store: ProjectStore, asset: MediaAsset, host?: { routes: RenderRoutes; baseUrl: string }): Promise<NonNullable<Analysis['faces']>> {
+async function detect(store: ProjectStore, asset: MediaAsset, host?: { routes: RenderRoutes; baseUrl: string }, signal?: AbortSignal): Promise<NonNullable<Analysis['faces']>> {
   if (asset.kind !== 'video' && asset.kind !== 'image') throw new Error(`Media ${asset.id} is ${asset.kind}; faces are detected in video and images.`);
   const { width, height } = sourceDisplaySize(asset);
   const proxy = store.paths.proxy(asset.id);
@@ -121,8 +144,13 @@ async function detect(store: ProjectStore, asset: MediaAsset, host?: { routes: R
   const dir = await mkdtemp(join(tmpdir(), 'lynk-faces-'));
   try {
     const scale = "scale='min(640,iw)':-2";
-    if (asset.kind === 'video') await ffmpeg(['-y', '-i', src, '-an', '-vf', `fps=${rate},${scale}`, '-q:v', '4', join(dir, '%06d.jpg')]);
-    else await ffmpeg(['-y', '-i', src, '-frames:v', '1', '-vf', scale, '-q:v', '4', join(dir, '000001.jpg')]);
+    // `signal` (the project closing) stops the sampling: the promise rejects once FFmpeg has exited
+    if (asset.kind === 'video') {
+      const sampling = ffmpeg(['-y', '-i', src, '-an', '-vf', `fps=${rate},${scale}`, '-q:v', '4', join(dir, '%06d.jpg')], { signal });
+      if (src === proxy) noteProxyRead(proxy, sampling);
+      await sampling;
+    }
+    else await ffmpeg(['-y', '-i', src, '-frames:v', '1', '-vf', scale, '-q:v', '4', join(dir, '000001.jpg')], { signal });
     const files = (await readdir(dir)).filter((f) => f.endsWith('.jpg')).sort();
     if (!files.length) throw new Error(`no frames could be extracted from ${asset.name}`);
     const page = await facesPage(store, host);

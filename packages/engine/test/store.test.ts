@@ -1,10 +1,13 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { ProjectStore, probe } from '../src/index.ts';
-import { longTranscriptProject, median, tempDir, testMedia } from './fixtures.ts';
+import { noteProxyRead, ProjectStore, probe } from '../src/index.ts';
+import { childProcesses, longTalkVideo, longTranscriptProject, median, tempDir, testMedia } from './fixtures.ts';
 
 const ENGINE = resolve(import.meta.dirname, '..', 'src', 'index.ts');
 const REPO = resolve(import.meta.dirname, '..', '..', '..');
@@ -37,6 +40,32 @@ ${stay ? 'setInterval(() => {}, 1000);' : 'lines.close();'}`;
   });
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((res) => child.on('exit', (c, sig) => res({ code: c, signal: sig })));
   return { ready: out('ready'), out, printed: () => printed, exited, send: (line: string) => child.stdin.write(`${line}\n`), kill: (sig?: NodeJS.Signals) => child.kill(sig) };
+}
+
+/** Per phase, the median over `runs` of ProjectStore.lastTimings. */
+function medians(runs: Record<string, number>[]): Record<string, number> {
+  const keys = [...new Set(runs.flatMap((r) => Object.keys(r)))];
+  return Object.fromEntries(keys.map((k) => [k, median(runs.map((r) => r[k] ?? 0))]));
+}
+
+const COUNTS = new Set(['renameRetries', 'stepFilesRemoved', 'stepFilesLeft']);
+const phaseLine = (t: Record<string, number>) => Object.entries(t).map(([k, v]) => `${k} ${COUNTS.has(k) ? v : v.toFixed(1)}`).join(', ');
+
+/**
+ * Refuse renames as Windows does for a file someone has open (EPERM), for those `refuse` names; the
+ * engine's renames go through fs/promises. Returns a function that undoes it.
+ */
+function refuseRenames(refuse: (from: string, to: string) => boolean): () => void {
+  const rename = fsp.rename;
+  fsp.rename = (async (from: string, to: string) => {
+    if (refuse(String(from), String(to))) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM' });
+    return rename(from, to);
+  }) as typeof fsp.rename;
+  syncBuiltinESMExports();
+  return () => {
+    fsp.rename = rename;
+    syncBuiltinESMExports();
+  };
 }
 
 describe('ProjectStore', () => {
@@ -159,20 +188,29 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`;
     const agent = inChild(dir, `lines.on('line', async (n) => {
   const t0 = performance.now();
   await store.apply([{ op: 'project.update', name: 'A' + n + 'a' }], { source: 'mcp' });
+  const first = store.lastTimings;
   await store.apply([{ op: 'project.update', name: 'A' + n + 'b' }], { source: 'mcp' });
-  console.log('done ' + n + ' ' + Math.round(performance.now() - t0));
+  console.log('done ' + n + ' ' + Math.round(performance.now() - t0) + ' ' + JSON.stringify([first, store.lastTimings]));
 });`, true);
     await agent.ready;
     const times: number[] = [];
+    const studioPhases: Record<string, number>[] = [];
     for (let i = 0; i < 5; i++) {
       agent.send(String(i));
       await agent.out(`done ${i} `);
       const t0 = performance.now();
       await studio.apply([{ op: 'project.update', name: `S${i}` }], { source: 'studio' });
       times.push(performance.now() - t0);
+      studioPhases.push(studio.lastTimings);
     }
     agent.kill();
     await agent.exited;
+    // where the time went, per turn: the studio's edit, and the agent's two (see ProjectStore.lastTimings)
+    console.log(`alternating edits, studio: ${studioPhases.map(phaseLine).join(' | ')}`);
+    for (const line of agent.printed().split('\n').filter((l) => l.startsWith('done '))) {
+      const [, n, ms, json] = /^done (\d+) (\d+) (.*)$/.exec(line)!;
+      console.log(`alternating edits, agent turn ${n} (${ms} ms): ${(JSON.parse(json) as Record<string, number>[]).map(phaseLine).join(' | ')}`);
+    }
     // waiting for the other process's history would take hundreds of milliseconds; an edit takes a few
     expect(Math.max(...times)).toBeLessThan(250);
     const agentTimes = [...agent.printed().matchAll(/done \d+ (\d+)/g)].map((m) => Number(m[1]));
@@ -215,6 +253,163 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     const b = await ProjectStore.open(dir);
     expect(b.project.name).toBe('Hand edit');
     expect(b.canUndo).toBe(false);
+  });
+
+  it('closing the project stops its running analysis and waits for its FFmpeg processes to exit', async () => {
+    const s = await ProjectStore.init(tempDir(), { name: 'Dicht' });
+    const media = await s.importMedia(longTalkVideo(), { analyze: false });
+    expect(childProcesses()).toEqual([]);
+    const analysis = s.analyze(media.id, { faces: false });
+    analysis.catch(() => undefined);
+    // the audio and the video pass of a 64 s clip: both run for seconds
+    await vi.waitFor(() => expect(childProcesses().filter((p) => /ffmpeg/i.test(p))).toHaveLength(2), { timeout: 20_000, interval: 50 });
+    await s.close();
+    expect(childProcesses()).toEqual([]);
+    await expect(analysis).rejects.toThrow('The project was closed.');
+    expect(s.analyzing.has(media.id)).toBe(false);
+  });
+
+  it('a re-analysis the close stops leaves the finished files as they were', async () => {
+    const s = await ProjectStore.init(tempDir(), { name: 'Opnieuw' });
+    const media = await s.importMedia(longTalkVideo(), { analyze: false });
+    const done = await s.analyze(media.id, { faces: false });
+    const files = [s.paths.proxy(media.id), s.paths.filmstrip(media.id), s.paths.filmstripMeta(media.id), s.paths.waveform(media.id), s.paths.analysis(media.id)];
+    const before = files.map((f) => readFileSync(f));
+    const again = s.analyze(media.id, { faces: false });
+    again.catch(() => undefined);
+    await vi.waitFor(() => expect(childProcesses().filter((p) => /ffmpeg/i.test(p))).toHaveLength(2), { timeout: 20_000, interval: 50 });
+    // let FFmpeg write part of the new proxy
+    await new Promise((r) => setTimeout(r, 500));
+    await s.close();
+    await expect(again).rejects.toThrow('The project was closed.');
+    files.forEach((f, i) => expect(readFileSync(f).equals(before[i]), f).toBe(true));
+    expect((await probe(s.paths.proxy(media.id))).duration).toBeCloseTo(64, 0);
+    const reopened = await ProjectStore.open(s.dir);
+    expect(reopened.analysis[media.id]).toEqual(done);
+    // and no partial files are left beside them
+    for (const d of ['proxies', 'filmstrips', 'waveforms']) expect(readdirSync(join(s.paths.cache, d)).sort(), d).toEqual(files.filter((f) => f.includes(d)).map((f) => basename(f)).sort());
+    // only the mark that it was interrupted, so the studio runs it again when it opens the project
+    expect(readdirSync(s.paths.analysing)).toEqual([media.id]);
+    expect(readdirSync(s.paths.analysisPending(media.id))).toEqual([]);
+    expect(reopened.interruptedAnalyses()).toEqual([media.id]);
+    await reopened.close();
+  });
+
+  it('a re-analysis replaces a proxy that is open, moving the old one aside when it cannot be replaced in place', async () => {
+    const s = await ProjectStore.init(tempDir(), {});
+    try {
+      const media = await s.importMedia(testMedia().talk);
+      const proxy = s.paths.proxy(media.id);
+      const old = statSync(proxy).ino;
+      // as on Windows while the studio streams it: it can be renamed, not replaced
+      const restore = refuseRenames((_from, to) => to === proxy && existsSync(proxy));
+      try {
+        await s.analyze(media.id, { faces: false });
+      } finally {
+        restore();
+      }
+      expect(statSync(proxy).ino).not.toBe(old);
+      expect((await probe(proxy)).duration).toBeGreaterThan(5);
+      expect(readdirSync(dirname(proxy))).toEqual([basename(proxy)]);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it('a re-analysis that cannot touch the proxy at all leaves the old proxy and analysis in place', async () => {
+    const s = await ProjectStore.init(tempDir(), {});
+    try {
+      const media = await s.importMedia(testMedia().talk);
+      const files = [s.paths.proxy(media.id), s.paths.filmstrip(media.id), s.paths.filmstripMeta(media.id), s.paths.waveform(media.id), s.paths.analysis(media.id)];
+      const before = files.map((f) => readFileSync(f));
+      const analysis = s.analysis[media.id];
+      // as on Windows while a reader that shares nothing (FFmpeg) has it open
+      const proxy = s.paths.proxy(media.id);
+      const restore = refuseRenames((from, to) => from === proxy || to === proxy);
+      try {
+        await expect(s.analyze(media.id, { faces: false })).rejects.toThrow(/EPERM/);
+      } finally {
+        restore();
+      }
+      files.forEach((f, i) => expect(readFileSync(f).equals(before[i]), f).toBe(true));
+      expect(s.analysis[media.id]).toEqual(analysis);
+      expect(readdirSync(dirname(proxy))).toEqual([basename(proxy)]);
+      expect(existsSync(s.paths.analysisPending(media.id))).toBe(false);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it('a re-analysis waits for the face step to stop reading the proxy before it replaces it', async () => {
+    const s = await ProjectStore.init(tempDir(), {});
+    try {
+      const media = await s.importMedia(testMedia().talk);
+      const proxy = s.paths.proxy(media.id);
+      // the face step's FFmpeg reads the proxy, which on Windows nothing can then replace or move
+      let release!: () => void;
+      let reading = true;
+      noteProxyRead(proxy, new Promise<void>((r) => { release = r; }).then(() => { reading = false; }));
+      let refused = 0;
+      const restore = refuseRenames((from, to) => {
+        const no = reading && (from === proxy || to === proxy);
+        if (no) refused++;
+        return no;
+      });
+      try {
+        let settled = false;
+        const again = s.analyze(media.id, { faces: false }).finally(() => { settled = true; });
+        again.catch(() => undefined);
+        // the passes are done: their files wait in the run's folder
+        const run = () => readdirSync(s.paths.analysisPending(media.id)).map((r) => join(s.paths.analysisPending(media.id), r))[0];
+        await vi.waitFor(() => expect(existsSync(join(run(), 'filmstrip.json')) && existsSync(join(run(), 'waveform.json'))).toBe(true), { timeout: 30_000, interval: 20 });
+        await new Promise((r) => setTimeout(r, 500));
+        expect(settled).toBe(false);
+        release();
+        await again;
+        expect(refused).toBe(0);
+      } finally {
+        restore();
+      }
+    } finally {
+      await s.close();
+    }
+  });
+
+  it('closing the project stops the face step\'s FFmpeg and waits for it to exit', async () => {
+    const s = await ProjectStore.init(tempDir(), { name: 'Gezichten' });
+    try {
+      const media = await s.importMedia(longTalkVideo(), { analyze: false });
+      await s.analyze(media.id, { faces: false });
+      // without its proxy, the face step samples the 1080x1920 source: seconds of decoding
+      rmSync(s.paths.proxy(media.id), { force: true });
+      expect(childProcesses()).toEqual([]);
+      // The face step's FFmpeg writes its frames into a lynk-faces-* folder of its own. Watch that
+      // folder, not the process list: on Windows one look at the process list takes a PowerShell
+      // start and a CIM query, about as long as this FFmpeg runs, so the list can miss it altogether.
+      const earlier = new Set(readdirSync(tmpdir()));
+      const sampled = () => {
+        for (const name of readdirSync(tmpdir())) {
+          if (!name.startsWith('lynk-faces-') || earlier.has(name)) continue;
+          try {
+            return readdirSync(join(tmpdir(), name)).length;
+          } catch { /* removed meanwhile */ }
+        }
+        return 0;
+      };
+      const faces = s.analyze(media.id, { faces: 'only' });
+      faces.catch(() => undefined);
+      await vi.waitFor(() => expect(sampled()).toBeGreaterThan(0), { timeout: 20_000, interval: 20 });
+      // still sampling: fewer than the 128 frames of 64 s at 2 a second
+      expect(sampled()).toBeLessThan(128);
+      await s.close();
+      expect(childProcesses()).toEqual([]);
+      await faces.catch(() => undefined);
+      // the job did not finish: its marker stays, so the next open finds the faces
+      expect(existsSync(s.paths.facesPending(media.id))).toBe(true);
+    } finally {
+      // also when an expectation failed: an open project keeps its render and face browsers
+      await s.close();
+    }
   });
 
   it('does not write anything when a batch fails', async () => {
@@ -339,7 +534,7 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     expect(events.at(-1)).toEqual([a]);
     s.close();
 
-    // another process reads the steps from their files: the same transcripts come back
+    // a second store (as another process would) reads the steps from their files: the same transcripts come back
     const other = await ProjectStore.open(dir);
     expect(await other.undo('test')).toBe(true);
     expect(other.transcripts[a]).toEqual({ ...s.transcripts[a], words: s.transcripts[a].words.map((w, i) => (i === 0 ? { ...w, text: 'so' } : w)) });
@@ -460,9 +655,10 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     // a write by someone else is still picked up
     const other = await ProjectStore.open(dir);
     await other.apply([{ op: 'project.update', name: 'Theirs' }], { source: 'mcp' });
-    await vi.waitFor(() => expect(s.project.name).toBe('Theirs'), { timeout: 3000 });
+    // the reload event is the signal: the project takes the new state a step before it (the undo history is read in between)
+    await vi.waitFor(() => expect(kinds).toEqual(['ops', 'reload']), { timeout: 3000 });
+    expect(s.project.name).toBe('Theirs');
     expect(reload).toHaveBeenCalled();
-    expect(kinds).toEqual(['ops', 'reload']);
     other.close();
     s.close();
   });
@@ -592,10 +788,12 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     it('an edit with three 6,000-word transcripts takes under 50 ms', async () => {
       const { store: s, mediaIds } = await fill(tempDir());
       const times: number[] = [];
+      const phases: Record<string, number>[] = [];
       for (let i = 0; i < 20; i++) {
         times.push(await timed(() => s.apply([{ op: 'transcript.editWord', mediaId: mediaIds[i % 3], wordId: `w_${200 + i}`, text: `edit${i}` }], { source: 'test' })));
+        phases.push(s.lastTimings);
       }
-      console.log(`edit with three 6,000-word transcripts: median ${median(times).toFixed(1)} ms over ${times.length} edits`);
+      console.log(`edit with three 6,000-word transcripts: median ${median(times).toFixed(1)} ms over ${times.length} edits; median per phase: ${phaseLine(medians(phases))}`);
       expect(median(times)).toBeLessThan(50);
       s.close();
     }, 600_000);
@@ -604,9 +802,14 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
       const { store: s } = await fill(tempDir());
       const undos: number[] = [];
       const redos: number[] = [];
-      for (let i = 0; i < 20; i++) undos.push(await timed(() => s.undo('test')));
-      for (let i = 0; i < 20; i++) redos.push(await timed(() => s.redo('test')));
+      const undoPhases: Record<string, number>[] = [];
+      const redoPhases: Record<string, number>[] = [];
+      for (let i = 0; i < 20; i++) { undos.push(await timed(() => s.undo('test'))); undoPhases.push(s.lastTimings); }
+      for (let i = 0; i < 20; i++) { redos.push(await timed(() => s.redo('test'))); redoPhases.push(s.lastTimings); }
       console.log(`undo and redo with three 6,000-word transcripts: median ${median(undos).toFixed(1)} ms and ${median(redos).toFixed(1)} ms`);
+      console.log(`  undo, median per phase: ${phaseLine(medians(undoPhases))}`);
+      console.log(`  redo, median per phase: ${phaseLine(medians(redoPhases))}`);
+      console.log(`  redo, each: ${redos.map((t) => t.toFixed(0)).join(' ')}`);
       expect(median(undos)).toBeLessThan(50);
       expect(median(redos)).toBeLessThan(50);
       s.close();

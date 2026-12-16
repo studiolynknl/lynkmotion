@@ -114,7 +114,7 @@ export interface Chat {
   undo(replyId: string): Promise<{ ok: true; revision: number } | { ok: false; code: 'not-found' | 'unchanged' | 'changed-since' | 'no-history' }>;
   /** Resolves when no reply runs. */
   idle(): Promise<void>;
-  /** The project closes: stop the reply, save the chat with its stopped note, wait briefly for the running tool. */
+  /** The project closes: stop the reply and save the chat with its stopped note now; the promise waits briefly for the running tool. */
   close(): Promise<void>;
 }
 
@@ -226,9 +226,10 @@ export function createChat(opts: {
       await current?.done;
     },
 
-    async close() {
+    close() {
+      // not async: the stop and the save happen in this call, so the caller can close the project right after
       const running = current;
-      if (!running) return;
+      if (!running) return Promise.resolve();
       running.abort.abort();
       // saved now, in case the running tool outlasts the wait: the next open finds it stopped
       running.reply.stopped = true;
@@ -237,8 +238,8 @@ export function createChat(opts: {
       } catch { /* the plan stays for the next open to stop */ }
       save();
       let timer: NodeJS.Timeout | undefined;
-      await Promise.race([running.done, new Promise<void>((r) => { timer = setTimeout(r, CLOSE_WAIT_MS); })]);
-      clearTimeout(timer);
+      return Promise.race([running.done, new Promise<void>((r) => { timer = setTimeout(r, CLOSE_WAIT_MS); })])
+        .then(() => clearTimeout(timer));
     },
   };
 }

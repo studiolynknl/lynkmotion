@@ -1,16 +1,16 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { renameRetry, renameRetrySync } from './fs-retry.ts';
+import { renameRetry, renameRetrySync, renameStats } from './fs-retry.ts';
 import { constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs';
-import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, extname, join, relative, resolve } from 'node:path';
+import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import {
   AnalysisSchema, applyOps, createProject, newId, ProgressError, ProgressSchema, ProjectSchema, TranscriptSchema,
   type Analysis, type ApplyResult, type Faces, type MediaAsset, type Op, type OpInput, type Progress, type Project, type Transcript,
 } from '@lynkmotion/core';
 import { analyzeMedia } from './analysis.ts';
 import { closeRenderSession } from './browser.ts';
-import { detectFaces, facesWaitMs } from './faces.ts';
+import { detectFaces, facesWaitMs, proxyReadsDone } from './faces.ts';
 import { probe } from './probe.ts';
 import { ffmpeg } from './ffmpeg.ts';
 import { mediaAbsPath, projectPaths, type ProjectPaths } from './paths.ts';
@@ -120,6 +120,57 @@ const facesWanted = (asked: boolean | 'only' | undefined) => asked === true || a
 
 /** Pending-faces markers of face jobs running in this process (another store on the same folder may read them). */
 const liveFaceJobs = new Set<string>();
+/** Analysis runs under way in this process: their folders' names in .cache/analysing/<media id>/. */
+const liveAnalysisRuns = new Set<string>();
+/**
+ * An analysis run of another process older than this is left over, even when a process with its pid is
+ * alive: the pid may have been reused, or belong to another machine sharing the folder. A proxy encode
+ * runs at several times real time, so this leaves hours of footage room.
+ */
+const ANALYSIS_RUN_MAX_AGE_MS = 3 * 3600_000;
+
+const BUSY = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+/**
+ * Put `temp` in the place of `final`. On Windows a file that is open (the studio streaming a proxy)
+ * may be renamed but not replaced: then the old one moves aside first, and is removed once it can be
+ * (by a later run, if it is still open). If the new one still cannot move in, the old one goes back,
+ * so there is never no file at all.
+ */
+async function replaceFile(temp: string, final: string, run: string) {
+  try {
+    await renameRetry(temp, final);
+    return;
+  } catch (e) {
+    if (!BUSY.has((e as NodeJS.ErrnoException).code ?? '') || !existsSync(final)) throw e;
+  }
+  const aside = `${final}.${run}.old`;
+  await renameRetry(final, aside);
+  try {
+    await renameRetry(temp, final);
+  } catch (e) {
+    await renameRetry(aside, final);
+    throw e;
+  }
+  await rm(aside, { force: true }).catch(() => undefined);
+}
+
+/** Remove the files a replaceFile moved aside for `final` and could not remove then. */
+async function removeAside(final: string) {
+  let names: string[];
+  try {
+    names = await readdir(dirname(final));
+  } catch {
+    return;
+  }
+  const prefix = `${basename(final)}.`;
+  for (const n of names) if (n.startsWith(prefix) && n.endsWith('.old')) await rm(join(dirname(final), n), { force: true }).catch(() => undefined);
+}
+
+/** When a run (`<pid>-<newStepId>`) started, from its name; NaN when the name does not say. */
+function runStartedAt(run: string): number {
+  return parseInt(run.split('-')[1] ?? '', 36);
+}
 
 function processAlive(pid: number): boolean {
   try {
@@ -172,6 +223,19 @@ export class ProjectStore extends EventEmitter {
   /** Places in the studio's analysis queue per media id, oldest first; analyze() takes the oldest when it starts. */
   private queuedAnalyses = new Map<string, { taken: boolean }[]>();
   private closed = false;
+  /** Aborted by close(): stops the analyses running in this store, FFmpeg processes and all. */
+  private readonly closing = new AbortController();
+  /** Analyses running now; close() waits for them (and so for their FFmpeg processes) to end. */
+  private readonly runningAnalyses = new Set<Promise<unknown>>();
+  /**
+   * How long each part of the last edit, undo or redo took, in ms (and the rename retries it needed), so
+   * a slow machine's speed test can say where the time went: lock, read (another process's changes),
+   * ops, lastEdit, project, transcripts, steps (step files), undoJson, cleanup (old step files),
+   * history, unlock, total; and the counts renameRetries, stepFilesRemoved and stepFilesLeft (old step
+   * files that could not be removed yet).
+   */
+  lastTimings: Record<string, number> = {};
+  private timing: { at: number; out: Record<string, number>; retries: number } | null = null;
   /** The studio server's routes, when one runs in this process: face detection uses them rather than a server of its own. */
   renderHost?: { routes: RenderRoutes; baseUrl: string };
 
@@ -262,7 +326,18 @@ export class ProjectStore extends EventEmitter {
     return p;
   }
 
+  /** Add the time since the last mark to `phase` of the running edit, undo or redo. */
+  private mark(phase: string) {
+    const t = this.timing;
+    if (!t) return;
+    const now = performance.now();
+    t.out[phase] = (t.out[phase] ?? 0) + now - t.at;
+    t.at = now;
+  }
+
   private async withLock<T>(fn: () => Promise<T>): Promise<T> {
+    const started = performance.now();
+    this.timing = { at: started, out: {}, retries: renameStats.retries };
     const deadline = Date.now() + 10_000;
     for (;;) {
       try {
@@ -280,10 +355,16 @@ export class ProjectStore extends EventEmitter {
         await sleep(25);
       }
     }
+    this.mark('lock');
     try {
       return await fn();
     } finally {
+      this.mark('history');
       await rm(this.paths.lock, { force: true });
+      this.mark('unlock');
+      const t = this.timing!;
+      this.lastTimings = { ...t.out, total: performance.now() - started, renameRetries: renameStats.retries - t.retries };
+      this.timing = null;
     }
   }
 
@@ -381,9 +462,11 @@ export class ProjectStore extends EventEmitter {
         // written before undo.json names it, so a reader never finds a half-written step
         await writeFile(this.stepPath(s.id), snapshotText(s.snap));
       }
+      this.mark('steps');
       const file: UndoFile = { version: UNDO_VERSION, at: this.undoAt, undo: this.undoStack.map((s) => s.id), redo: this.redoStack.map((s) => s.id) };
       this.undoSig = await writeAtomic(this.paths.undo, JSON.stringify(file));
       this.stepsOnDisk = ids;
+      this.mark('undoJson');
     } catch (e) {
       console.warn(`[lynk] could not save the undo history: ${(e as Error).message}`);
       return;
@@ -394,12 +477,17 @@ export class ProjectStore extends EventEmitter {
     try {
       files = await readdir(this.stepsDir);
     } catch { /* nothing to clean */ }
+    let removed = 0;
+    let left = 0;
     for (const f of files) {
       if (ids.has(f.replace(/\.json$/, ''))) continue;
       try {
         await rm(join(this.stepsDir, f), { force: true });
-      } catch { /* left for the next edit */ }
+        removed++;
+      } catch { left++; /* left for the next edit */ }
     }
+    this.mark('cleanup');
+    if (this.timing) Object.assign(this.timing.out, { stepFilesRemoved: removed, stepFilesLeft: left });
   }
 
   /** The state now, with only the given transcripts (null for one that does not exist). */
@@ -420,13 +508,16 @@ export class ProjectStore extends EventEmitter {
     // first the writer, then the file: a watcher that sees the new file finds who wrote it
     await mkdir(this.paths.cache, { recursive: true });
     await writeAtomic(this.paths.lastEdit, JSON.stringify({ source, revision: this.project.revision, hash: hashOf(text), at: Date.now() }));
+    this.mark('lastEdit');
     this.projectSig = await writeAtomic(this.paths.project, text);
     this.lastWrittenRevision = this.project.revision;
+    this.mark('project');
     for (const id of changedTranscripts) {
       const t = this.transcripts[id];
       if (t) await writeAtomic(this.paths.transcript(id), transcriptText(t));
       else await rm(this.paths.transcript(id), { force: true });
     }
+    this.mark('transcripts');
   }
 
   /** Apply an atomic batch of ops, persist it and record it for undo. */
@@ -440,9 +531,11 @@ export class ProjectStore extends EventEmitter {
     return this.serial(() => this.withLock(async () => {
       await this.syncFromDiskIfNewer();
       await this.loadUndoState();
+      this.mark('read');
       const r = applyOps(this.project, ops, { transcripts: this.transcripts, analysis: this.analysis });
       if (!r.ok) return r;
       const before = this.snapshot(r.changedTranscripts);
+      this.mark('ops');
       this.project = r.project;
       this.transcripts = r.transcripts;
       await this.persist(r.changedTranscripts, meta.source);
@@ -468,6 +561,7 @@ export class ProjectStore extends EventEmitter {
     return this.serial(() => this.withLock(async () => {
       await this.syncFromDiskIfNewer();
       await this.loadUndoState();
+      this.mark('read');
       const from = kind === 'undo' ? this.undoStack : this.redoStack;
       const to = kind === 'undo' ? this.redoStack : this.undoStack;
       const snap = from.at(-1)?.snap;
@@ -483,6 +577,7 @@ export class ProjectStore extends EventEmitter {
         else delete transcripts[id];
       }
       this.transcripts = transcripts;
+      this.mark('ops');
       await this.persist(ids, source);
       from.pop();
       to.push({ id: newStepId(), snap: now });
@@ -630,13 +725,14 @@ export class ProjectStore extends EventEmitter {
         this.emit('analysis', { mediaId, status: 'done' });
         return this.analysis[mediaId];
       }
-      const a = await analyzeMedia(asset, this.mediaPath(asset), {
-        proxy: this.paths.proxy(mediaId), waveform: this.paths.waveform(mediaId),
-        filmstrip: this.paths.filmstrip(mediaId), filmstripMeta: this.paths.filmstripMeta(mediaId),
-      });
+      if (this.closed) throw new Error('The project was closed.');
+      const running = this.analyzeIntoCache(asset);
+      this.runningAnalyses.add(running);
+      const a = await running.finally(() => this.runningAnalyses.delete(running));
       await mkdir(this.paths.analysisDir, { recursive: true });
       await writeAtomic(this.paths.analysis(mediaId), JSON.stringify(a, null, 2));
       this.analysis[mediaId] = a;
+      await this.endAnalysisPending(mediaId);
       this.analyzing.delete(mediaId);
       this.emit('analysis', { mediaId, status: 'done' });
       if (faceJob) {
@@ -648,11 +744,108 @@ export class ProjectStore extends EventEmitter {
     } catch (e) {
       // the analysis failed before faces could start: nothing is coming
       if (faceJob) await this.endFacesPending(mediaId, faceJob);
+      // failed: not run again when the project opens. Stopped by the close: run again then.
+      if (!this.closed) await this.endAnalysisPending(mediaId);
       this.emit('analysis', { mediaId, status: 'error', error: (e as Error).message });
       throw e;
     } finally {
       this.analyzing.delete(mediaId);
     }
+  }
+
+  /**
+   * Run the analysis passes into a folder of their own in .cache/analysing, then move the files into place,
+   * so a run that is stopped (the project closed) or fails never leaves a part-written proxy, filmstrip
+   * or waveform where a finished analysis keeps its files, nor overwrites those of an earlier one.
+   */
+  private async analyzeIntoCache(asset: MediaAsset): Promise<Analysis> {
+    const id = asset.id;
+    // in the media's folder, which says its analysis is not finished until analyze() removes it
+    const run = `${process.pid}-${newStepId()}`;
+    const work = join(this.paths.analysisPending(id), run);
+    const files = [
+      { key: 'proxy', temp: join(work, 'proxy.mp4'), final: this.paths.proxy(id) },
+      { key: 'waveform', temp: join(work, 'waveform.json'), final: this.paths.waveform(id) },
+      { key: 'filmstrip', temp: join(work, 'filmstrip.jpg'), final: this.paths.filmstrip(id) },
+      { key: 'filmstripMeta', temp: join(work, 'filmstrip.json'), final: this.paths.filmstripMeta(id) },
+    ] as const;
+    liveAnalysisRuns.add(run);
+    try {
+      for (const f of files) await removeAside(f.final);
+      await mkdir(work, { recursive: true });
+      const temp = Object.fromEntries(files.map((f) => [f.key, f.temp])) as Record<(typeof files)[number]['key'], string>;
+      const a = await analyzeMedia(asset, this.mediaPath(asset), temp, this.closing.signal);
+      // the proxy first: if it cannot take the old one's place, the old files all stay, with their analysis
+      for (const f of files) {
+        if (!existsSync(f.temp)) continue;
+        await mkdir(dirname(f.final), { recursive: true });
+        // on Windows nothing can replace a proxy the face step's FFmpeg is reading
+        if (f.key === 'proxy') await proxyReadsDone(f.final);
+        await replaceFile(f.temp, f.final, run);
+      }
+      return a;
+    } finally {
+      // the passes have ended (a stopped FFmpeg has exited), so nothing holds these files open
+      await rm(work, { recursive: true, force: true }).catch(() => undefined);
+      liveAnalysisRuns.delete(run);
+    }
+  }
+
+  /** The media's analysis is finished, failed, or no longer wanted: nothing marks it as interrupted. */
+  private async endAnalysisPending(mediaId: string) {
+    // not recursive: a run of another process may still be writing in it
+    await rmdir(this.paths.analysisPending(mediaId)).catch(() => undefined);
+  }
+
+  /**
+   * Media whose analysis was interrupted: queued or running when its project closed, or when its process
+   * was killed (its folder is still in .cache/analysing). Removes what their runs left there. Leaves out
+   * media still being analysed, in this process or another, and forgets media no longer in the project.
+   * The studio server queues these when it opens the project. Never-analysed media (imported without
+   * analysis) and media whose analysis failed have no folder, and are left as they are.
+   */
+  interruptedAnalyses(): string[] {
+    let ids: string[];
+    try {
+      ids = readdirSync(this.paths.analysing);
+    } catch {
+      return [];
+    }
+    const interrupted: string[] = [];
+    for (const id of ids) {
+      const pending = this.paths.analysisPending(id);
+      let runs: string[];
+      try {
+        runs = readdirSync(pending);
+      } catch {
+        continue;
+      }
+      let live = this.analyzing.has(id);
+      for (const run of runs) {
+        const pid = Number(run.split('-')[0]);
+        const recent = Date.now() - runStartedAt(run) < ANALYSIS_RUN_MAX_AGE_MS;
+        if (pid === process.pid ? liveAnalysisRuns.has(run) : Number.isInteger(pid) && pid > 0 && recent && processAlive(pid)) {
+          live = true;
+          continue;
+        }
+        try {
+          rmSync(join(pending, run), { recursive: true, force: true });
+        } catch {
+          // still held open (on Windows, by an FFmpeg its killed process left running): not yet
+          live = true;
+        }
+      }
+      if (live) continue;
+      if (!this.project.media.some((m) => m.id === id)) {
+        // a later open tries again: a cleanup must never stop a project from opening
+        try {
+          rmSync(pending, { recursive: true, force: true });
+        } catch { /* held open (on Windows, by a scanner or indexer) */ }
+        continue;
+      }
+      interrupted.push(id);
+    }
+    return interrupted;
   }
 
   /**
@@ -668,6 +861,8 @@ export class ProjectStore extends EventEmitter {
     if (asset && facesWanted(undefined) && (asset.kind === 'video' || asset.kind === 'image') && !this.queuedFaces.has(mediaId)) {
       this.queuedFaces.set(mediaId, this.markFacesPending(mediaId));
     }
+    // queued, and not finished until analyze() says so: if the project closes first, the next open queues it again
+    mkdirSync(this.paths.analysisPending(mediaId), { recursive: true });
     const place = { taken: false };
     this.queuedAnalyses.set(mediaId, [...(this.queuedAnalyses.get(mediaId) ?? []), place]);
     return () => {
@@ -683,7 +878,9 @@ export class ProjectStore extends EventEmitter {
       const token = this.queuedFaces.get(mediaId);
       this.queuedFaces.delete(mediaId);
       if (token) void this.endFacesPending(mediaId, token);
-      const why = this.project.media.some((m) => m.id === mediaId) ? 'the project was closed' : 'it was removed from the project';
+      const removed = !this.project.media.some((m) => m.id === mediaId);
+      if (removed) void this.endAnalysisPending(mediaId);
+      const why = removed ? 'it was removed from the project' : 'the project was closed';
       if (this.analyzing.delete(mediaId)) this.emit('analysis', { mediaId, status: 'error', error: `Not analysed: ${why}.` });
     };
   }
@@ -728,7 +925,7 @@ export class ProjectStore extends EventEmitter {
       let faces: Faces | undefined;
       let warning: string | undefined;
       try {
-        faces = await detectFaces(this, asset, this.renderHost);
+        faces = await detectFaces(this, asset, this.renderHost, this.closing.signal);
       } catch (e) {
         // closing the project stops the browser: leave the marker, so the next open finishes the job
         if (this.closed) {
@@ -1014,10 +1211,17 @@ export class ProjectStore extends EventEmitter {
       .map((f) => ({ family: basename(f, extname(f)), file: f }));
   }
 
-  /** Stop watching, and close the project's render pages and faces page (and the browsers once no project uses them). */
-  close() {
-    this.closed = true;
-    void closeRenderSession(this);
+  /**
+   * Stop watching, stop the analyses running in this store, and close the project's render pages and
+   * faces page (and the browsers once no project uses them). The store is closed when this returns;
+   * the promise resolves once the analyses' and face jobs' FFmpeg processes have exited and the pages are closed.
+   */
+  close(): Promise<void> {
+    if (!this.closed) {
+      this.closed = true;
+      this.closing.abort(new Error('The project was closed.'));
+    }
+    const pages = closeRenderSession(this);
     this.watcher?.close();
     this.watcher = null;
     this.cacheWatcher?.close();
@@ -1027,5 +1231,6 @@ export class ProjectStore extends EventEmitter {
     for (const t of this.transcriptTimers.values()) clearTimeout(t);
     this.transcriptTimers.clear();
     this.removeAllListeners();
+    return Promise.allSettled([pages, ...this.runningAnalyses, ...this.faceJobs.values()]).then(() => undefined);
   }
 }

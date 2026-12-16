@@ -170,7 +170,9 @@ async function openProject(dir: string, create?: { name: string }) {
     throw new Error(startStrings(lang()).notProject(dir));
   }
   await stopServer();
+  const t0 = Date.now();
   server = await startServer(dir, create);
+  log(`opened ${dir}: the server process (pid ${server.pid}) was ready after ${Date.now() - t0} ms`);
   addRecent(userData, dir);
   win?.setTitle(`${server.name} · Lynk Motion`);
   await win?.loadURL(server.url);
@@ -458,21 +460,40 @@ function registerIpc() {
   if (TESTING) registerTestIpc();
 }
 
-/** Test only (LYNK_DESKTOP_TEST=1): measure how long this process's event loop is held up. */
+/**
+ * Test only (LYNK_DESKTOP_TEST=1): measure how long this process's event loop is held up, and note each
+ * hold-up of 40 ms or more: when it ended, how long it took and how much CPU this process used in it
+ * (about as much as the hold-up: main was working; much less: it waited for the disk or for the CPU).
+ */
 function registerTestIpc() {
   let h: IntervalHistogram | null = null;
+  let tick: ReturnType<typeof setInterval> | null = null;
+  let stalls: { at: string; ms: number; cpuMs: number }[] = [];
   const ms = (ns: number) => ns / 1e6;
   ipcMain.handle('lynk:test:loop-delay', (e, cmd: unknown) => {
     if (!trusted(e)) return null;
     if (cmd === 'start') {
       h?.disable();
+      if (tick) clearInterval(tick);
       h = monitorEventLoopDelay({ resolution: 10 });
       h.enable();
+      stalls = [];
+      let last = performance.now();
+      let cpu = process.cpuUsage();
+      tick = setInterval(() => {
+        const now = performance.now();
+        const used = process.cpuUsage(cpu);
+        if (now - last >= 40) stalls.push({ at: new Date().toISOString(), ms: Math.round(now - last), cpuMs: Math.round((used.user + used.system) / 1000) });
+        last = now;
+        cpu = process.cpuUsage();
+      }, 5);
       return true;
     }
     if (cmd === 'stop' && h) {
       h.disable();
-      const r = { maxMs: ms(h.max), p99Ms: ms(h.percentile(99)), meanMs: ms(h.mean), count: h.count };
+      if (tick) clearInterval(tick);
+      tick = null;
+      const r = { maxMs: ms(h.max), p99Ms: ms(h.percentile(99)), meanMs: ms(h.mean), count: h.count, stalls };
       h = null;
       return r;
     }

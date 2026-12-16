@@ -22,8 +22,9 @@ describe('renameRetry', () => {
     expect(waits[0]).toBeLessThanOrEqual(5);
     expect(waits.slice(0, 3).reduce((a, b) => a + b)).toBeLessThan(50);
     for (let i = 1; i < waits.length; i++) expect(waits[i]).toBeGreaterThanOrEqual(waits[i - 1]);
-    expect(Math.max(...waits)).toBeLessThanOrEqual(250);
-    expect(waits.reduce((a, b) => a + b)).toBeGreaterThan(3000);
+    expect(Math.max(...waits)).toBeLessThanOrEqual(300);
+    // as long in all as the earlier fixed steps (50, 100, 150, 200, then 250 ms: 4,250 ms)
+    expect(waits.reduce((a, b) => a + b)).toBeGreaterThanOrEqual(4200);
   });
 
   it('does not retry other errors', async () => {

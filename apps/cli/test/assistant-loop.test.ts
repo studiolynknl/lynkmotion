@@ -463,6 +463,17 @@ describe('assistant loop', () => {
     store.close();
   });
 
+  it('a relative export path from the assistant lands in the project\'s exports folder', async () => {
+    const store = await project();
+    await store.apply([textClip(store, 'c_kort', 'Kort')], { source: 'studio' });
+    const provider = scripted([tools(call('export', { preset: 'tiktok', quality: 'small', out: 'mine.mp4', range: { start: 0, end: 0.5 } })), end('Klaar.')]);
+    const events = await collect(runReply({ store, provider, text: 'Exporteer naar mine.mp4', signal: new AbortController().signal }));
+    expect(events.filter((e) => e.type === 'tool')).toEqual([{ type: 'tool', name: 'export', status: 'start' }, { type: 'tool', name: 'export', status: 'done' }]);
+    expect(existsSync(join(store.paths.exports, 'mine.mp4'))).toBe(true);
+    expect(existsSync(join(process.cwd(), 'mine.mp4'))).toBe(false);
+    store.close();
+  }, 120_000);
+
   it('long tools refresh progressAt', async () => {
     const store = await project();
     await store.apply([textClip(store, 'c_lang')], { source: 'studio' });

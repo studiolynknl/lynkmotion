@@ -4,7 +4,7 @@
  * is already open). A tool runs the same shared action either way, so an agent outside the app and the
  * assistant inside it get the same behaviour and the same messages.
  */
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
 import { MAX_ETA_SECONDS, referenceMarkdown } from '@lynkmotion/core';
 import { ProjectStore } from '@lynkmotion/engine';
@@ -90,6 +90,16 @@ async function withHeartbeat<T>(store: ProjectStore, ctx: ToolContext, fn: () =>
   } finally {
     clearInterval(timer);
   }
+}
+
+/**
+ * Where an export goes. A relative path from the assistant is read against the project's exports/
+ * folder (the studio server's working folder means nothing to her); from MCP, against the caller's
+ * working folder as before. An absolute path is used as given.
+ */
+function exportOut(store: ProjectStore, ctx: ToolContext, out: string | undefined): string | undefined {
+  if (!out) return undefined;
+  return ctx.source === 'assistant' && !isAbsolute(out) ? resolve(store.paths.exports, out) : resolve(out);
 }
 
 /** Contact sheet cells narrow enough for the whole sheet to fit `max` px (8 px between and around them). */
@@ -243,7 +253,7 @@ export const TOOLS: ToolDef[] = [
     async run(ctx, a) {
       const s = await ctx.open(a.project);
       const r = await withHeartbeat(s, ctx, () => exportAction(s, {
-        preset: a.preset ?? 'tiktok', quality: a.quality, targetSizeMB: a.targetSizeMB, out: a.out ? resolve(a.out) : undefined, range: a.range, signal: ctx.signal,
+        preset: a.preset ?? 'tiktok', quality: a.quality, targetSizeMB: a.targetSizeMB, out: exportOut(s, ctx, a.out), range: a.range, signal: ctx.signal,
       }, undefined, ctx.host));
       return json({ file: r.file, sizeMB: +(r.size / 1048576).toFixed(2), duration: r.duration, bitrateKbps: r.bitrateKbps, width: r.width, height: r.height, fps: r.fps, preset: r.preset, warnings: r.warnings });
     },

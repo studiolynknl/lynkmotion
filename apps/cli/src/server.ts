@@ -406,6 +406,9 @@ export async function startStudioServer(opts: {
   // face detection loads its page from this server
   store.renderHost = renderHost;
   store.resumeFaces();
+  // media with no finished analysis (the project closed while it ran or waited its turn, or an import
+  // that skipped it): analysed now, so its clips get their filmstrip, waveform, silences and scenes
+  for (const m of store.project.media) if (!store.analysis[m.id]) queueAnalysis(m.id).catch(() => undefined);
   if (opts.currentProjectFile) writeCurrentProject(opts.currentProjectFile, store.dir);
 
   return {

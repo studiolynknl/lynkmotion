@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { ProjectStore, probe } from '../src/index.ts';
@@ -247,6 +247,29 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     expect(childProcesses()).toEqual([]);
     await expect(analysis).rejects.toThrow('The project was closed.');
     expect(s.analyzing.has(media.id)).toBe(false);
+  });
+
+  it('a re-analysis the close stops leaves the finished files as they were', async () => {
+    const s = await ProjectStore.init(tempDir(), { name: 'Opnieuw' });
+    const media = await s.importMedia(longTalkVideo(), { analyze: false });
+    const done = await s.analyze(media.id, { faces: false });
+    const files = [s.paths.proxy(media.id), s.paths.filmstrip(media.id), s.paths.filmstripMeta(media.id), s.paths.waveform(media.id), s.paths.analysis(media.id)];
+    const before = files.map((f) => readFileSync(f));
+    const again = s.analyze(media.id, { faces: false });
+    again.catch(() => undefined);
+    await vi.waitFor(() => expect(childProcesses().filter((p) => /ffmpeg/i.test(p))).toHaveLength(2), { timeout: 20_000, interval: 50 });
+    // let FFmpeg write part of the new proxy
+    await new Promise((r) => setTimeout(r, 500));
+    await s.close();
+    await expect(again).rejects.toThrow('The project was closed.');
+    files.forEach((f, i) => expect(readFileSync(f).equals(before[i]), f).toBe(true));
+    expect((await probe(s.paths.proxy(media.id))).duration).toBeCloseTo(64, 0);
+    const reopened = await ProjectStore.open(s.dir);
+    expect(reopened.analysis[media.id]).toEqual(done);
+    // and no partial files are left beside them
+    for (const d of ['proxies', 'filmstrips', 'waveforms']) expect(readdirSync(join(s.paths.cache, d)).sort(), d).toEqual(files.filter((f) => f.includes(d)).map((f) => basename(f)).sort());
+    expect(existsSync(s.paths.tmp) ? readdirSync(s.paths.tmp) : []).toEqual([]);
+    await reopened.close();
   });
 
   it('closing the project stops the face step\'s FFmpeg and waits for it to exit', async () => {

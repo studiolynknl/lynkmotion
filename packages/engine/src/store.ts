@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { renameRetry, renameRetrySync, renameStats } from './fs-retry.ts';
 import { constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs';
 import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, extname, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import {
   AnalysisSchema, applyOps, createProject, newId, ProgressError, ProgressSchema, ProjectSchema, TranscriptSchema,
   type Analysis, type ApplyResult, type Faces, type MediaAsset, type Op, type OpInput, type Progress, type Project, type Transcript,
@@ -631,10 +631,7 @@ export class ProjectStore extends EventEmitter {
         return this.analysis[mediaId];
       }
       if (this.closed) throw new Error('The project was closed.');
-      const running = analyzeMedia(asset, this.mediaPath(asset), {
-        proxy: this.paths.proxy(mediaId), waveform: this.paths.waveform(mediaId),
-        filmstrip: this.paths.filmstrip(mediaId), filmstripMeta: this.paths.filmstripMeta(mediaId),
-      }, this.closing.signal);
+      const running = this.analyzeIntoCache(asset);
       this.runningAnalyses.add(running);
       const a = await running.finally(() => this.runningAnalyses.delete(running));
       await mkdir(this.paths.analysisDir, { recursive: true });
@@ -655,6 +652,36 @@ export class ProjectStore extends EventEmitter {
       throw e;
     } finally {
       this.analyzing.delete(mediaId);
+    }
+  }
+
+  /**
+   * Run the analysis passes into a folder of their own in .cache/tmp, then move the files into place,
+   * so a run that is stopped (the project closed) or fails never leaves a part-written proxy, filmstrip
+   * or waveform where a finished analysis keeps its files, nor overwrites those of an earlier one.
+   */
+  private async analyzeIntoCache(asset: MediaAsset): Promise<Analysis> {
+    const id = asset.id;
+    const work = join(this.paths.tmp, `analysis-${id}-${newStepId()}`);
+    const files = [
+      { key: 'proxy', temp: join(work, 'proxy.mp4'), final: this.paths.proxy(id) },
+      { key: 'waveform', temp: join(work, 'waveform.json'), final: this.paths.waveform(id) },
+      { key: 'filmstrip', temp: join(work, 'filmstrip.jpg'), final: this.paths.filmstrip(id) },
+      { key: 'filmstripMeta', temp: join(work, 'filmstrip.json'), final: this.paths.filmstripMeta(id) },
+    ] as const;
+    try {
+      await mkdir(work, { recursive: true });
+      const temp = Object.fromEntries(files.map((f) => [f.key, f.temp])) as Record<(typeof files)[number]['key'], string>;
+      const a = await analyzeMedia(asset, this.mediaPath(asset), temp, this.closing.signal);
+      for (const f of files) {
+        if (!existsSync(f.temp)) continue;
+        await mkdir(dirname(f.final), { recursive: true });
+        await renameRetry(f.temp, f.final);
+      }
+      return a;
+    } finally {
+      // the passes have ended (a stopped FFmpeg has exited), so nothing holds these files open
+      await rm(work, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 

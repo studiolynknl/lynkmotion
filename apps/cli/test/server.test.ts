@@ -7,8 +7,8 @@ import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
-import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
-import { chromiumUnder, faceVideo, running, tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
+import { closeRenderers, probe, ProjectStore } from '@lynkmotion/engine';
+import { childProcesses, chromiumUnder, faceVideo, longTalkVideo, running, tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { frameAction } from '../src/actions.ts';
 import { defaultAgentConfig, fifo, startStudioServer } from '../src/server.ts';
 
@@ -402,6 +402,40 @@ describe('studio server', () => {
       await srv.close();
     }
   });
+
+  it('media whose analysis stopped when the project closed is analysed when it opens again', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, {});
+    let srv = await startStudioServer({ dir, port: 0 });
+    let id: string;
+    try {
+      // a 64 s clip: its analysis runs for seconds
+      const [asset] = await srv.importFiles([longTalkVideo()]);
+      id = asset.id;
+      await vi.waitFor(() => expect(childProcesses().filter((p) => /ffmpeg/i.test(p)).length).toBeGreaterThan(0), { timeout: 30_000, interval: 50 });
+      // FFmpeg has written part of the proxy
+      await new Promise((r) => setTimeout(r, 1000));
+    } finally {
+      // she switches project in the middle of it
+      await srv.close();
+    }
+    const paths = srv.store.paths;
+    expect(existsSync(paths.analysis(id))).toBe(false);
+    // nothing half-written is left where a finished analysis keeps its files
+    for (const f of [paths.proxy(id), paths.filmstrip(id), paths.filmstripMeta(id), paths.waveform(id)]) expect(existsSync(f), f).toBe(false);
+    // she switches back
+    srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const state = await (await fetch(`${srv.url}/api/state`)).json() as { analyzing: string[] };
+      expect(state.analyzing).toContain(id);
+      await expect.poll(() => !!srv.store.analysis[id], { timeout: 120_000 }).toBe(true);
+      expect(srv.store.analyzing.has(id)).toBe(false);
+      expect((await probe(paths.proxy(id))).duration).toBeCloseTo(64, 0);
+      for (const f of [paths.filmstrip(id), paths.filmstripMeta(id), paths.waveform(id)]) expect(existsSync(f), f).toBe(true);
+    } finally {
+      await srv.close();
+    }
+  }, 240_000);
 
   it.runIf(process.platform === 'linux')('closing the server closes the render browsers and the faces page of its project', async () => {
     // a clean start: no browser left by an earlier test in this process

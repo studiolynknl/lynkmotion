@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { ProjectStore, probe } from '../src/index.ts';
-import { longTranscriptProject, median, tempDir, testMedia } from './fixtures.ts';
+import { childProcesses, longTalkVideo, longTranscriptProject, median, tempDir, testMedia } from './fixtures.ts';
 
 const ENGINE = resolve(import.meta.dirname, '..', 'src', 'index.ts');
 const REPO = resolve(import.meta.dirname, '..', '..', '..');
@@ -233,6 +233,20 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     const b = await ProjectStore.open(dir);
     expect(b.project.name).toBe('Hand edit');
     expect(b.canUndo).toBe(false);
+  });
+
+  it('closing the project stops its running analysis and waits for its FFmpeg processes to exit', async () => {
+    const s = await ProjectStore.init(tempDir(), { name: 'Dicht' });
+    const media = await s.importMedia(longTalkVideo(), { analyze: false });
+    expect(childProcesses()).toEqual([]);
+    const analysis = s.analyze(media.id, { faces: false });
+    analysis.catch(() => undefined);
+    // the audio and the video pass of a 64 s clip: both run for seconds
+    await vi.waitFor(() => expect(childProcesses().filter((p) => /ffmpeg/i.test(p))).toHaveLength(2), { timeout: 20_000, interval: 50 });
+    await s.close();
+    expect(childProcesses()).toEqual([]);
+    await expect(analysis).rejects.toThrow('The project was closed.');
+    expect(s.analyzing.has(media.id)).toBe(false);
   });
 
   it('does not write anything when a batch fails', async () => {

@@ -130,6 +130,20 @@ export function median(xs: number[]): number {
   return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
 }
 
+/**
+ * The processes this test process started that are still running, as "pid name" (`ps` on Linux and
+ * macOS, CIM on Windows). Only direct children: what this process spawned and did not stop.
+ */
+export function childProcesses(): string[] {
+  if (process.platform === 'win32') {
+    const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+      `Get-CimInstance Win32_Process -Filter "ParentProcessId=${process.pid}" | ForEach-Object { "$($_.ProcessId) $($_.Name)" }`], { encoding: 'utf8' });
+    return out.split(/\r?\n/).filter(Boolean).filter((l) => !/ (powershell|conhost)(\.exe)?$/i.test(l));
+  }
+  return execFileSync('ps', ['-A', '-o', 'pid=,ppid=,comm='], { encoding: 'utf8' }).split('\n').map((l) => l.trim().split(/\s+/))
+    .filter(([, ppid, comm]) => ppid === String(process.pid) && comm && !/(^|\/)ps$/.test(comm)).map(([pid, , comm]) => `${pid} ${comm}`);
+}
+
 /** 1080x1920 30fps 64 s with a 440 Hz tone, the source for the 200-cut playback project. */
 export function longTalkVideo() {
   return cached('long-talk.mp4', (out) => ff(['-f', 'lavfi', '-i', 'testsrc2=size=1080x1920:rate=30:duration=64', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=64',

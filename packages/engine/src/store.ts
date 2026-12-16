@@ -170,6 +170,10 @@ export class ProjectStore extends EventEmitter {
   /** Places in the studio's analysis queue per media id, oldest first; analyze() takes the oldest when it starts. */
   private queuedAnalyses = new Map<string, { taken: boolean }[]>();
   private closed = false;
+  /** Aborted by close(): stops the analyses running in this store, FFmpeg processes and all. */
+  private readonly closing = new AbortController();
+  /** Analyses running now; close() waits for them (and so for their FFmpeg processes) to end. */
+  private readonly runningAnalyses = new Set<Promise<unknown>>();
   /**
    * How long each part of the last edit, undo or redo took, in ms (and the rename retries it needed), so
    * a slow machine's speed test can say where the time went: lock, read (another process's changes),
@@ -626,10 +630,13 @@ export class ProjectStore extends EventEmitter {
         this.emit('analysis', { mediaId, status: 'done' });
         return this.analysis[mediaId];
       }
-      const a = await analyzeMedia(asset, this.mediaPath(asset), {
+      if (this.closed) throw new Error('The project was closed.');
+      const running = analyzeMedia(asset, this.mediaPath(asset), {
         proxy: this.paths.proxy(mediaId), waveform: this.paths.waveform(mediaId),
         filmstrip: this.paths.filmstrip(mediaId), filmstripMeta: this.paths.filmstripMeta(mediaId),
-      });
+      }, this.closing.signal);
+      this.runningAnalyses.add(running);
+      const a = await running.finally(() => this.runningAnalyses.delete(running));
       await mkdir(this.paths.analysisDir, { recursive: true });
       await writeAtomic(this.paths.analysis(mediaId), JSON.stringify(a, null, 2));
       this.analysis[mediaId] = a;
@@ -944,14 +951,22 @@ export class ProjectStore extends EventEmitter {
       .map((f) => ({ family: basename(f, extname(f)), file: f }));
   }
 
-  /** Stop watching, and close the project's render pages and faces page (and the browsers once no project uses them). */
-  close() {
-    this.closed = true;
-    void closeRenderSession(this);
+  /**
+   * Stop watching, stop the analyses running in this store, and close the project's render pages and
+   * faces page (and the browsers once no project uses them). The store is closed when this returns;
+   * the promise resolves once the analyses' FFmpeg processes have exited and the pages are closed.
+   */
+  close(): Promise<void> {
+    if (!this.closed) {
+      this.closed = true;
+      this.closing.abort(new Error('The project was closed.'));
+    }
+    const pages = closeRenderSession(this);
     this.watcher?.close();
     this.watcher = null;
     this.cacheWatcher?.close();
     this.cacheWatcher = null;
     this.removeAllListeners();
+    return Promise.allSettled([pages, ...this.runningAnalyses]).then(() => undefined);
   }
 }

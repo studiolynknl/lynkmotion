@@ -436,7 +436,7 @@ export async function startStudioServer(opts: {
       // the project's render pages, faces page and export browsers close with it
       await closeRenderSession(store);
       routes.dispose();
-      store.close();
+      await store.close();
       const closed = new Promise<void>((r) => server.close(() => r()));
       server.closeAllConnections();
       await closed;

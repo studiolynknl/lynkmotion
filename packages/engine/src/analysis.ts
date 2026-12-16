@@ -3,13 +3,13 @@ import { dirname } from 'node:path';
 import type { Analysis, MediaAsset } from '@lynkmotion/core';
 import { ffmpeg } from './ffmpeg.ts';
 
-export async function measureLoudness(file: string): Promise<Analysis['loudness'] | undefined> {
-  const r = await ffmpeg(['-i', file, '-vn', '-af', 'ebur128=peak=true', '-f', 'null', '-']);
+export async function measureLoudness(file: string, signal?: AbortSignal): Promise<Analysis['loudness'] | undefined> {
+  const r = await ffmpeg(['-i', file, '-vn', '-af', 'ebur128=peak=true', '-f', 'null', '-'], { signal });
   return parseLoudness(r.stderr);
 }
 
-export async function detectSilences(file: string, noiseDb: number, minDur = 0.25, duration = Infinity) {
-  const r = await ffmpeg(['-i', file, '-vn', '-af', `silencedetect=noise=${noiseDb}dB:d=${minDur}`, '-f', 'null', '-']);
+export async function detectSilences(file: string, noiseDb: number, minDur = 0.25, duration = Infinity, signal?: AbortSignal) {
+  const r = await ffmpeg(['-i', file, '-vn', '-af', `silencedetect=noise=${noiseDb}dB:d=${minDur}`, '-f', 'null', '-'], { signal });
   const out: { start: number; end: number }[] = [];
   let start: number | undefined;
   for (const line of r.stderr.split('\n')) {
@@ -25,8 +25,8 @@ export async function detectSilences(file: string, noiseDb: number, minDur = 0.2
   return out;
 }
 
-export async function detectScenes(file: string, threshold = 0.35): Promise<number[]> {
-  const r = await ffmpeg(['-i', file, '-an', '-vf', `scale=320:-2,select='gt(scene,${threshold})',showinfo`, '-f', 'null', '-']);
+export async function detectScenes(file: string, threshold = 0.35, signal?: AbortSignal): Promise<number[]> {
+  const r = await ffmpeg(['-i', file, '-an', '-vf', `scale=320:-2,select='gt(scene,${threshold})',showinfo`, '-f', 'null', '-'], { signal });
   const out: number[] = [];
   for (const m of r.stderr.matchAll(/pts_time:([\d.]+)/g)) out.push(round3(Number(m[1])));
   return out;
@@ -89,9 +89,10 @@ function peaksOf(pcm: Buffer, sampleRate: number, perSecond: number): number[] {
 }
 
 /** Run FFmpeg, handing each stderr line to `onLine` as it arrives (run() keeps only the last megabyte of a long log). */
-function ffmpegLines(args: string[], onLine: (line: string) => void) {
+function ffmpegLines(args: string[], onLine: (line: string) => void, signal?: AbortSignal) {
   let rest = '';
   return ffmpeg(args, {
+    signal,
     onStderr: (chunk) => {
       const lines = (rest + chunk).split(/\r?\n/);
       rest = lines.pop() ?? '';
@@ -169,7 +170,7 @@ function graphOf(chains: { in?: string; filters: string[]; out?: string }[]) {
 type CachePaths = { proxy: string; waveform: string; filmstrip: string; filmstripMeta: string };
 
 /** One decode of the video, split into the proxy (with the sound), scene detection and the filmstrip. */
-async function videoPass(asset: MediaAsset, absPath: string, paths: CachePaths): Promise<number[]> {
+async function videoPass(asset: MediaAsset, absPath: string, paths: CachePaths, signal?: AbortSignal): Promise<number[]> {
   await mkdir(dirname(paths.proxy), { recursive: true });
   await mkdir(dirname(paths.filmstrip), { recursive: true });
   const count = Math.max(1, Math.min(120, Math.ceil(asset.probe.duration)));
@@ -189,11 +190,11 @@ async function videoPass(asset: MediaAsset, absPath: string, paths: CachePaths):
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-g', '15', '-keyint_min', '15', '-sc_threshold', '0',
     '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-movflags', '+faststart', paths.proxy,
     '-map', '[stripv]', '-frames:v', '1', '-q:v', '5', paths.filmstrip,
-  ], (line) => { if (line.includes('pts_time:')) log.push(line); });
+  ], (line) => { if (line.includes('pts_time:')) log.push(line); }, signal);
   let { heartbeat, scenes } = parseSceneLog(log);
   if (!heartbeat) {
     console.warn(`[lynk] ${asset.name}: scene detection gave no readable output in the combined pass; running it separately`);
-    scenes = await detectScenes(absPath);
+    scenes = await detectScenes(absPath, 0.35, signal);
   }
   const { probe } = await import('./probe.ts');
   const p = await probe(paths.filmstrip);
@@ -209,7 +210,7 @@ async function videoPass(asset: MediaAsset, absPath: string, paths: CachePaths):
  * audio turned down to nothing) always finds a silence: without it the log could not be read, and the
  * caller falls back to the separate pass. The same goes for a missing loudness summary.
  */
-async function audioPass(asset: MediaAsset, absPath: string, waveform: string): Promise<Pick<Analysis, 'loudness' | 'silences'>> {
+async function audioPass(asset: MediaAsset, absPath: string, waveform: string, signal?: AbortSignal): Promise<Pick<Analysis, 'loudness' | 'silences'>> {
   const { text, names } = audioGraph();
   const log: string[] = [];
   let summary = '';
@@ -218,18 +219,18 @@ async function audioPass(asset: MediaAsset, absPath: string, waveform: string): 
     // ebur128's summary is its last output: everything from "Summary:" on
     if (line.includes('Summary:')) summary = '';
     if (summary || line.includes('Summary:')) summary += `${line}\n`;
-  });
+  }, signal);
   let loudness = parseLoudness(summary);
   if (!summary) {
     console.warn(`[lynk] ${asset.name}: loudness gave no readable summary in the combined pass; measuring it separately`);
-    loudness = await measureLoudness(absPath);
+    loudness = await measureLoudness(absPath, signal);
   }
   const noise = noiseFor(loudness?.integrated ?? -23);
   const events = parseSilenceLog(log, names);
   let silences: { start: number; end: number }[] = [];
   if (!events.has('canary')) {
     console.warn(`[lynk] ${asset.name}: silence detection gave no readable output in the combined pass; running it separately`);
-    silences = await detectSilences(absPath, noise, 0.25, asset.probe.duration);
+    silences = await detectSilences(absPath, noise, 0.25, asset.probe.duration, signal);
   } else {
     let start: number | undefined;
     for (const e of events.get(noise) ?? []) {
@@ -274,14 +275,17 @@ export function audioGraph(): { text: string; names: Map<string, number | 'canar
  * Full analysis for one media asset: one decode of the video (proxy, scenes, filmstrip) and one of the
  * audio (loudness, silences, waveform), side by side. The filters and their settings are those of the
  * separate passes above, so the results match. Writes the cache files and returns the Analysis record
- * (without faces).
+ * (without faces). `signal` stops it: its FFmpeg processes are killed, and it rejects once they have exited.
  */
-export async function analyzeMedia(asset: MediaAsset, absPath: string, paths: CachePaths): Promise<Analysis> {
+export async function analyzeMedia(asset: MediaAsset, absPath: string, paths: CachePaths, signal?: AbortSignal): Promise<Analysis> {
   const analysis: Analysis = { format: 'lynkmotion.analysis', version: 1, mediaId: asset.id, probe: asset.probe, silences: [], scenes: [] };
   const jobs: Promise<unknown>[] = [];
-  if (asset.probe.hasAudio && asset.kind !== 'image') jobs.push(audioPass(asset, absPath, paths.waveform).then((a) => Object.assign(analysis, a)));
-  if (asset.kind === 'video') jobs.push(videoPass(asset, absPath, paths).then((s) => { analysis.scenes = s; }));
-  await Promise.all(jobs);
+  if (asset.probe.hasAudio && asset.kind !== 'image') jobs.push(audioPass(asset, absPath, paths.waveform, signal).then((a) => Object.assign(analysis, a)));
+  if (asset.kind === 'video') jobs.push(videoPass(asset, absPath, paths, signal).then((s) => { analysis.scenes = s; }));
+  // both passes end before this does (one failing must not leave the other running behind it)
+  const ended = await Promise.allSettled(jobs);
+  const failed = ended.find((r) => r.status === 'rejected');
+  if (failed) throw (failed as PromiseRejectedResult).reason;
   return analysis;
 }
 

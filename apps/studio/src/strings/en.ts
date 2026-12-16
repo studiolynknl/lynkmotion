@@ -185,6 +185,8 @@ export const en = {
   errors: { importFailed: 'Import failed', op: 'Edit rejected', upload: (status: number) => `Upload failed (HTTP ${status})` },
   status: {
     live: 'Claude is working', doneAt: (time: string) => `Claude finished at ${time}`, notStarted: 'Not started yet',
+    /** The in-app assistant's work, under the provider's name. */
+    liveBy: (name: string) => `${name} is working`, doneAtBy: (name: string, time: string) => `${name} finished at ${time}`,
   },
   stage: {
     start: {
@@ -229,6 +231,7 @@ export const en = {
     mixed: 'Something else changed while this ran',
     undoFailed: 'This could not be undone. Use undo in the top bar.',
     stopped: 'Stopped',
+    editTitle: (name: string) => `${name} is editing your video`,
     planStopped: (name: string, n: number, total: number) => `${name} stopped at step ${n} of ${total}`,
     footer: (name: string) => `The editor appears when ${name} is done.`,
     suggestions: 'Ideas',

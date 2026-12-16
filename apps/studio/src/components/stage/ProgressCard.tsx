@@ -15,14 +15,16 @@ import { Icon } from '../Icon.tsx';
  * percentage, and the steps; the reply above it says who is working. `inChat.name` names the provider
  * where the plan stopped.
  */
-export function ProgressCard({ progress, finished = false, stoppedAt = null, inChat }: {
+export function ProgressCard({ progress, finished = false, stoppedAt = null, inChat, by }: {
   progress: Progress | null;
   finished?: boolean;
   stoppedAt?: { step: number; total: number } | null;
   inChat?: { name: string };
+  /** The in-app assistant's plan with the chat closed: the card names its provider instead of Claude. */
+  by?: string;
 }) {
   const s = useStrings();
-  const w = s.stage.working;
+  const w = by ? { ...s.stage.working, title: s.chat.editTitle(by), stopped: (n: number, total: number) => s.chat.planStopped(by, n, total) } : s.stage.working;
   const v = progressView(w, progress, { finished, stoppedAt });
   if (inChat && progress) return <PlanCard progress={progress} v={{ ...v, sub: stoppedAt ? s.chat.planStopped(inChat.name, stoppedAt.step, stoppedAt.total) : v.sub }} />;
   return (

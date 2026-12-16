@@ -21,6 +21,8 @@ export interface StatusInput {
   replying?: boolean;
   /** The newest agent edit came from the in-app assistant; once its reply ended, that edit does not keep the line live. */
   lastEditByAssistant?: boolean;
+  /** Who works on the working stage: the in-app assistant (her chat) or another agent. */
+  workingBy?: 'assistant' | 'agent' | null;
 }
 
 /**
@@ -46,4 +48,26 @@ export function statusOf(input: StatusInput): Status {
   if (!doneSinceEdit && !replyEnded && i.lastAgentEditAt !== null && i.now - i.lastAgentEditAt < EDIT_WINDOW_MS) return { kind: 'live' };
   const last = Math.max(i.lastAgentEditAt ?? -Infinity, finished ?? -Infinity);
   return Number.isFinite(last) ? { kind: 'doneAt', at: last } : { kind: 'notStarted' };
+}
+
+/**
+ * Whose work the status is about: the in-app assistant's (the line then carries the provider's name) or
+ * another agent's (the round-2 text, which says Claude).
+ */
+export function statusBy(i: StatusInput, st: Status): 'assistant' | 'agent' {
+  const planByAssistant = i.progress?.source === 'assistant';
+  switch (st.kind) {
+    case 'live':
+      if (i.replying) return 'assistant';
+      if (i.stage === 'working') return i.workingBy === 'assistant' ? 'assistant' : 'agent';
+      if (i.progress && !i.progress.done) return planByAssistant ? 'assistant' : 'agent';
+      return i.lastEditByAssistant ? 'assistant' : 'agent';
+    case 'stopped':
+      return planByAssistant ? 'assistant' : 'agent';
+    case 'doneAt':
+      // the newest of the last edit and the finished plan
+      return st.at === i.lastAgentEditAt ? (i.lastEditByAssistant ? 'assistant' : 'agent') : planByAssistant ? 'assistant' : 'agent';
+    default:
+      return 'agent';
+  }
 }

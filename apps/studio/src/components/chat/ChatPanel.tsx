@@ -20,7 +20,12 @@ const STICK_PX = 48;
  * While a reply runs the composer is off and a round stop button stops it; its edits stay. In the editor
  * the send button is white: Exporteren is the editor's one lime action.
  */
-export function ChatPanel({ mode, onClose }: { mode: 'working' | 'editing'; onClose(): void }) {
+export function ChatPanel({ mode, onClose, leaving = false }: {
+  mode: 'working' | 'editing';
+  onClose(): void;
+  /** The working stage's panel during the handover: the editor's panel is there already, so this one is hidden from assistive tech and focus. */
+  leaving?: boolean;
+}) {
   const s = useStrings();
   const chat = useStudio((x) => x.chat);
   const progress = useStudio((x) => x.progress);
@@ -77,11 +82,12 @@ export function ChatPanel({ mode, onClose }: { mode: 'working' | 'editing'; onCl
     <aside
       className={`chat-panel glass is-${mode} ${floating ? 'is-floating' : ''}`} aria-label={s.chat.label(name)} data-testid="chat-panel"
       data-floating={floating} {...(mode === 'editing' ? { 'data-panel': 'chat' } : { 'data-handover': 'card' })}
+      {...(leaving ? { inert: true, 'aria-hidden': true } : {})}
     >
       <header className="chat-head">
         <div className="chat-head-text">
-          <h2 className="chat-title" data-testid="chat-title">{name}</h2>
-          <p className="chat-subtitle" data-testid="chat-subtitle">{mode === 'working' ? s.chat.working : s.chat.editing}</p>
+          <h2 className="chat-title t-heading" data-testid="chat-title">{name}</h2>
+          <p className="chat-subtitle t-caption" data-testid="chat-subtitle">{mode === 'working' ? s.chat.working : s.chat.editing}</p>
         </div>
         <button type="button" className="icon-btn chat-close" onClick={onClose} aria-label={s.chat.close} title={s.chat.close}>
           <Icon name="close" size={18} />

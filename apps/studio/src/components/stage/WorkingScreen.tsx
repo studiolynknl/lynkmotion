@@ -96,8 +96,8 @@ export function WorkingScreen({ handover = false }: { handover?: boolean }) {
       <div className="working-layout" ref={layoutRef}>
         <div className="working-slot" ref={slotRef} aria-hidden />
         {withChat
-          ? <ChatPanel mode="working" onClose={() => setChatOpen(false)} />
-          : <ProgressCard progress={progress} finished={handover && !stoppedAt} stoppedAt={handover ? stoppedAt : null} />}
+          ? <ChatPanel mode="working" onClose={() => setChatOpen(false)} leaving={handover} />
+          : <ProgressCard progress={progress} finished={handover && !stoppedAt} stoppedAt={handover ? stoppedAt : null} by={byAssistant ? name : undefined} />}
       </div>
       <div className="working-foot" data-handover="footer">
         <p className="t-label">{byAssistant ? s.chat.footer(name) : s.stage.working.footer}</p>

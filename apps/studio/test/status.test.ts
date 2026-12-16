@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Progress } from '@lynkmotion/core';
-import { statusOf } from '../src/lib/status.ts';
+import { statusBy, statusOf } from '../src/lib/status.ts';
 
 const plan = (done = false): Progress => ({ steps: ['a', 'b', 'c'], current: done ? 3 : 1, done, source: 'cli' });
 const base = { stage: 'editing' as const, lastAgentEditAt: null, progress: null, progressAt: null, stoppedAt: null, now: 1_000_000 };
@@ -26,6 +26,23 @@ describe('status line', () => {
     expect(statusOf({ ...base, lastAgentEditAt: base.now - 2000, lastEditByAssistant: true, replying: false })).toEqual({ kind: 'doneAt', at: base.now - 2000 });
     // another agent's edit still does
     expect(statusOf({ ...base, lastAgentEditAt: base.now - 2000, lastEditByAssistant: false, replying: false })).toEqual({ kind: 'live' });
+  });
+
+  it('names the in-app assistant\'s work after its provider, and another agent\'s as before', () => {
+    const mine = (o: Record<string, unknown>) => { const i = { ...base, ...o }; return statusBy(i, statusOf(i)); };
+    const assistantPlan = (done = false): Progress => ({ ...plan(done), source: 'assistant' });
+    expect(mine({ stage: 'working', workingBy: 'assistant' })).toBe('assistant');
+    expect(mine({ stage: 'working', workingBy: 'agent' })).toBe('agent');
+    expect(mine({ replying: true })).toBe('assistant');
+    expect(mine({ progress: assistantPlan(), progressAt: base.now - 5000 })).toBe('assistant');
+    expect(mine({ progress: plan(), progressAt: base.now - 5000 })).toBe('agent');
+    expect(mine({ stoppedAt: { step: 2, total: 3 }, progress: { ...assistantPlan(), stopped: true } })).toBe('assistant');
+    // done: whoever did the last thing
+    expect(mine({ lastAgentEditAt: base.now - 60_000, lastEditByAssistant: true })).toBe('assistant');
+    expect(mine({ lastAgentEditAt: base.now - 60_000, lastEditByAssistant: false })).toBe('agent');
+    expect(mine({ lastAgentEditAt: base.now - 90_000, progress: assistantPlan(true), progressAt: base.now - 60_000 })).toBe('assistant');
+    expect(mine({ lastAgentEditAt: base.now - 60_000, lastEditByAssistant: true, progress: plan(true), progressAt: base.now - 90_000 })).toBe('assistant');
+    expect(mine({})).toBe('agent');
   });
 
   it('says where Claude stopped', () => {

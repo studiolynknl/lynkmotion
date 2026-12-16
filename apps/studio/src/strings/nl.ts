@@ -184,6 +184,8 @@ export const nl: Strings = {
   errors: { importFailed: 'Importeren mislukt', op: 'Aanpassing geweigerd', upload: (status: number) => `Uploaden mislukt (HTTP ${status})` },
   status: {
     live: 'Claude is bezig', doneAt: (time: string) => `Claude was klaar om ${time}`, notStarted: 'Nog niet begonnen',
+    /** The in-app assistant's work, under the provider's name. */
+    liveBy: (name: string) => `${name} is bezig`, doneAtBy: (name: string, time: string) => `${name} was klaar om ${time}`,
   },
   stage: {
     start: {
@@ -228,6 +230,7 @@ export const nl: Strings = {
     mixed: 'Er is ondertussen ook iets anders veranderd',
     undoFailed: 'Dit kon niet ongedaan worden gemaakt. Gebruik de knop bovenin.',
     stopped: 'Gestopt',
+    editTitle: (name: string) => `${name} bewerkt je video`,
     planStopped: (name: string, n: number, total: number) => `${name} is gestopt bij stap ${n} van ${total}`,
     footer: (name: string) => `De editor verschijnt als ${name} klaar is.`,
     suggestions: 'Ideeën',

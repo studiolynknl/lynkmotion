@@ -19,7 +19,7 @@ export function Message({ m, plan }: { m: ChatMessage; plan: Progress | null }) 
     return (
       <div className="chat-msg is-user">
         <span className="ui-offscreen">{s.chat.you}</span>
-        <p className="chat-bubble" data-testid="chat-message-user">{m.text}</p>
+        <p className="chat-bubble t-body-sm" data-testid="chat-message-user">{m.text}</p>
       </div>
     );
   }
@@ -33,11 +33,11 @@ function Reply({ reply, plan }: { reply: ChatReply; plan: Progress | null }) {
   const shown = plan ? replyPlan(reply, plan) : null;
   return (
     <div className="chat-msg is-reply" data-testid="chat-reply">
-      <span className="chat-speaker" data-testid="chat-speaker">{name}</span>
-      {paragraphs.map((p, i) => <p key={i} className="chat-text">{p}</p>)}
-      {reply.pending && !paragraphs.length && !plan && <p className="chat-note">{s.chat.thinking(name)}</p>}
+      <span className="chat-speaker t-caption" data-testid="chat-speaker">{name}</span>
+      {paragraphs.map((p, i) => <p key={i} className="chat-text t-body-sm">{p}</p>)}
+      {reply.pending && !paragraphs.length && !plan && <p className="chat-note t-label">{s.chat.thinking(name)}</p>}
       {plan && shown && <ProgressCard progress={plan} finished={shown.finished} stoppedAt={shown.stoppedAt} inChat={{ name }} />}
-      {reply.error ? <ReplyError reply={reply} name={name} /> : reply.stopped && <p className="chat-note" data-testid="chat-stopped">{s.chat.stopped}</p>}
+      {reply.error ? <ReplyError reply={reply} name={name} /> : reply.stopped && <p className="chat-note t-label" data-testid="chat-stopped">{s.chat.stopped}</p>}
       <Undo reply={reply} />
     </div>
   );
@@ -53,11 +53,11 @@ function ReplyError({ reply, name }: { reply: ChatReply; name: string }) {
     settingsReason: { kind: code === 'missing' ? 'needKey' : 'keyProblem', provider: reply.provider },
   });
   return (
-    <div className="chat-error" data-testid="chat-error">
+    <div className="chat-error t-body-sm" data-testid="chat-error">
       <Icon name="alert" size={18} />
       <p>
         {s.chat.errors[code](name)}
-        {key && <> <button type="button" className="link-btn chat-error-link" onClick={openSettings}>{s.chat.openSettings}</button></>}
+        {key && <> <button type="button" className="link-btn chat-error-link t-body-sm" onClick={openSettings}>{s.chat.openSettings}</button></>}
       </p>
     </div>
   );
@@ -72,7 +72,7 @@ function Undo({ reply }: { reply: ChatReply }) {
   const [failed, setFailed] = useState(false);
   const state = replyUndo(reply, revision);
   if (state === 'none') return null;
-  if (state === 'undone') return <p className="chat-note chat-undone" data-testid="chat-undone"><Icon name="check" size={16} />{s.chat.undone}</p>;
+  if (state === 'undone') return <p className="chat-note chat-undone t-label" data-testid="chat-undone"><Icon name="check" size={16} />{s.chat.undone}</p>;
   const reason = state === 'later' ? s.chat.later : state === 'mixed' ? s.chat.mixed : failed ? s.chat.undoFailed : null;
   const reasonId = `undo-reason-${reply.replyId}`;
   const undo = async () => {
@@ -86,12 +86,12 @@ function Undo({ reply }: { reply: ChatReply }) {
   return (
     <div className="chat-undo">
       <button
-        type="button" className="chat-undo-btn" onClick={() => void undo()} disabled={state !== 'ready' || busy}
+        type="button" className="chat-undo-btn t-label" onClick={() => void undo()} disabled={state !== 'ready' || busy}
         aria-describedby={reason ? reasonId : undefined} aria-busy={busy || undefined}
       >
         <Icon name="undo" size={18} />{busy ? s.chat.undoing : s.chat.undo}
       </button>
-      {reason && <p className="chat-note" id={reasonId} data-testid="chat-undo-reason">{reason}</p>}
+      {reason && <p className="chat-note t-label" id={reasonId} data-testid="chat-undo-reason">{reason}</p>}
     </div>
   );
 }

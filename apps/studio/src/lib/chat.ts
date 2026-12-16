@@ -40,8 +40,8 @@ export function replyUndo(reply: ChatReply, revision: number | null): ReplyUndo 
   return revision === reply.revisionAfter ? 'ready' : 'later';
 }
 
-/** Whether the chat should end in suggestions: after a reply that has finished, and none runs. */
+/** Whether the chat should end in suggestions: after a reply that has finished without an error, and none runs. */
 export function showSuggestions(chat: readonly ChatMessage[]): boolean {
   const last = chat.at(-1);
-  return !!last && last.role === 'assistant' && !last.pending;
+  return !!last && last.role === 'assistant' && !last.pending && !last.error;
 }

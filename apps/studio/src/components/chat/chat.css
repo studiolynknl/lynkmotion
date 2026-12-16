@@ -40,13 +40,13 @@
   padding: var(--space-4) var(--space-3) var(--space-3) var(--space-5); border-bottom: 1px solid var(--fill-subtle);
 }
 .chat-head-text { min-width: 0; }
-.chat-title { margin: 0; font-size: 15px; line-height: 20px; font-weight: 600; }
-.chat-subtitle { margin: 0; font-size: 12px; line-height: 16px; color: var(--text-dim-glass); }
+.chat-title { margin: 0; }
+.chat-subtitle { margin: 0; color: var(--text-dim-glass); }
 .chat-log {
   flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--fill-strong) transparent;
   padding: var(--space-4) var(--space-5);
 }
-.chat-log:focus-visible { outline-offset: -2px; }
+.chat-log:focus-visible { outline-offset: calc(var(--space-1) / -2); }
 /* the conversation sits at the bottom of the log while it is short, as a chat does */
 .chat-log-inner { min-height: 100%; display: flex; flex-direction: column; justify-content: flex-end; gap: var(--space-4); }
 .chat-msg { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
@@ -54,19 +54,19 @@
 .chat-msg.is-user { align-self: flex-end; max-width: 82%; }
 .chat-bubble {
   padding: var(--space-2) var(--space-3); border-radius: var(--radius-lg) var(--radius-lg) var(--space-1) var(--radius-lg);
-  background: var(--fill-selected); font-size: 14px; line-height: 20px; overflow-wrap: anywhere; white-space: pre-wrap;
+  background: var(--fill-selected); overflow-wrap: anywhere; white-space: pre-wrap;
 }
 .chat-msg.is-reply { align-self: stretch; max-width: 100%; }
-.chat-speaker { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--text-dim-glass); }
-.chat-text { font-size: 14px; line-height: 21px; overflow-wrap: anywhere; white-space: pre-wrap; }
-.chat-note { display: inline-flex; align-items: center; gap: var(--space-1); font-size: 13px; line-height: 18px; color: var(--text-dim-glass); }
-.chat-error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: 14px; line-height: 21px; color: var(--text); }
-.chat-error > svg { flex: none; margin-top: 2px; color: var(--warn); }
-.chat-error-link { height: auto; min-height: var(--target-sm); padding: 0 var(--space-1); font-size: 14px; }
-.chat-undo { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.chat-speaker { font-weight: 600; color: var(--text-dim-glass); }
+.chat-text { overflow-wrap: anywhere; white-space: pre-wrap; }
+.chat-note { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-dim-glass); }
+.chat-error { display: flex; align-items: flex-start; gap: var(--space-2); color: var(--text); }
+.chat-error > svg { flex: none; margin-top: calc(var(--space-1) / 2); color: var(--warn); }
+.chat-error-link { height: auto; min-height: var(--target-sm); padding: 0 var(--space-1); }
+.chat-undo { display: flex; flex-direction: column; align-items: flex-start; gap: calc(var(--space-1) / 2); }
 .chat-undo-btn {
   display: inline-flex; align-items: center; gap: var(--space-2); height: var(--target-sm); padding: 0 var(--space-2);
-  border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-dim-glass); font-size: 13px; font-weight: 500;
+  border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-dim-glass);
   transition: background var(--duration-fast), color var(--duration-fast);
 }
 .chat-undo-btn:hover:not(:disabled) { background: var(--fill-subtle); color: var(--text); }
@@ -85,10 +85,9 @@
 }
 .chat-chip:hover { background: var(--fill-subtle); color: var(--text); }
 .chat-panel .composer { padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); }
-.chat-panel .composer-input { font-size: 14px; line-height: 21px; }
 
 /* R3-03: beside her video while the assistant works */
-.chat-panel.is-working { flex: none; width: 420px; height: min(700px, 100%); border-radius: var(--radius-lg); }
+.chat-panel.is-working { flex: none; width: var(--chat-working-width); height: min(var(--chat-working-height), 100%); border-radius: var(--radius-lg); }
 .working .chat-panel { pointer-events: auto; }
 .working.is-leaving .chat-panel { pointer-events: none; }
 

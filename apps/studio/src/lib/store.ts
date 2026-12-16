@@ -313,14 +313,35 @@ export async function loadChat(): Promise<void> {
   useStudio.setState({ chat: log.messages, chatProvider: log.provider });
 }
 
+let chatFetch: Promise<void> | null = null;
+let chatFetchAgain = false;
+
+/**
+ * Fetch the conversation, once at a time: asked again while a fetch runs, it fetches once more after it
+ * (an event that came meanwhile may be newer than what that fetch got), not once per ask.
+ */
+function refreshChat() {
+  if (chatFetch) {
+    chatFetchAgain = true;
+    return;
+  }
+  chatFetch = loadChat().finally(() => {
+    chatFetch = null;
+    if (!chatFetchAgain) return;
+    chatFetchAgain = false;
+    refreshChat();
+  });
+}
+
 /** One event of the running reply, into the reply it belongs to. */
 function followReply(ev: ChatEvent) {
   const chat = useStudio.getState().chat;
   let i = ev.type === 'done' ? chat.findLastIndex((m) => m.role === 'assistant' && m.replyId === ev.replyId) : -1;
   if (i < 0) i = chat.findLastIndex((m) => m.role === 'assistant' && m.pending === true);
   if (i < 0) {
-    // a reply this window did not start (another window sent it): fetch the conversation
-    void loadChat();
+    // a reply this window did not start (another window sent it): fetch the conversation, whose stored
+    // reply the next events then follow
+    refreshChat();
     return;
   }
   const r = chat[i] as ChatReply;
@@ -353,6 +374,12 @@ function followReply(ev: ChatEvent) {
   if (next !== r) useStudio.setState({ chat: chat.map((m, j) => (j === i ? next : m)) });
 }
 
+/**
+ * Whether the assistant starting work may open the chat. Not when a reload finds its reply running and she
+ * had chosen open or closed in this project: her stored choice wins.
+ */
+let openChatOnWork = true;
+
 /** Re-derive the journey stage from the current store state. */
 export function evaluateStage(now = Date.now()) {
   const s = useStudio.getState();
@@ -381,7 +408,8 @@ export function evaluateStage(now = Date.now()) {
   }
   if (r.stage !== s.stage || !same || workingBy !== s.workingBy) useStudio.setState({ stage: r.stage, stoppedAt, workingBy });
   // the assistant's work shows in the chat, so the editor it hands over to has the chat open
-  if (workingBy === 'assistant' && s.workingBy !== 'assistant') s.setChatOpen(true);
+  if (workingBy === 'assistant' && s.workingBy !== 'assistant' && openChatOnWork) s.setChatOpen(true);
+  openChatOnWork = true;
 }
 
 /** Forget the journey so a remount (StrictMode, HMR) starts clean. */
@@ -389,6 +417,8 @@ export function resetJourney() {
   evaluated = false;
   finishedReply = null;
   chatSeq++;
+  chatFetchAgain = false;
+  openChatOnWork = true;
   useStudio.setState({ openedAt: null, skipped: false, stage: 'waiting', stoppedAt: null, progress: null, progressAt: null, chatRunning: false, chat: [], chatDraft: '', workingBy: null });
 }
 
@@ -460,8 +490,10 @@ export function onEvent(e: ServerEvent) {
       });
       if (e.testHooks) exposeTestHooks();
       settleRevisions();
+      // a reply already running when the page (re)connects: the panel stays as she left it
+      openChatOnWork = typeof e.ui?.chatOpen !== 'boolean';
       // the conversation as stored: also what happened while the socket was away
-      void loadChat();
+      refreshChat();
       // after a reload, follow an export that is still running (so a second one is not started by mistake)
       const running = e.jobs.find((j) => j.status === 'running');
       if (running && !useStudio.getState().exportJob) useStudio.setState({ exportJob: running.id });

@@ -83,6 +83,8 @@
   --inspector-width: 320px;
   --chat-width: 360px;
   --chat-width-narrow: 320px;
+  --chat-working-width: 420px;
+  --chat-working-height: 700px;
   --track-height: 36px;
   --track-header-width: 132px;
   /* blur */

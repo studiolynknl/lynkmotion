@@ -46,6 +46,8 @@ describe('chat: the plan, the undo and the suggestions of a reply', () => {
     expect(showSuggestions([{ role: 'user', text: 'a', at: 0 }])).toBe(false);
     expect(showSuggestions([reply({ pending: true })])).toBe(false);
     expect(showSuggestions([reply()])).toBe(true);
+    // after an error the suggestions make no sense ("Andere muziek" under "Claude heeft eerst je sleutel nodig")
+    expect(showSuggestions([reply({ error: 'missing', changed: false })])).toBe(false);
   });
 });
 
@@ -109,6 +111,51 @@ describe('store: the chat', () => {
     expect(useStudio.getState()).toMatchObject({ stage: 'working', workingBy: 'agent', chatOpen: false });
     evaluateStage();
     expect(useStudio.getState().chatOpen).toBe(false);
+  });
+
+  it('a reload while a reply runs keeps the chat as she left it: closed stays closed', () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    hello({ chatRunning: true, ui: { chatOpen: false } });
+    expect(useStudio.getState()).toMatchObject({ stage: 'working', workingBy: 'assistant', chatOpen: false });
+    evaluateStage();
+    expect(useStudio.getState().chatOpen).toBe(false);
+    expect(fetch.mock.calls.some((c) => (c as unknown as [string])[0] === '/api/ui')).toBe(false);
+  });
+
+  it('a reply started in another window is fetched once, then followed from its events', async () => {
+    hello();
+    await new Promise((r) => setTimeout(r, 0));
+    const log = { running: true, provider: 'claude', messages: [{ role: 'user', text: 'Maak een Reel', at: 0 }, reply({ replyId: 'r_5', text: 'Leuk!', pending: true, changed: false })] };
+    const fetch = vi.fn(async (url: string) => new Response(JSON.stringify(url === '/api/chat' ? log : { ok: true }), { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    const gets = () => fetch.mock.calls.filter((c) => (c as unknown as [string])[0] === '/api/chat').length;
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+    onEvent({ type: 'chat', event: { type: 'text', delta: 'Leuk!' } });
+    await settle();
+    expect(gets()).toBe(1);
+    onEvent({ type: 'chat', event: { type: 'tool', name: 'report_progress', status: 'start' } });
+    onEvent({ type: 'chat', event: { type: 'tool', name: 'report_progress', status: 'done' } });
+    onEvent({ type: 'chat', event: { type: 'progress' } });
+    onEvent({ type: 'chat', event: { type: 'text', delta: 'Dit ga ik doen:' } });
+    onEvent({ type: 'chat', event: { type: 'tool', name: 'apply_ops', status: 'done' } });
+    onEvent({ type: 'chat', event: { type: 'text', delta: 'Klaar.' } });
+    onEvent({ type: 'chat', event: { type: 'done', replyId: 'r_5', revisionBefore: 1, revisionAfter: 3, changed: true } });
+    await settle();
+    expect(gets()).toBe(1);
+    expect(useStudio.getState().chat[1]).toMatchObject({ replyId: 'r_5', text: 'Leuk!\n\nDit ga ik doen:\n\nKlaar.', plan: true, changed: true });
+  });
+
+  it('events that come while the conversation is being fetched cost one more fetch, not one each', async () => {
+    hello();
+    await new Promise((r) => setTimeout(r, 0));
+    const log = { running: true, provider: 'claude', messages: [{ role: 'user', text: 'Maak een Reel', at: 0 }, reply({ replyId: 'r_6', pending: true, changed: false })] };
+    const fetch = vi.fn(async (url: string) => new Response(JSON.stringify(url === '/api/chat' ? log : { ok: true }), { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    for (let i = 0; i < 6; i++) onEvent({ type: 'chat', event: { type: 'text', delta: `stuk ${i}` } });
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetch.mock.calls.filter((c) => (c as unknown as [string])[0] === '/api/chat').length).toBe(2);
   });
 
   it('the panel opens as she left it in this project', () => {

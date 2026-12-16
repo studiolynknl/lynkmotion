@@ -1832,6 +1832,11 @@ describe('chat panel (e2e)', () => {
     sse: { id, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 5 } },
   });
   const said = (id: string, text: string, stop = 'end_turn') => message(id, [{ type: 'text', text }], stop);
+  /** An OpenAI Responses API answer, for ChatGPT. */
+  const gpt = (output: unknown[]): Reply => ({
+    status: 200,
+    json: { id: 'resp_1', object: 'response', created_at: 1, model: 'gpt', status: 'completed', incomplete_details: null, error: null, output, parallel_tool_calls: true, tool_choice: 'auto', tools: [] },
+  });
 
   /**
    * A project, a fake provider and a studio server whose assistant it answers. With `clips` (the default)
@@ -1952,6 +1957,16 @@ describe('chat panel (e2e)', () => {
       expect(Math.abs((video.y + video.height / 2) - (panel.y + panel.height / 2))).toBeLessThan(60);
       expect(await p.isVisible('[data-testid=tool-rail]')).toBe(false);
       expect(await p.isVisible('[data-testid=timeline]')).toBe(false);
+      // Toch zelf bewerken: the editor opens with the chat open, and the reply goes on
+      await p.getByRole('button', { name: 'Toch zelf bewerken' }).click();
+      await expect.poll(() => stageOf(p), { timeout: 5_000 }).toBe('editing');
+      const editing = p.locator('.workspace [data-testid=chat-panel]');
+      await editing.waitFor({ state: 'visible', timeout: 5_000 });
+      expect(await editing.locator('[data-testid=chat-stop]').isVisible()).toBe(true);
+      expect((await chatLog(cp.srv.url)).running).toBe(true);
+      expect(await editing.locator('[data-testid=chat-reply] [data-testid=progress-card]').isVisible()).toBe(true);
+      expect(await editing.locator('[data-testid=chat-reply] [data-testid=progress-card]').textContent()).toContain('Stap 3 van 6');
+      expect(await p.textContent('[data-testid=activity]')).toBe('Claude is bezig');
     } finally {
       await p.close();
       await cp.close();
@@ -1979,6 +1994,20 @@ describe('chat panel (e2e)', () => {
       const working = p.locator('[data-testid=working-screen] [data-testid=chat-panel]');
       await working.locator('[data-testid=progress-card]').waitFor({ timeout: 10_000 });
       await expect.poll(() => cp.srv.store.project.tracks[0].clips.length, { timeout: 10_000 }).toBe(1);
+      // during the handover both panels are there for a moment: only the editor's is exposed
+      await p.evaluate(() => {
+        const w = window as unknown as { handoverSamples: { panels: number; logs: number; fields: number }[] };
+        w.handoverSamples = [];
+        const exposed = (sel: string) => [...document.querySelectorAll(sel)].filter((el) => !el.closest('[aria-hidden=true], [inert]')).length;
+        const tick = () => {
+          const stage = document.querySelector('.app')?.getAttribute('data-stage');
+          if (stage === 'handover') {
+            w.handoverSamples.push({ panels: document.querySelectorAll('[data-testid=chat-panel]').length, logs: exposed('[role=log]'), fields: exposed('textarea[aria-label="Bericht aan Claude"]') });
+          }
+          if (stage !== 'editing') requestAnimationFrame(tick);
+        };
+        tick();
+      });
       await working.getByRole('button', { name: 'Stoppen' }).click();
       // the reply ends as stopped and its edit stays
       await expect.poll(async () => (await chatLog(cp.srv.url)).running, { timeout: 10_000 }).toBe(false);
@@ -1993,6 +2022,10 @@ describe('chat panel (e2e)', () => {
       await chat.waitFor();
       expect(await p.getAttribute('[data-testid=rail-chat]', 'aria-pressed')).toBe('true');
       expect(await chat.locator('[data-testid=chat-subtitle]').textContent()).toBe('Vraag wat je wilt aanpassen');
+      const samples = await p.evaluate(() => (window as unknown as { handoverSamples: { panels: number; logs: number; fields: number }[] }).handoverSamples);
+      expect(samples.some((x) => x.panels === 2)).toBe(true);
+      for (const x of samples) expect(x).toMatchObject({ logs: 1, fields: 1 });
+      expect(await p.getByRole('log').count()).toBe(1);
       const reply = chat.locator('[data-testid=chat-reply]').last();
       expect(await reply.locator('[data-testid=chat-stopped]').textContent()).toBe('Gestopt');
       // its plan ends as stopped, not as done
@@ -2081,9 +2114,49 @@ describe('chat panel (e2e)', () => {
       expect(await chat.locator('[data-testid=chat-title]').textContent()).toBe('ChatGPT');
       const field = chat.getByRole('textbox', { name: 'Bericht aan ChatGPT' });
       expect(await field.getAttribute('placeholder')).toBe('Vraag ChatGPT iets…');
+
+      // a reply in the editor: the status line names ChatGPT while it runs and once it is done
+      cp.fake.queue(
+        gpt([{ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'apply_ops', arguments: JSON.stringify({ ops: [{ op: 'clip.update', id: 'c_title', set: { style: { fontSize: 96 } } }] }), status: 'completed' }]),
+        { hold: true },
+      );
+      await send(p, 'Maak de titel iets groter', 'ChatGPT');
+      await expect.poll(() => titleSize(cp.srv), { timeout: 10_000 }).toBe(96);
+      expect(await p.textContent('[data-testid=activity]')).toBe('ChatGPT is bezig');
+      expect(await chat.locator('[data-testid=chat-composer]').textContent()).toContain('ChatGPT is bezig. Je kunt ondertussen meekijken.');
+      await chat.getByRole('button', { name: 'Stoppen' }).click();
+      await expect.poll(() => p.textContent('[data-testid=activity]'), { timeout: 10_000 }).toMatch(/^ChatGPT was klaar om \d\d:\d\d$/);
     } finally {
       await p.close();
       await cp.close();
+    }
+
+    // on the working stage, with the chat closed: the progress card and the status line name ChatGPT too
+    const wp = await chatProject('ChatGPT werkt', { provider: 'chatgpt', clips: false });
+    const q = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await q.goto(wp.srv.url);
+      await q.locator('[data-testid=start-screen]').waitFor();
+      await expect.poll(() => wp.fake.seen.some((x) => x.path.includes('/models'))).toBe(true);
+      wp.fake.queue(
+        gpt([{ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'report_progress', arguments: JSON.stringify({ steps: ['Beelden bekeken', 'Stiltes weggeknipt'], current: 0 }), status: 'completed' }]),
+        { hold: true },
+      );
+      await q.getByRole('textbox', { name: 'Bericht aan ChatGPT' }).fill('Maak een Reel');
+      await q.getByRole('button', { name: 'Beginnen', exact: true }).click();
+      const chat = q.locator('[data-testid=working-screen] [data-testid=chat-panel]');
+      await chat.locator('[data-testid=progress-card]').waitFor({ timeout: 10_000 });
+      expect(await q.textContent('[data-testid=activity]')).toBe('ChatGPT is bezig');
+      expect(await q.textContent('[data-testid=working-screen] [data-handover=footer]')).toContain('De editor verschijnt als ChatGPT klaar is.');
+      await chat.getByRole('button', { name: 'Chat sluiten' }).click();
+      const card = q.locator('[data-testid=working-screen] [data-testid=progress-card]');
+      await card.waitFor();
+      expect(await card.locator('.progress-title').textContent()).toBe('ChatGPT bewerkt je video');
+      expect(await card.getAttribute('aria-label')).toBe('ChatGPT bewerkt je video');
+      expect(await q.textContent('[data-testid=activity]')).toBe('ChatGPT is bezig');
+    } finally {
+      await q.close();
+      await wp.close();
     }
   });
 
@@ -2244,6 +2317,30 @@ describe('chat panel (e2e)', () => {
     }
   });
 
+  it('after 30 tool rounds the reply ends with the limit text and its edits stay', async () => {
+    const cp = await chatProject('Grens');
+    const p = await openEditor(cp.srv.url);
+    try {
+      await openChat(p);
+      // a model that keeps asking for tools
+      let round = 0;
+      const ask = () => message(`msg_r${++round}`, [{ type: 'tool_use', id: `toolu_r${round}`, name: 'apply_ops', input: { ops: [{ op: 'clip.update', id: 'c_title', set: { style: { fontSize: 72 + round } } }] } }]);
+      cp.fake.queue(...Array.from({ length: 40 }, ask));
+      await send(p, 'Blijf de titel groter maken');
+      const error = p.locator('.workspace [data-testid=chat-reply] [data-testid=chat-error]');
+      await error.waitFor({ timeout: 60_000 });
+      expect(await error.textContent()).toContain('Claude heeft de grens van één antwoord bereikt. Vraag Claude om verder te gaan.');
+      // 30 rounds ran; the 31st asked for more and was not run
+      expect(cp.fake.seen.filter((x) => x.path.startsWith('/v1/messages')).length).toBe(31);
+      expect(titleSize(cp.srv)).toBe(72 + 30);
+      expect((await chatLog(cp.srv.url)).messages.at(-1)).toMatchObject({ role: 'assistant', error: 'limit', changed: true });
+      expect(await p.locator('.workspace [data-testid=chat-reply]').getByRole('button', { name: 'Ongedaan maken' }).isEnabled()).toBe(true);
+    } finally {
+      await p.close();
+      await cp.close();
+    }
+  }, 120_000);
+
   it('each error shows its Dutch text', async () => {
     const cases: [string, Reply, string][] = [
       ['invalid', anthropicError(401, 'authentication_error', 'invalid x-api-key sk-ant-raw'), 'Je sleutel werkt niet. Kijk in Instellingen of je hem helemaal hebt gekopieerd, of maak een nieuwe.'],
@@ -2266,8 +2363,9 @@ describe('chat panel (e2e)', () => {
         await error.waitFor({ timeout: 10_000 });
         expect(await error.textContent(), code).toContain(text);
         expect((await chatLog(cp.srv.url)).messages.at(-1)?.error, code).toBe(code);
-        // the composer can be used again
+        // the composer can be used again, without suggestions under an error
         await expect.poll(() => chat.getByRole('textbox', { name: 'Bericht aan Claude' }).isDisabled()).toBe(false);
+        expect(await chat.locator('[data-testid=chat-chips]').count(), code).toBe(0);
       }
       // never the provider's own words
       const all = await chat.textContent();

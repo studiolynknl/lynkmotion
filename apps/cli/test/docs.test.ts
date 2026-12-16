@@ -28,6 +28,13 @@ describe('docs', () => {
     expect(JSON.parse(read('docs/reference/project.schema.json'))).toEqual(JSON.parse(JSON.stringify(projectJsonSchema())));
   });
 
+  it('the ops reference tells HTTP callers to send the ops with their source', () => {
+    // POST /api/ops answers 400 NO_SOURCE to a bare array
+    const intro = referenceMarkdown('ops').split('\n## ')[0];
+    expect(intro).toContain('`POST /api/ops` takes `{ "source": "<who>", "ops": [...] }`');
+    expect(readFileSync(join(ROOT, 'docs/reference/ops.md'), 'utf8')).toContain(intro.trim());
+  });
+
   it('README documents every CLI command', () => {
     const help = execFileSync(process.execPath, [join(ROOT, 'apps/cli/bin/lynk.mjs'), '--help'], { encoding: 'utf8' });
     const commands = [...help.matchAll(/^ {2}([a-z]+) /gm)].map((m) => m[1]).filter((c) => c !== 'help');

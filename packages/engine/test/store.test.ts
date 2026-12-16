@@ -478,9 +478,10 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     // a write by someone else is still picked up
     const other = await ProjectStore.open(dir);
     await other.apply([{ op: 'project.update', name: 'Theirs' }], { source: 'mcp' });
-    await vi.waitFor(() => expect(s.project.name).toBe('Theirs'), { timeout: 3000 });
+    // the reload event is the signal: the project takes the new state a step before it (the undo history is read in between)
+    await vi.waitFor(() => expect(kinds).toEqual(['ops', 'reload']), { timeout: 3000 });
+    expect(s.project.name).toBe('Theirs');
     expect(reload).toHaveBeenCalled();
-    expect(kinds).toEqual(['ops', 'reload']);
     other.close();
     s.close();
   });

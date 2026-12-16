@@ -731,7 +731,7 @@ export class ProjectStore extends EventEmitter {
       let faces: Faces | undefined;
       let warning: string | undefined;
       try {
-        faces = await detectFaces(this, asset, this.renderHost);
+        faces = await detectFaces(this, asset, this.renderHost, this.closing.signal);
       } catch (e) {
         // closing the project stops the browser: leave the marker, so the next open finishes the job
         if (this.closed) {
@@ -954,7 +954,7 @@ export class ProjectStore extends EventEmitter {
   /**
    * Stop watching, stop the analyses running in this store, and close the project's render pages and
    * faces page (and the browsers once no project uses them). The store is closed when this returns;
-   * the promise resolves once the analyses' FFmpeg processes have exited and the pages are closed.
+   * the promise resolves once the analyses' and face jobs' FFmpeg processes have exited and the pages are closed.
    */
   close(): Promise<void> {
     if (!this.closed) {
@@ -967,6 +967,6 @@ export class ProjectStore extends EventEmitter {
     this.cacheWatcher?.close();
     this.cacheWatcher = null;
     this.removeAllListeners();
-    return Promise.allSettled([pages, ...this.runningAnalyses]).then(() => undefined);
+    return Promise.allSettled([pages, ...this.runningAnalyses, ...this.faceJobs.values()]).then(() => undefined);
   }
 }

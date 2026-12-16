@@ -314,6 +314,7 @@ export const en = {
     notProject: (dir: string) => `${dir} has no project.json. Choose a folder made with Lynk Motion, or start a new project.`,
     alreadyProject: (dir: string) => `${dir} already holds a project. Use Open project instead.`,
     serverStopped: 'The project closed unexpectedly. Your changes are saved; open the project again to carry on.',
+    toolMissing: (file: string) => `Lynk Motion is incomplete: ${file} is missing. Download the app again and move it to Applications.`,
   },
 };
 

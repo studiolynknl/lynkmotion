@@ -10,7 +10,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, utilityProcess, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { editMenu, platformMenu } from './menu.ts';
-import { applyToolEnv, lynkCommand, resolveResources, testHook } from './paths.ts';
+import { applyToolEnv, lynkCommand, MissingToolError, resolveResources, testHook } from './paths.ts';
 import { agentConfigFor, insideFolder } from './agent.ts';
 import { addRecent, loadSettings, removeRecent, setAutoUpdate, setStudioPrefs } from './settings.ts';
 import { windowOptions } from './window.ts';
@@ -30,8 +30,15 @@ const GITHUB = 'https://github.com/studiolynknl/lynkmotion';
 const testUserData = testHook(process.env, 'LYNK_DESKTOP_USER_DATA');
 if (testUserData) app.setPath('userData', testUserData);
 const userData = app.getPath('userData');
-// the bundled tools and studio, found as the bundled lynk finds them; the server process inherits them
-applyToolEnv(process.env, resolveResources(app.getAppPath(), app.isPackaged, process.env).env);
+// the bundled tools and studio, found as the bundled lynk finds them; the server process inherits them.
+// A tool missing from this Mac's slice (tools/darwin-arm64 or tools/darwin-x64) stops the app at start, naming the file.
+let missingTool: MissingToolError | null = null;
+try {
+  applyToolEnv(process.env, resolveResources(app.getAppPath(), app.isPackaged, process.env).env);
+} catch (e) {
+  if (!(e instanceof MissingToolError)) throw e;
+  missingTool = e;
+}
 
 /** Whether this build installs updates itself; the packaging script records it (false for an unsigned macOS build). */
 function autoUpdates(): boolean {
@@ -535,7 +542,14 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
-    log(`start ${app.getVersion()} (${app.isPackaged ? 'installed' : 'development'})`);
+    log(`start ${app.getVersion()} (${app.isPackaged ? 'installed' : 'development'}, ${process.arch})`);
+    if (missingTool) {
+      log(missingTool.message);
+      dialog.showErrorBox('Lynk Motion', startStrings(lang()).toolMissing(missingTool.file));
+      await log.flush();
+      app.exit(1);
+      return;
+    }
     registerIpc();
     buildMenu();
     createWindow();

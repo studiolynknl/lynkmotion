@@ -1,15 +1,24 @@
 /** The packaging config, lynk.cmd / lynk and the bundle have to agree; a mismatch only shows in the installed app. */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error plain ES module script without types
-import { dropEmptySigningEnv, macAutoUpdates, macSigning } from '../scripts/builder-config.mjs';
+import { builderConfig, dropEmptySigningEnv, MAC_ARCHS, MAC_TOOLS, macAutoUpdates, macSigning, missingMacTool } from '../scripts/builder-config.mjs';
+import { tempDir } from '../../../packages/engine/test/fixtures.ts';
+import { TOOLS } from '../src/paths.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
 const config = JSON.parse(read('electron-builder.json'));
 const pkg = JSON.parse(read('package.json'));
+/** A package electron-builder uses, resolved the way electron-builder resolves it (`chain` is the path of dependencies). */
+function builderDep(...chain: string[]) {
+  let require = createRequire(join(ROOT, 'package.json'));
+  for (const name of chain) require = createRequire(require.resolve(`${name}/package.json`));
+  return require;
+}
 const listed = (file: string, name: string) => JSON.parse(new RegExp(`${name} = (\\[[^\\]]*\\])`).exec(read(file))![1].replace(/'/g, '"'));
 
 describe('Windows packaging', () => {
@@ -71,10 +80,92 @@ describe('Windows packaging', () => {
 });
 
 describe('macOS packaging', () => {
-  it('builds an Intel dmg (Apple Silicon runs it through Rosetta) and the zip the updater reads, named without spaces', () => {
-    expect(config.mac.target).toEqual([{ target: 'dmg', arch: ['x64'] }, { target: 'zip', arch: ['x64'] }]);
-    expect(config.mac.artifactName).not.toMatch(/\s/);
+  it('builds a universal dmg and zip', () => {
+    const universal = [{ target: 'dmg', arch: ['universal'] }, { target: 'zip', arch: ['universal'] }];
+    expect(config.mac.target).toEqual(universal);
     expect(config.mac.category).toBe('public.app-category.video');
+    // the config package.mjs hands electron-builder: ad hoc signed without a certificate, the targets of the config
+    const generated = builderConfig(config, 'mac', {}, '39.2.0');
+    expect(generated.electronVersion).toBe('39.2.0');
+    expect(generated.mac).toMatchObject({ target: universal, identity: '-', hardenedRuntime: false, notarize: false });
+    expect(builderConfig(config, 'mac', { CSC_LINK: 'p12', CSC_KEY_PASSWORD: 'x' }, '39.2.0').mac).toMatchObject({ target: universal, hardenedRuntime: true });
+    expect(builderConfig(config, 'win', {}, '39.2.0').mac).toEqual(config.mac);
+    // package.mjs builds the config's own targets, not an architecture of its own
+    const script = read('scripts/package.mjs');
+    expect(script).toContain('builderConfig(');
+    expect(script).toContain('Platform.MAC.createTarget()');
+    // one download for every Mac, named without spaces
+    const name = (ext: string) => config.mac.artifactName.replace('${version}', pkg.version).replace('${ext}', ext);
+    expect(name('dmg')).toBe(`Lynk-Motion-${pkg.version}-universal.dmg`);
+    expect(name('zip')).toBe(`Lynk-Motion-${pkg.version}-universal.zip`);
+    expect(config.mac.artifactName).not.toMatch(/\s/);
+  });
+
+  it('keeps both tool slices in the universal app as they are (x64ArchFiles, singleArchFiles)', () => {
+    // @electron/universal merges an x64 and an arm64 build of the app. Both carry the same tools/ folder, so
+    // its Mach-O files are the same in both builds; they must be left alone, not lipo'd or refused.
+    const { minimatch } = builderDep('electron-builder', 'app-builder-lib', '@electron/universal')('minimatch') as { minimatch: (path: string, pattern: string, options: { matchBase: boolean }) => boolean };
+    const match = (path: string, pattern: string) => minimatch(path, pattern, { matchBase: true });
+    expect(config.mac.x64ArchFiles).toBe('Contents/Resources/tools/**');
+    expect(config.mac.singleArchFiles).toBe('Contents/Resources/tools/**');
+    const tools = MAC_ARCHS.flatMap((arch: string) => [...Object.values(TOOLS), 'chromium/libEGL.dylib', 'chromium/libvk_swiftshader.dylib'].map((rel) => `Contents/Resources/tools/darwin-${arch}/${rel}`));
+    for (const path of tools) {
+      expect(match(path, config.mac.x64ArchFiles), path).toBe(true);
+      expect(match(path, config.mac.singleArchFiles), path).toBe(true);
+    }
+    // Electron itself is merged into universal binaries
+    for (const path of [`Contents/MacOS/${config.productName}`, 'Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework', `Contents/Frameworks/${config.productName} Helper.app/Contents/MacOS/${config.productName} Helper`]) {
+      expect(match(path, config.mac.x64ArchFiles), path).toBe(false);
+    }
+  });
+
+  it('refuses to package a Mac app with a tool slice missing, naming the file', () => {
+    expect(MAC_TOOLS).toEqual(Object.values(TOOLS));
+    expect(MAC_ARCHS).toEqual(['x64', 'arm64']);
+    const tools = tempDir();
+    expect(missingMacTool(tools)).toBe(join(tools, 'darwin-x64', 'ffmpeg', 'ffmpeg'));
+    for (const arch of MAC_ARCHS) {
+      for (const rel of MAC_TOOLS) {
+        mkdirSync(join(tools, `darwin-${arch}`, rel, '..'), { recursive: true });
+        writeFileSync(join(tools, `darwin-${arch}`, rel), '');
+      }
+    }
+    expect(missingMacTool(tools)).toBeNull();
+    rmSync(join(tools, 'darwin-arm64', 'whisper', 'whisper-cli'));
+    expect(missingMacTool(tools)).toBe(join(tools, 'darwin-arm64', 'whisper', 'whisper-cli'));
+    expect(read('scripts/package.mjs')).toContain('missingMacTool(');
+  });
+
+  it('builds both tool slices in the release workflow, checks the universal app and keeps latest-mac.yml pointing at it', () => {
+    const yaml = builderDep('electron-builder', 'app-builder-lib')('js-yaml') as { load: (s: string) => unknown };
+    type Step = { name?: string; id?: string; run?: string; uses?: string; with?: Record<string, string> };
+    const workflow = yaml.load(read('../../.github/workflows/release.yml')) as { jobs: Record<string, { 'runs-on': string; steps: Step[] }> };
+    const mac = workflow.jobs.macos;
+    expect(mac['runs-on']).toBe('macos-15-intel');
+    for (const arch of MAC_ARCHS) {
+      // a cache per slice, under a key the one-slice tools of 0.2 never had
+      const restore = mac.steps.find((s) => s.uses?.startsWith('actions/cache/restore') && s.with?.path === `apps/desktop/vendor/tools/darwin-${arch}`);
+      expect(restore, arch).toBeTruthy();
+      expect(restore!.with!.key).toBe(`macos-tools-darwin-${arch}-` + "${{ hashFiles('apps/desktop/scripts/fetch-tools.mjs', 'pnpm-lock.yaml') }}");
+      const build = mac.steps.find((s) => s.run?.includes(`fetch-tools.mjs --arch ${arch}`));
+      expect(build?.run, arch).toBeTruthy();
+      expect(mac.steps.some((s) => s.uses?.startsWith('actions/cache/save') && s.with?.path === `apps/desktop/vendor/tools/darwin-${arch}`), arch).toBe(true);
+    }
+    const smoke = mac.steps.find((s) => s.name === 'Smoke test the packaged app')!.run!;
+    expect(smoke).toContain('release/mac-universal/');
+    expect(smoke).toContain('codesign --verify --deep --strict');
+    expect(smoke).toMatch(/lipo -archs/);
+    expect(smoke).toMatch(/otool -L/);
+    expect(smoke).toContain('export encoder:');
+    expect(smoke).toContain('h264,1080,1920,bt709');
+    const files = mac.steps.find((s) => s.name === 'Check the universal files')!.run!;
+    expect(files).toContain('Lynk-Motion-$v-universal.dmg');
+    expect(files).toContain('latest-mac.yml');
+    expect(files).toContain('Lynk-Motion-$v-universal.zip');
+    const keep = mac.steps.find((s) => s.uses?.startsWith('actions/upload-artifact'))!;
+    expect(keep.with!.path).toContain('apps/desktop/release/latest-mac.yml');
+    expect(keep.with!.path).toContain('apps/desktop/release/*.dmg');
+    expect(keep.with!.path).toContain('apps/desktop/release/*.zip');
   });
 
   it('ships lynk, a shell script that runs the CLI with the app executable inside the .app bundle', () => {

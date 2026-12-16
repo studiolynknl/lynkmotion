@@ -90,9 +90,10 @@ describe('test hooks', () => {
 });
 
 describe('resources', () => {
-  /** A resources folder with tools and the studio, as electron-builder lays it out. */
-  function resourcesAt(res: string, exe: string) {
-    for (const f of [`tools/ffmpeg/ffmpeg${exe}`, `tools/ffmpeg/ffprobe${exe}`, `tools/chromium/chrome-headless-shell${exe}`, `tools/whisper/whisper-cli${exe}`, 'studio/render.html', 'app/dist/cli.mjs']) {
+  /** A resources folder with tools (in each of `toolDirs`) and the studio, as electron-builder lays it out. */
+  function resourcesAt(res: string, exe: string, toolDirs: string[]) {
+    const tools = toolDirs.flatMap((d) => [`${d}/ffmpeg/ffmpeg${exe}`, `${d}/ffmpeg/ffprobe${exe}`, `${d}/chromium/chrome-headless-shell${exe}`, `${d}/whisper/whisper-cli${exe}`]);
+    for (const f of [...tools, 'studio/render.html', 'app/dist/cli.mjs']) {
       mkdirSync(join(res, f, '..'), { recursive: true });
       writeFileSync(join(res, f), '');
     }
@@ -102,11 +103,12 @@ describe('resources', () => {
   it('main and the bundled lynk find the same resources', () => {
     const home = tempDir();
     const env = { XDG_CONFIG_HOME: join(home, 'cfg'), APPDATA: join(home, 'AppData') };
+    // Windows has one tools folder; the universal Mac app a slice per architecture, of which it runs its own
     const layouts = [
-      { platform: 'win32' as const, res: resourcesAt(join(tempDir(), 'Lynk Motion', 'resources'), '.exe'), exe: '.exe' },
-      { platform: 'darwin' as const, res: resourcesAt(join(tempDir(), 'Lynk Motion.app', 'Contents', 'Resources'), ''), exe: '' },
+      { platform: 'win32' as const, res: resourcesAt(join(tempDir(), 'Lynk Motion', 'resources'), '.exe', ['tools']), exe: '.exe', tools: 'tools' },
+      { platform: 'darwin' as const, res: resourcesAt(join(tempDir(), 'Lynk Motion.app', 'Contents', 'Resources'), '', ['tools/darwin-x64', 'tools/darwin-arm64']), exe: '', tools: `tools/darwin-${process.arch}` },
     ];
-    for (const { platform, res, exe } of layouts) {
+    for (const { platform, res, exe, tools } of layouts) {
       const appPath = join(res, 'app');
       // main: Electron's app.getAppPath() and app.isPackaged; the bundled lynk: the folder above its dist/
       const main = resolveResources(appPath, true, env, platform, home);
@@ -114,10 +116,10 @@ describe('resources', () => {
       expect(lynk, platform).toEqual(main);
       expect(main.dir).toBe(res);
       expect(main.env).toEqual({
-        LYNK_FFMPEG: join(res, 'tools', 'ffmpeg', `ffmpeg${exe}`),
-        LYNK_FFPROBE: join(res, 'tools', 'ffmpeg', `ffprobe${exe}`),
-        LYNK_CHROMIUM_PATH: join(res, 'tools', 'chromium', `chrome-headless-shell${exe}`),
-        LYNK_WHISPER_BIN: join(res, 'tools', 'whisper', `whisper-cli${exe}`),
+        LYNK_FFMPEG: join(res, tools, 'ffmpeg', `ffmpeg${exe}`),
+        LYNK_FFPROBE: join(res, tools, 'ffmpeg', `ffprobe${exe}`),
+        LYNK_CHROMIUM_PATH: join(res, tools, 'chromium', `chrome-headless-shell${exe}`),
+        LYNK_WHISPER_BIN: join(res, tools, 'whisper', `whisper-cli${exe}`),
         LYNK_WHISPER_MODELS: join(userDataDir(platform, env, home), 'whisper-models'),
         LYNK_STUDIO_DIST: join(res, 'studio'),
       });

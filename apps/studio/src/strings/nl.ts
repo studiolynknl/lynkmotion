@@ -313,5 +313,6 @@ export const nl: Strings = {
     notProject: (dir: string) => `In ${dir} staat geen project.json. Kies een map die je met Lynk Motion hebt gemaakt, of begin een nieuw project.`,
     alreadyProject: (dir: string) => `In ${dir} staat al een project. Kies dan Project openen.`,
     serverStopped: 'Het project is onverwacht gesloten. Je wijzigingen zijn bewaard; open het project opnieuw om verder te gaan.',
+    toolMissing: (file: string) => `Lynk Motion is niet compleet: ${file} ontbreekt. Download de app opnieuw en zet hem in Programma's.`,
   },
 };

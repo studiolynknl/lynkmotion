@@ -1,22 +1,56 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
+
+/** The tools the app ships with, by the variable that points the engine at them: paths in a tools folder, without `.exe`. */
+export const TOOLS = {
+  LYNK_FFMPEG: 'ffmpeg/ffmpeg',
+  LYNK_FFPROBE: 'ffmpeg/ffprobe',
+  LYNK_CHROMIUM_PATH: 'chromium/chrome-headless-shell',
+  LYNK_WHISPER_BIN: 'whisper/whisper-cli',
+} as const;
+
+/**
+ * The folder with the tools for this architecture. The universal Mac app holds two slices,
+ * tools/darwin-arm64 and tools/darwin-x64, and runs the one of the architecture it runs as: arm64 on
+ * Apple silicon, x64 on an Intel Mac and under Rosetta (where process.arch is x64). Windows and
+ * Linux have one tools folder.
+ */
+export function toolsDir(resourcesDir: string, arch: string = process.arch, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'darwin' ? join(resourcesDir, 'tools', `darwin-${arch}`) : join(resourcesDir, 'tools');
+}
+
+/** A tool the app ships with is not there: the app is damaged, or a slice was left out of the build. */
+export class MissingToolError extends Error {
+  constructor(readonly file: string) {
+    super(`Lynk Motion is incomplete: ${file} is missing. Install the app again.`);
+    this.name = 'MissingToolError';
+  }
+}
+
+/** Whether `resourcesDir` holds the macOS tool slices (an installed Mac app, or tools fetched for packaging). */
+function hasMacSlices(resourcesDir: string): boolean {
+  const tools = join(resourcesDir, 'tools');
+  return existsSync(tools) && readdirSync(tools).some((name) => name.startsWith('darwin-'));
+}
 
 /**
  * Environment variables that point the engine at the tools bundled with the app
  * (resources/tools/…, resources/studio). Only tools that exist are set, so a development run
- * falls back to FFmpeg, Chromium and whisper on the system.
+ * falls back to FFmpeg, Chromium and whisper on the system. On a Mac with tool slices every tool of
+ * this architecture's slice must be there: a missing one throws MissingToolError, naming the file,
+ * rather than letting the app use another FFmpeg or fail later with a vaguer error.
  */
-export function toolEnv(resourcesDir: string, platform: NodeJS.Platform, userDataDir: string): Record<string, string> {
-  const exe = (name: string) => (platform === 'win32' ? `${name}.exe` : name);
+export function toolEnv(resourcesDir: string, platform: NodeJS.Platform, userDataDir: string, arch: string = process.arch): Record<string, string> {
+  const exe = platform === 'win32' ? '.exe' : '';
+  const dir = toolsDir(resourcesDir, arch, platform);
+  const required = platform === 'darwin' && hasMacSlices(resourcesDir);
   const env: Record<string, string> = {};
-  const set = (key: string, path: string) => {
+  for (const [key, rel] of Object.entries(TOOLS)) {
+    const path = join(dir, rel + exe);
     if (existsSync(path)) env[key] = path;
-  };
-  set('LYNK_FFMPEG', join(resourcesDir, 'tools', 'ffmpeg', exe('ffmpeg')));
-  set('LYNK_FFPROBE', join(resourcesDir, 'tools', 'ffmpeg', exe('ffprobe')));
-  set('LYNK_CHROMIUM_PATH', join(resourcesDir, 'tools', 'chromium', exe('chrome-headless-shell')));
-  set('LYNK_WHISPER_BIN', join(resourcesDir, 'tools', 'whisper', exe('whisper-cli')));
+    else if (required) throw new MissingToolError(path);
+  }
   if (env.LYNK_WHISPER_BIN) env.LYNK_WHISPER_MODELS = join(userDataDir, 'whisper-models');
   if (existsSync(join(resourcesDir, 'studio', 'render.html'))) env.LYNK_STUDIO_DIST = join(resourcesDir, 'studio');
   return env;
@@ -57,11 +91,11 @@ export interface Resources {
  * The app's resources, one lookup for the app (main) and the `lynk` command bundled with it, so both use
  * the same tools. `appPath` is the folder that holds dist/ (Electron's `app.getAppPath()`): <resources>/app
  * when installed, apps/desktop in development, where tools fetched for packaging sit in vendor/ and the
- * studio is this checkout's build.
+ * studio is this checkout's build. Throws MissingToolError when the Mac app lacks a tool of its slice.
  */
-export function resolveResources(appPath: string, isPackaged: boolean, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, home = homedir()): Resources {
+export function resolveResources(appPath: string, isPackaged: boolean, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, home = homedir(), arch: string = process.arch): Resources {
   const dir = isPackaged ? dirname(appPath) : join(appPath, 'vendor');
-  const vars = toolEnv(dir, platform, userDataDir(platform, env, home));
+  const vars = toolEnv(dir, platform, userDataDir(platform, env, home), arch);
   const dev = resolve(appPath, '..', 'studio', 'dist');
   if (!vars.LYNK_STUDIO_DIST && existsSync(join(dev, 'render.html'))) vars.LYNK_STUDIO_DIST = dev;
   return { dir, env: vars };

@@ -14,7 +14,7 @@ Settings, recent projects, logs and downloaded whisper models live in `%APPDATA%
 
 ## Installing on macOS
 
-The Mac app needs macOS 12 or newer. It is an Intel build: Intel Macs run it directly, and Macs with Apple Silicon (M1 and later) run it through Rosetta 2, which macOS offers to install the first time. Under Rosetta exports and transcription are slower than a native build would be; a native Apple Silicon build follows once GitHub has runners for it available. Download `Lynk-Motion-<version>-x64.dmg` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest), open it and drag **Lynk Motion** to **Applications**.
+The Mac app needs macOS 12 or newer. There is one download for every Mac: a universal app that runs natively on Apple silicon (M1 and later) and on Intel Macs, with FFmpeg, whisper.cpp and Chromium for both. Download `Lynk-Motion-<version>-universal.dmg` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest), open it and drag **Lynk Motion** to **Applications**. See [The universal Mac build](#the-universal-mac-build) for how it is made.
 
 Until the app is signed with an Apple Developer ID, macOS refuses to open it the first time ("Apple could not verify…"). Click **Done**, open **System Settings → Privacy & Security**, scroll to the message about Lynk Motion and click **Open Anyway**. macOS asks once more; after that the app opens normally. If the app opens but importing or exporting fails because macOS blocks one of the bundled tools, remove the download mark from the whole app in Terminal:
 
@@ -51,12 +51,14 @@ Lynk Motion/
     bin/lynk.cmd       the lynk command for terminals and agents
 ```
 
-On macOS the same folders sit inside the app bundle, and the tools have no `.exe`:
+On macOS the same folders sit inside the app bundle, and the tools have no `.exe`. The tools come twice, once per architecture:
 
 ```
 Lynk Motion.app/Contents/
-  MacOS/Lynk Motion
-  Resources/app/  Resources/studio/  Resources/tools/{ffmpeg,chromium,whisper}/
+  MacOS/Lynk Motion    Electron, for arm64 and x86_64
+  Resources/app/  Resources/studio/
+  Resources/tools/darwin-arm64/{ffmpeg,chromium,whisper}/   for Apple silicon
+  Resources/tools/darwin-x64/{ffmpeg,chromium,whisper}/     for Intel Macs and Rosetta
   Resources/bin/lynk   the lynk command (a shell script)
 ```
 
@@ -121,10 +123,10 @@ To build an installer:
 ```bash
 pnpm --filter @lynkmotion/desktop fetch-tools
 pnpm --filter @lynkmotion/desktop dist:win   # on Windows
-pnpm --filter @lynkmotion/desktop dist:mac   # on an Intel Mac
+pnpm --filter @lynkmotion/desktop dist:mac   # on an Intel Mac: the universal app
 ```
 
-`fetch-tools` runs on Windows and macOS. On Windows it downloads the pinned FFmpeg and whisper.cpp builds and checks their SHA-256 against `PINNED` in `apps/desktop/scripts/fetch-tools.mjs`. On macOS, where neither project publishes a build, it compiles FFmpeg (with x264) and whisper.cpp from the source pinned in `PINNED_SOURCE`, linked so they need nothing but macOS itself; that takes about ten minutes and needs the Xcode command line tools, CMake, pkg-config and nasm. Both install the Chromium headless shell that matches playwright-core. The installers land in `apps/desktop/release`. On Linux, `fetch-tools --from-system` links your own tools instead and `dist:dir` builds an unpacked app, which is enough to test the packaging.
+`fetch-tools` runs on Windows and macOS. On Windows it downloads the pinned FFmpeg and whisper.cpp builds and checks their SHA-256 against `PINNED` in `apps/desktop/scripts/fetch-tools.mjs`. On macOS, where neither project publishes a build, it compiles FFmpeg (with x264) and whisper.cpp from the source pinned in `PINNED_SOURCE`, linked so they need nothing but macOS itself, once for each architecture of the universal app; that takes about ten minutes per architecture and needs an Intel Mac with the Xcode command line tools, CMake, pkg-config and nasm. `fetch-tools --arch x64` or `--arch arm64` builds one of the two. Both install the Chromium headless shell that matches playwright-core. The installers land in `apps/desktop/release`. On Linux, `fetch-tools --from-system` links your own tools instead and `dist:dir` builds an unpacked app, which is enough to test the packaging.
 
 The desktop tests are part of `pnpm test`: `apps/desktop/test/app.e2e.test.ts` drives the real app with Playwright (under Xvfb on Linux), `cli.test.ts` runs the bundled CLI the way an installed copy does, and `packaging.test.ts` checks the installer and updater settings.
 
@@ -145,11 +147,36 @@ The Release workflow creates a **draft** release with the Windows installer, the
 
 **On GitHub's website.** Under **Releases**, choose **Draft a new release**. Type `v0.2.0` as the tag, pick **Create new tag: v0.2.0 on publish** with target `main`, write the title and notes, and click **Publish release**. Publishing starts the Release workflow, which adds the files to your release and leaves its title, notes and status alone. Saving the release as a draft starts nothing, so nothing is built until you publish.
 
-Either way, the workflow (`.github/workflows/release.yml`) builds the Windows installer on Windows and the Mac app on an Intel Mac, and smoke-tests each packaged app with the system FFmpeg and Chromium out of reach: it creates a project, imports media (with face detection), transcribes it with the bundled whisper.cpp and exports an MP4. Only when both pass are the files attached, by one job, so the two builds never race to create the release. Installed apps pick up a release once it is published and has its files, on their next start. With the website route that is about 10 minutes after you click Publish.
+Either way, the workflow (`.github/workflows/release.yml`) builds the Windows installer on Windows and the universal Mac app on an Intel Mac, and smoke-tests each packaged app with the system FFmpeg and Chromium out of reach: it creates a project, imports media (with face detection), transcribes it with the bundled whisper.cpp and exports an MP4. Only when both pass are the files attached, by one job, so the two builds never race to create the release. Installed apps pick up a release once it is published and has its files, on their next start. With the website route that is about 10 minutes after you click Publish.
 
 The workflow stops when the tag does not match the version in `package.json`. A release published on the website then stays without files: delete the release and its tag, fix the version, and publish again. Started by hand (**Actions → Release → Run workflow**), the workflow builds and tests without touching any release and keeps the installers as run artifacts.
 
 The workflow never replaces files a release already has: once a release has both `latest.yml` and `latest-mac.yml`, later runs for that tag stop straight away. Never change or delete those files by hand either: installed apps compare against `latest.yml` and the blockmap to download only what changed.
+
+## The universal Mac build
+
+The Mac download is one universal app for Apple silicon and Intel Macs. It is built on GitHub's Intel Mac runner, because GitHub had no Apple silicon runner for this repository.
+
+**How it is made.** `fetch-tools` builds the tools twice, into `apps/desktop/vendor/tools/darwin-x64` and `apps/desktop/vendor/tools/darwin-arm64`. The x64 slice is built natively. For the arm64 slice, x264 and FFmpeg are cross-compiled with `-arch arm64` (FFmpeg with `--enable-cross-compile`), and whisper.cpp with `CMAKE_OSX_ARCHITECTURES=arm64`, so it uses NEON, Metal and Accelerate. Both FFmpeg builds have the VideoToolbox H.264 encoder (`h264_videotoolbox`), and the script stops when one does not. The arm64 Chromium headless shell is Playwright's mac-arm64 build, as the x64 one is its mac-x64 build. Nothing is downloaded prebuilt apart from Chromium. The script checks each binary with `lipo -archs` (its own architecture only) and `otool -L` (only `/usr/lib` and `/System`).
+
+electron-builder then builds the app for x64 and for arm64 and merges the two into one with `@electron/universal`: Electron's own binaries become universal binaries. Both builds carry the same `tools` folder, so `x64ArchFiles` and `singleArchFiles` in `electron-builder.json` cover `Contents/Resources/tools/**`, and the merge keeps both slices as they are. The files are `Lynk-Motion-<version>-universal.dmg` and `Lynk-Motion-<version>-universal.zip`, and `latest-mac.yml` points at the zip, so every Mac updates from the same file. The app is signed (ad hoc without a Developer ID) after the merge, the tools included.
+
+**How to check it.** On a Mac, `lipo` shows the architectures of each binary:
+
+```bash
+app="/Applications/Lynk Motion.app"
+lipo -archs "$app/Contents/MacOS/Lynk Motion"                             # x86_64 arm64
+lipo -archs "$app/Contents/Resources/tools/darwin-arm64/ffmpeg/ffmpeg"    # arm64
+lipo -archs "$app/Contents/Resources/tools/darwin-x64/ffmpeg/ffmpeg"      # x86_64
+otool -L "$app/Contents/Resources/tools/darwin-arm64/ffmpeg/ffmpeg"       # only /usr/lib and /System
+codesign --verify --deep --strict "$app"
+```
+
+The Release workflow runs these checks on every build. Its smoke test then runs the x64 slice, because the runner is an Intel Mac: it imports, transcribes and exports, and the log shows the encoder the export used (`export encoder: h264_videotoolbox`, or `libx264` with the reason when VideoToolbox could not start).
+
+**How the slice is chosen.** The app and the bundled `lynk` pick the tools by the architecture they run as (`toolsDir` in `apps/desktop/src/paths.ts`): `darwin-arm64` on Apple silicon, `darwin-x64` on an Intel Mac. When you open the app with Rosetta (**Get Info → Open using Rosetta**), it runs as x64 and uses the x64 slice; that works, only slower. If a tool of the slice is missing, the app does not start: it shows which file is missing (for example `…/tools/darwin-arm64/ffmpeg/ffmpeg`) and asks you to download the app again. It never falls back to tools installed elsewhere on the Mac. `lynk` names the missing file in the terminal and exits.
+
+**Testing on Apple silicon.** The arm64 slice cannot run in CI, which has only the Intel runner. Lars tests it first on a real Apple silicon Mac: install the universal dmg, import a video, transcribe it and export it, and check in **Activity Monitor** that Lynk Motion and `ffmpeg` show **Apple** under **Kind**, not **Intel**.
 
 ## Signing the Mac app
 

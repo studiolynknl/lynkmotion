@@ -15,7 +15,9 @@ export type Reply =
   /** No answer at all: the request waits until the client gives up or the fake closes. */
   | { hold: true }
   /** Another answer, after a while (a model that thinks first). */
-  | { delayMs: number; then: Reply };
+  | { delayMs: number; then: Reply }
+  /** Another answer, once the test says so (a screenshot taken while the model is still working). */
+  | { after: Promise<unknown>; then: Reply };
 
 export interface FakeApi {
   url: string;
@@ -113,6 +115,10 @@ export async function startFakeApi(fallback: Reply = { status: 200, json: { id: 
       const answer = (reply: Reply): void => {
         if ('delayMs' in reply) {
           setTimeout(() => answer(reply.then), reply.delayMs);
+          return;
+        }
+        if ('after' in reply) {
+          void reply.after.then(() => answer(reply.then));
           return;
         }
         if ('hold' in reply) return;

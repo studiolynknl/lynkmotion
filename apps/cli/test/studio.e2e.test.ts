@@ -3419,6 +3419,50 @@ const SHOT_COPY = {
   },
 } as const;
 
+/**
+ * Round 3 in screenshot mode: R3-02, R3-03, R3-05A and R3-07 with the in-app chat, answered by a fake
+ * provider (a test-only key, never a real one or a real API), plus the handover halfway, the transcript tab
+ * in the inspector and Settings after a failed first look. Named `r3-` and the canvas screen; R3-01 is in
+ * the desktop e2e.
+ */
+const SHOT_KEY = `sk-ant-api03-${'shotkey0'.repeat(6)}3f9a`;
+const SHOT_R3 = {
+  nl: {
+    files: ['tuin-ochtend.mp4', 'kas.mp4', 'bloemen-close.mp4'], music: 'rustige-muziek.m4a',
+    talk: [
+      ['Dit is mijn favoriete plek in de tuin.', 'Hier begint elke ochtend.', 'Met een kop koffie.'],
+      ['In de kas groeien de tomaten.', 'Ze zijn bijna rijp.', 'Nog een week, denk ik.'],
+      ['Kijk eens naar deze bloemen.', 'Ik heb ze zelf gezaaid.', 'In maart al.'],
+    ],
+    request: 'Maak hier een Reel van voor Instagram, met ondertitels en rustige muziek.',
+    plan: 'Leuk! Ik maak er een Reel van ongeveer 18 seconden van. Dit ga ik doen:',
+    done: 'Klaar. Ik heb de stiltes weggeknipt, ondertitels en een titel toegevoegd en rustige muziek eronder gezet. De video duurt nu 18 seconden.',
+    ask: 'Maak de titel iets groter',
+    answer: 'Gedaan. De titel is nu wat groter en staat nog steeds binnen de veilige zone.',
+  },
+  en: {
+    files: ['garden-morning.mp4', 'greenhouse.mp4', 'flowers-close.mp4'], music: 'calm-music.m4a',
+    talk: [
+      ['This is my favourite spot in the garden.', 'Every morning starts here.', 'With a cup of coffee.'],
+      ['The tomatoes grow in the greenhouse.', 'They are almost ripe.', 'One more week, I think.'],
+      ['Have a look at these flowers.', 'I sowed them myself.', 'Back in March.'],
+    ],
+    request: 'Make this into an Instagram Reel, with captions and calm music.',
+    plan: 'Nice! I will make a Reel of about 18 seconds. This is my plan:',
+    done: 'Done. I cut the silences, added captions and a title, and put calm music under it. The video is now 18 seconds long.',
+    ask: 'Make the title a bit bigger',
+    answer: 'Done. The title is a bit bigger now and still inside the safe zone.',
+  },
+} as const;
+
+/** Words for one clip's sentences, spread evenly over its 6 seconds from 0. */
+function shotWords(sentences: readonly string[], prefix: string) {
+  const texts = sentences.flatMap((x) => x.split(' '));
+  const step = 5.8 / texts.length;
+  return texts.map((text, i) => ({ id: `w_${prefix}${i}`, text, start: +(i * step).toFixed(2), end: +((i + 1) * step - 0.05).toFixed(2) }));
+}
+
+
 describe.runIf(SHOTS)('screenshots of every stage (LYNK_SCREENSHOTS=1)', () => {
   beforeAll(() => { mkdirSync(SHOT_DIR, { recursive: true }); });
 
@@ -3464,6 +3508,8 @@ describe.runIf(SHOTS)('screenshots of every stage (LYNK_SCREENSHOTS=1)', () => {
           await shot(p, '10-claude-koppelen', size, lang);
           await p.keyboard.press('Escape');
           await p.locator('[data-testid=connect-dialog]').waitFor({ state: 'detached' });
+          // focus went back to the settings button: no keyboard focus ring in the next screens
+          await p.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 
           // 03 working: Claude announces a plan, brings in footage, title, captions, music and works on step 3
           const store = jp.srv.store;
@@ -3557,6 +3603,151 @@ describe.runIf(SHOTS)('screenshots of every stage (LYNK_SCREENSHOTS=1)', () => {
         } finally {
           await q.close();
           await srv45.close();
+        }
+      }, 400_000);
+    }
+  }
+
+  // Round 3 (see SHOT_R3): the in-app chat answered by a fake provider
+  const message = (id: string, content: unknown[], stop = 'tool_use'): Reply => ({
+    sse: { id, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 5 } },
+  });
+  const said = (id: string, text: string) => message(id, [{ type: 'text', text }], 'end_turn');
+  const tool = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input });
+
+  for (const lang of ['nl', 'en'] as const) {
+    for (const size of SHOT_SIZES) {
+      it(`start, chat, editor with chat, export and settings at ${size[0]}x${size[1]} in ${lang}`, async () => {
+        const c = SHOT_COPY[lang];
+        const r3 = SHOT_R3[lang];
+        const fake = await startFakeApi();
+        // her three videos, each with a transcript of three sentences
+        const d = tempDir('lynk-shots-r3-');
+        const s0 = await ProjectStore.init(d, { name: c.name });
+        const m = testMedia();
+        for (const [i, file] of r3.files.entries()) {
+          const a = await s0.importMedia(m.talk, { id: `m_${i}`, name: file });
+          await s0.saveTranscript(a.id, { format: 'lynkmotion.transcript', version: 1, mediaId: a.id, provider: 'fixture', words: shotWords(r3.talk[i], `${i}_`) });
+        }
+        s0.close();
+        const keys = memoryKeyStore();
+        keys.load({ claude: SHOT_KEY }, 'claude');
+        const srv = await startStudioServer({ dir: d, port: 0, assistant: { keys, endpoints: { claude: fake.url, chatgpt: fake.url } } });
+        const p = await open(srv.url, lang, size);
+        let gate = () => {};
+        try {
+
+          // R3-02 Wat wil je maken?: her footage, her request typed, the key checked by the fake
+          await p.locator('[data-testid=start-screen]').waitFor();
+          await expect.poll(() => fake.seen.some((x) => x.path.startsWith('/v1/models'))).toBe(true);
+          await expect.poll(() => p.isVisible('[data-testid=backdrop] .backdrop-frame'), { timeout: 30_000 }).toBe(true);
+          await p.fill('[data-testid=start-composer] textarea', r3.request);
+          // without the focus ring of the field, as on the canvas
+          await p.locator('[data-testid=start-composer] textarea').blur();
+          await p.mouse.move(1, size[1] - 1);
+          await settle(p, 800);
+          await shot(p, 'r3-02-wat-wil-je-maken', size, lang);
+
+          // R3-03 Claude bewerkt: the plan in the reply, step 3 of 6, her three videos with captions on the timeline
+          // her music, added by her (an import from anyone else would count as the AI at work)
+          const store = srv.store;
+          await store.importMedia(m.music, { id: 'm_music', name: r3.music, source: 'studio' });
+          const [main, overlay] = store.project.tracks;
+          const audio = store.project.tracks.find((t) => t.kind === 'audio')!;
+          const released = new Promise<void>((r) => { gate = r; });
+          fake.queue(
+            message('msg_1', [
+              { type: 'text', text: r3.plan },
+              tool('toolu_1', 'report_progress', { steps: [...c.steps], current: 2 }),
+              tool('toolu_2', 'apply_ops', { ops: [
+                ...r3.files.map((_, i) => ({ op: 'clip.add', trackId: main.id, clip: { id: `c_v${i}`, type: 'video', mediaId: `m_${i}`, start: i * 6 } })),
+                { op: 'captions.generate', preset: 'bold-pop' },
+              ] }),
+            ]),
+            { after: released, then: message('msg_2', [
+              tool('toolu_3', 'apply_ops', { ops: [
+                { op: 'clip.add', trackId: overlay.id, clip: { id: 'c_text', type: 'text', text: c.title, start: 0.4, duration: 2.8, style: { fontSize: 72, color: '#ffffff' } } },
+                { op: 'clip.add', trackId: audio.id, clip: { id: 'c_music', type: 'audio', mediaId: 'm_music', start: 0, duration: 8 } },
+              ] }),
+              tool('toolu_4', 'report_progress', { current: 5, done: true }),
+            ]) },
+            said('msg_3', r3.done),
+          );
+          await p.click('[data-testid=start-composer] .composer-send');
+          const working = p.locator('[data-testid=working-screen] [data-testid=chat-panel]');
+          await working.locator('[data-testid=progress-card] [role=progressbar][aria-valuenow="33"]').waitFor({ timeout: 15_000 });
+          await expect.poll(() => store.project.tracks[0].clips.length, { timeout: 10_000 }).toBe(3);
+          await waitForStableCanvas(p);
+          await settle(p, 1500);
+          await shot(p, 'r3-03-claude-bewerkt', size, lang);
+
+          // the handover after the chat, frozen halfway: the inspector comes in at its new height
+          gate();
+          await p.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-stage') === 'handover', undefined, { polling: 'raf', timeout: 20_000 });
+          await p.evaluate(() => { for (const a of document.getAnimations()) if (a.constructor.name === 'Animation') { a.pause(); a.currentTime = 850; } });
+          await settle(p, 120);
+          await shot(p, 'r3-04-overdracht', size, lang);
+          await p.evaluate(() => { for (const a of document.getAnimations()) if (a.constructor.name === 'Animation') a.play(); });
+
+          // R3-05A Bewerken met de chat: a second request, done, undoable; the title selected
+          await p.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-stage') === 'editing', undefined, { timeout: 20_000 });
+          const chat = p.locator('.workspace [data-testid=chat-panel]');
+          await chat.locator('[data-testid=chat-reply]', { hasText: r3.done }).waitFor({ timeout: 10_000 });
+          fake.queue(
+            message('msg_4', [tool('toolu_5', 'apply_ops', { ops: [{ op: 'clip.update', id: 'c_text', set: { style: { fontSize: 90 } } }] })]),
+            said('msg_5', r3.answer),
+          );
+          await chat.locator('textarea').fill(r3.ask);
+          await chat.locator('[data-testid=chat-send]').click();
+          await chat.locator('[data-testid=chat-reply]', { hasText: r3.answer }).locator('.chat-undo-btn').waitFor({ timeout: 10_000 });
+          await p.waitForSelector('[data-testid=clip-c_text]');
+          await p.click('[data-testid=clip-c_text]', { position: { x: 10, y: 10 } });
+          await showFrame(p, 1.2);
+          await shot(p, 'r3-05a-bewerken-chat-links', size, lang);
+
+          // the transcript tab in the inspector, as tall as the video: does it scroll inside?
+          await p.click('[data-testid=tab-transcript]');
+          await p.locator('[data-testid=transcript]').waitFor();
+          await settle(p);
+          const scroll = await p.evaluate(() => {
+            const panel = document.querySelector('[data-testid=inspector-column] .panel-scroll')!;
+            const body = document.querySelector('[data-testid=transcript] .transcript-body')!;
+            return { panel: [panel.scrollHeight, panel.clientHeight], body: [body.scrollHeight, body.clientHeight] };
+          });
+          console.log(`[lynk] transcript tab at ${size[0]}x${size[1]} ${lang}: panel scroll/client ${scroll.panel.join('/')}, body ${scroll.body.join('/')}`);
+          await shot(p, 'r3-05a-gesproken-tekst', size, lang);
+          await p.click('[data-testid=tab-inspector]');
+
+          // R3-07 Exporteren: nine platforms, Instagram Reels and Gebalanceerd chosen
+          await p.click('[data-testid=export-open]');
+          await p.locator('[data-testid=export-dialog]').waitFor();
+          await p.click('[data-testid=platform-instagram-reels]');
+          await p.click('[data-testid=quality-balanced]');
+          await settle(p);
+          await shot(p, 'r3-07-exporteren', size, lang);
+          await p.keyboard.press('Escape');
+          await p.locator('[data-testid=export-dialog]').waitFor({ state: 'detached' });
+
+          // Settings, AI-assistent, after a failed first look: Opnieuw proberen
+          const look = (u: URL) => u.pathname === '/api/assistant';
+          await p.route(look, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'SOMETHING_NEW', message: 'Internal failure' } }) }));
+          try {
+            await p.click('[data-testid=settings-open]');
+            await p.locator('[data-testid=settings-dialog]').waitFor();
+            await p.click('[data-testid=settings-tab-assistant]');
+            await p.locator('[data-testid=settings-key-retry]').waitFor();
+            await settle(p);
+            await shot(p, 'r3-01-instellingen-opnieuw-proberen', size, lang);
+          } finally {
+            await p.unroute(look);
+          }
+          await p.keyboard.press('Escape');
+        } finally {
+          gate();
+          await fetch(`${srv.url}/api/chat/stop`, { method: 'POST' }).catch(() => undefined);
+          await p.close();
+          await srv.close();
+          await fake.close();
         }
       }, 400_000);
     }

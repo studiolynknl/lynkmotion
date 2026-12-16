@@ -658,11 +658,15 @@ describe('studio server process', () => {
 });
 
 /**
- * Screenshot mode, off by default: `LYNK_SCREENSHOTS=1` writes the start screen (canvas screen 01) at
- * 1440x900 and 1280x800 in Dutch and English to docs/screenshots/. The other stages are in the studio e2e.
+ * Screenshot mode, off by default: `LYNK_SCREENSHOTS=1` writes the start screen (canvas screen 01) and
+ * Settings opened from it with a working key (R3-01) at 1440x900 and 1280x800 in Dutch and English to
+ * docs/screenshots/. The key is a test-only one, checked by a fake provider. The other stages are in the
+ * studio e2e.
  */
 describe.runIf(process.env.LYNK_SCREENSHOTS === '1')('screenshots of the start screen (LYNK_SCREENSHOTS=1)', () => {
   const OUT = resolve(ROOT, '..', '..', 'docs', 'screenshots');
+  // a test-only key, ending as on R3-01; the fake provider says it works
+  const SHOT_KEY = `sk-ant-api03-${'shotkey0'.repeat(6)}3f9a`;
   const NAMES = {
     nl: ['Mijn tuin', 'Appeltaart bakken', 'Wandeling Posbank', 'Nieuwe planten'],
     en: ['My garden', 'Apple pie', 'Posbank walk', 'New plants'],
@@ -686,8 +690,13 @@ describe.runIf(process.env.LYNK_SCREENSHOTS === '1')('screenshots of the start s
         (await ProjectStore.init(dir, { name, ...(i === 1 ? { width: 1080, height: 1350 } : {}) })).close();
         others.push(dir);
       }
-      const { app, page } = await launch(withRecent([tuin, ...others]), {}, lang === 'nl' ? 'nl' : 'en-US');
+      const fake = await startFakeApi();
+      const { app, page } = await launch(withRecent([tuin, ...others]), { LYNK_DESKTOP_TEST_ENDPOINTS: JSON.stringify({ claude: fake.url, chatgpt: fake.url }) }, lang === 'nl' ? 'nl' : 'en-US');
       try {
+        // a Linux test machine has no keychain: Electron's in-memory password stands in for it
+        await app.evaluate(({ safeStorage }) => {
+          if (process.platform === 'linux' && !safeStorage.isEncryptionAvailable()) safeStorage.setUsePlainTextEncryption(true);
+        });
         await page.waitForSelector('[data-testid=recent-thumb]');
         for (const [w, h] of [[1440, 900], [1280, 800]] as const) {
           await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h]);
@@ -696,10 +705,28 @@ describe.runIf(process.env.LYNK_SCREENSHOTS === '1')('screenshots of the start s
           await page.mouse.move(w / 2, h - 1);
           await page.waitForTimeout(400);
           await page.screenshot({ path: join(OUT, `01-start-${w}x${h}-${lang}.png`) });
+
+          // R3-01: Settings from the start screen opens on AI-assistent; Claude with a key that works
+          await page.click('[data-testid=settings-open]');
+          const dlg = page.locator('[data-testid=settings-dialog]');
+          await dlg.waitFor();
+          if (await dlg.locator('[data-testid=settings-key-hint]').count() === 0) {
+            await dlg.locator('[data-testid=settings-key-input]').fill(SHOT_KEY);
+            await dlg.locator('[data-testid=settings-key-save]').click();
+          }
+          await dlg.locator('[data-testid=settings-key-hint]').waitFor({ timeout: 40_000 });
+          await dlg.locator('[data-testid=settings-key-status]').waitFor();
+          await page.mouse.move(w / 2, h - 1);
+          await page.waitForTimeout(400);
+          await page.screenshot({ path: join(OUT, `r3-01-instellingen-start-${w}x${h}-${lang}.png`) });
+          // closed with the pointer (Klaar), so the next opening shows no keyboard focus ring
+          await dlg.locator('.btn.primary').click();
+          await dlg.waitFor({ state: 'detached' });
         }
       } finally {
         await app.close();
+        await fake.close();
       }
-    }, 120_000);
+    }, 180_000);
   }
 });

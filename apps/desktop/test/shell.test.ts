@@ -1,5 +1,6 @@
 import { fork } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { constants as osConstants, getPriority } from 'node:os';
 import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -535,6 +536,8 @@ describe('studio server process', () => {
       expect(server.dir).toBe(dir);
       expect(server.pid).toBeTypeOf('number');
       expect(server.pid).not.toBe(process.pid);
+      // project work yields the CPU to the window (the FFmpeg and Chromium it starts inherit this)
+      expect(getPriority(server.pid!)).toBe(osConstants.priority.PRIORITY_BELOW_NORMAL);
       const state = await (await fetch(`${server.url}/api/state`)).json() as { project: { name: string } };
       expect(state.project.name).toBe('Klant video');
       // the Connect dialog shows the config main computed

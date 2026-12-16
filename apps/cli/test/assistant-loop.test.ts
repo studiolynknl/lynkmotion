@@ -457,6 +457,37 @@ describe('assistant loop', () => {
     }
   });
 
+  it('a reply cut off by a kill keeps its undo: the chat file has its revision after each tool and at close', async () => {
+    const store = await project('Gestopt');
+    let toolSaved: Record<string, unknown> | undefined;
+    // the first answer edits; the second never comes, and the process is killed while it waits
+    const provider = scripted([
+      tools(call('apply_ops', { ops: [textClip(store, 'c_blijft')] })),
+      () => new Promise<TurnResult>(() => {}),
+    ]);
+    const before = store.project.revision;
+    const file = join(store.paths.cache, 'chat.json');
+    const stored = () => (JSON.parse(readFileSync(file, 'utf8')) as { messages: Record<string, unknown>[] }).messages[1];
+    const chat = createChat({
+      store, provider: () => provider,
+      broadcast: (e) => { if (e.type === 'tool' && e.status === 'done') toolSaved = stored(); },
+    });
+    chat.send('Zet er een titel op');
+    await expect.poll(() => provider.requests.length).toBe(2);
+    // saved when the tool ended: what it changed is in the file already
+    expect(toolSaved).toMatchObject({ revisionBefore: before, revisionAfter: before + 1, changed: true, pending: true });
+    // she closes the project: the file written in that call is all a killed process leaves
+    void chat.close();
+    expect(stored()).toMatchObject({ revisionBefore: before, revisionAfter: before + 1, changed: true, stopped: true });
+    // the next open offers its undo, and the undo works
+    const next = createChat({ store, provider: () => provider, broadcast: () => {} });
+    expect(next.messages()[1]).toMatchObject({ stopped: true, changed: true, undoable: true });
+    const replyId = (next.messages()[1] as { replyId: string }).replyId;
+    expect(await next.undo(replyId)).toMatchObject({ ok: true, revision: before + 2 });
+    expect(store.project.tracks[1].clips).toEqual([]);
+    store.close();
+  });
+
   it('chat routes: a reply over the socket, its undo, and a chat file without keys or images', async () => {
     const api = await startFakeApi();
     const store = await project('Routes');

@@ -13,7 +13,7 @@ import { newId } from '@lynkmotion/core';
 import type { ProjectStore } from '@lynkmotion/engine';
 import type { RenderHost } from '../actions.ts';
 import { isProviderId, type ProviderId } from './keys.ts';
-import { runReply, type ChatErrorCode, type ChatEvent } from './loop.ts';
+import { runReply, watchEdits, type ChatErrorCode, type ChatEvent } from './loop.ts';
 import type { Lang } from './prompt.ts';
 import type { ChatMessage, Provider } from './providers.ts';
 
@@ -129,7 +129,7 @@ export function createChat(opts: {
 }): Chat {
   const { store } = opts;
   const messages = readChat(store);
-  let current: { abort: AbortController; done: Promise<void>; reply: StoredReply } | null = null;
+  let current: { abort: AbortController; done: Promise<void>; reply: StoredReply; edits: ReturnType<typeof watchEdits> } | null = null;
   const save = () => {
     try {
       writeChat(store, messages);
@@ -144,9 +144,21 @@ export function createChat(opts: {
     if (store.progress?.source === 'assistant') store.stopProgress();
   } catch { /* nothing to stop */ }
 
+  /**
+   * What the reply has changed so far, kept in the reply before each save while it runs: a process killed
+   * before the reply's `done` (the running tool outlasted the close) leaves a reply that still has its undo.
+   */
+  const settle = (reply: StoredReply, edits: ReturnType<typeof watchEdits>) => {
+    try {
+      reply.revisionAfter = store.project.revision;
+    } catch { return; /* the project was closed meanwhile: the last values stay */ }
+    reply.changed = reply.revisionAfter !== reply.revisionBefore;
+    if (edits.mixed()) reply.mixed = true;
+  };
+
   const undoable = (m: StoredReply) => m.changed && !m.mixed && !m.undone && !m.pending && store.project.revision === m.revisionAfter;
 
-  async function run(reply: StoredReply, text: string, lang: Lang | undefined, provider: Provider, signal: AbortSignal) {
+  async function run(reply: StoredReply, text: string, lang: Lang | undefined, provider: Provider, signal: AbortSignal, edits: ReturnType<typeof watchEdits>) {
     try {
       const events = runReply({
         store, provider, text, signal, lang, replyId: reply.replyId, host: opts.host?.(), heartbeatMs: opts.heartbeatMs,
@@ -162,7 +174,10 @@ export function createChat(opts: {
           if (e.stopped) reply.stopped = true;
           if (e.mixed) reply.mixed = true;
         }
-        if (e.type === 'tool' && e.status !== 'start') save();
+        if (e.type === 'tool' && e.status !== 'start') {
+          settle(reply, edits);
+          save();
+        }
         opts.broadcast(e);
       }
     } catch (e) {
@@ -178,6 +193,7 @@ export function createChat(opts: {
       opts.broadcast({ type: 'error', code: 'failed' });
       opts.broadcast({ type: 'done', replyId: reply.replyId, revisionBefore: reply.revisionBefore, revisionAfter: reply.revisionAfter, changed: reply.changed });
     } finally {
+      edits.off();
       delete reply.pending;
       if (signal.aborted) reply.stopped = true;
       save();
@@ -198,8 +214,9 @@ export function createChat(opts: {
       messages.push({ role: 'user', text, at: Date.now() }, reply);
       save();
       const abort = new AbortController();
-      const done = run(reply, text, lang, provider, abort.signal).finally(() => { current = null; });
-      current = { abort, done, reply };
+      const edits = watchEdits(store);
+      const done = run(reply, text, lang, provider, abort.signal, edits).finally(() => { current = null; });
+      current = { abort, done, reply, edits };
       return { replyId: reply.replyId };
     },
 
@@ -231,8 +248,10 @@ export function createChat(opts: {
       const running = current;
       if (!running) return Promise.resolve();
       running.abort.abort();
-      // saved now, in case the running tool outlasts the wait: the next open finds it stopped
+      // saved now, in case the running tool outlasts the wait: the next open finds it stopped, with
+      // what it changed so far (and so its undo)
       running.reply.stopped = true;
+      settle(running.reply, running.edits);
       try {
         if (store.progress?.source === 'assistant') store.stopProgress();
       } catch { /* the plan stays for the next open to stop */ }

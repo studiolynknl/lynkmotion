@@ -73,16 +73,7 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
   };
 
   const revisionBefore = store.project.revision;
-  // Someone else's edit while the reply runs: a change by another source, or a revision that moved by
-  // more than the assistant's own step (an edit from another process taken in on the way).
-  let mixed = false;
-  let last = revisionBefore;
-  const onChange = (ev: ChangeEvent) => {
-    if (ev.revision === last) return; // a transcript saved: not part of the undo history
-    if (ev.source !== 'assistant' || ev.revision !== last + 1) mixed = true;
-    last = ev.revision;
-  };
-  store.on('change', onChange);
+  const edits = watchEdits(store);
 
   let error: ChatErrorCode | null = null;
   let stopped = false;
@@ -140,7 +131,7 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
       }
     }
   } finally {
-    store.off('change', onChange);
+    edits.off();
   }
 
   // The plan of a reply that did not finish ends as stopped; one that finished without saying so, as
@@ -154,11 +145,32 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
   } catch { /* the project was closed meanwhile: the next open stops a plan left open (see chat-store.ts) */ }
 
   const revisionAfter = store.project.revision;
-  if (revisionAfter !== last) mixed = true;
+  const mixed = edits.mixed();
   if (error) yield { type: 'error', code: error };
   yield {
     type: 'done', replyId, revisionBefore, revisionAfter, changed: revisionAfter !== revisionBefore,
     ...(stopped ? { stopped: true as const } : {}), ...(mixed ? { mixed: true as const } : {}),
+  };
+}
+
+/**
+ * Whether someone else edited the project since this call: a change by another source, or a revision
+ * that moved by more than the assistant's own step (an edit from another process taken in on the way).
+ * Then undoing the reply would undo their edit too. `mixed()` also counts a revision that moved after
+ * the watch stopped.
+ */
+export function watchEdits(store: ProjectStore): { mixed(): boolean; off(): void } {
+  let mixed = false;
+  let last = store.project.revision;
+  const onChange = (ev: ChangeEvent) => {
+    if (ev.revision === last) return; // a transcript saved: not part of the undo history
+    if (ev.source !== 'assistant' || ev.revision !== last + 1) mixed = true;
+    last = ev.revision;
+  };
+  store.on('change', onChange);
+  return {
+    mixed: () => mixed || store.project.revision !== last,
+    off: () => store.off('change', onChange),
   };
 }
 

@@ -1,6 +1,6 @@
 # Lynk Motion 0.3.1 — design
 
-Status: approved by Lars (17 December 2026), pending the builder check.
+Status: approved by Lars (17 December 2026); builder check done and folded in.
 
 ## Intent
 
@@ -114,7 +114,9 @@ can wait.
 ### 3. ChatGPT in the connect dialog
 
 `ConnectDialog` ("Claude koppelen") becomes "AI-app koppelen" with two tabs, Claude and ChatGPT.
-Claude keeps today's steps and JSON. ChatGPT gets the steps that worked on Lars's Mac: in the
+Claude keeps today's steps and JSON. The ChatGPT tab shows on macOS and Windows; Lars checks in the
+first test build whether the Windows ChatGPT app can add STDIO servers, and if not the tab is hidden
+on Windows before the release (Lars, after the check). ChatGPT gets the steps that worked on Lars's Mac: in the
 ChatGPT app, Settings → MCP-servers → add, type STDIO, and three copy fields (command, arguments one
 per line, environment `ELECTRON_RUN_AS_NODE=1`) filled from the same launch data as the Claude JSON
 (`agentConfigFor` in `apps/desktop/src/agent.ts`). `docs/desktop.md` gets the same section.
@@ -122,9 +124,11 @@ per line, environment `ELECTRON_RUN_AS_NODE=1`) filled from the same launch data
 ### 4. Connected view
 
 **Who is connected.** `lynk mcp` reads the client's name from the MCP handshake (the SDK's
-`getClientVersion()` once initialised) and classifies it: a name containing `claude` → `claude`;
-containing `openai` or `chatgpt` → `chatgpt`; otherwise `other` with the raw name (trimmed, at most
-40 printable characters). It writes `<userConfigDir>/mcp-clients/<pid>.json`
+`getClientVersion()` once initialised) and classifies it against a list of known names: the Claude
+desktop app → `claude`, the ChatGPT app → `chatgpt`; anything else (Claude Code, Codex, Cursor, …)
+→ `other`, shown with a readable name where known ("Claude Code") or the raw name (trimmed, at most
+40 printable characters). Only `claude` and `chatgpt` get an Open button. *(Builder's call, after the
+check: matching on "contains claude" would send Claude Code users to the desktop app.)* It writes `<userConfigDir>/mcp-clients/<pid>.json`
 `{ client, name, pid, at }` and removes it on exit. A file whose pid is gone does not count (same
 liveness rule as `current-project.json` in `apps/cli/src/current.ts`). The studio server reads the
 folder and tells the page which AI apps are connected (the most recently started one first);
@@ -152,6 +156,16 @@ as it is.
 
 The tool-rail label shows the key's provider when there is a key, otherwise the connected app's
 name, otherwise "AI".
+
+**Claude-only wording elsewhere.** Today several places assume the MCP client is Claude ("Claude is
+bezig", "Claude was klaar om …", the handover "Claude bewerkt je video", "Notitie voor Claude", the
+connect dialog's "Claude is gekoppeld"). They follow who is doing the work: progress reported over
+MCP names the connected app (the most recently started one when there are several), progress from
+the in-app assistant names the key's provider, and "de AI" is used when nobody is known
+("Notitie voor de AI"). The connect dialog's "gekoppeld" line uses the presence folder for the app
+of the open tab. The studio's existing `connected` flag (an MCP edit came in) stays only for its
+timing use in `store.ts`; names and presence come from the new folder. *(Builder's call, after the
+check.)*
 
 **Open button.** Desktop only, through a trusted IPC call `lynk:open-ai-app` with `'claude' |
 'chatgpt'`. macOS: open the installed app by bundle id; Windows: open the installed app if it can
@@ -181,9 +195,13 @@ up over 0.4 s after) returned as breakpoints by one pure function, used by previ
 100% while the export allows 400%). Gain per tick = volume × fades × normalize × duck envelope.
 
 **Export** (`packages/engine/src/export/audio.ts`) applies the same product: normalize as a fixed
-`volume`, ducking as a time-varying volume from the same breakpoints. When any clip has
-`normalize` on, the final mix passes a true-peak limiter at −1 dBTP. Preview and export must agree
-within 0.5 dB at sampled times (a test checks the breakpoints both sides use, not the audio).
+`volume`, ducking as a time-varying volume from the same breakpoints. The export's existing master
+stage stays as it is: two-pass `loudnorm` on the whole mix, −14 LUFS, −1 dBTP, on by default
+(`export/index.ts`, `presets.ts`). No extra limiter. Per-clip "Gelijk niveau" is about evening out
+clips against each other; the master stage sets the final level. *(Builder's call, after the check:
+the preview gets no master stage, as today; parity covers the per-clip gains.)* Preview and export
+must agree within 0.5 dB on the per-clip gain at sampled times (a test checks the breakpoints both
+sides use, not the audio).
 
 **Denoise** renders `<project>/.cache/denoised/<mediaId>.m4a` once with FFmpeg's `afftdn`, in the
 background like proxies, when a clip with `denoise` first needs it. Preview plays that file as the
@@ -244,6 +262,10 @@ person would notice goes to Lars before it is fixed. Already known: the preview 
 section 5).
 
 ### 9. Release
+
+0.3.1 is released only once everything in this document is decided and built, including section 2
+(the transcription default) and every sweep finding Lars has to decide (Lars, after the check: the
+release waits rather than leaving parts for a later version).
 
 Version 0.3.1 in `apps/desktop/package.json` (and the packages that carry the version). Docs:
 `docs/desktop.md`, the agent playbook (new clip fields, context lines), `docs/screenshots/VERSCHILLEN.md`

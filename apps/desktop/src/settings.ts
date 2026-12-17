@@ -17,6 +17,8 @@ export interface Settings {
   recent: string[];
   /** Download and install new versions in the background (Instellingen › Automatisch bijwerken). */
   autoUpdate: boolean;
+  /** Draw the window without DirectComposition (Instellingen › Compatibele weergave, Windows; see display.ts). */
+  compatibleDisplay: boolean;
   prefs: StudioPrefs;
   /** Settings › AI-assistent: the provider she chose. */
   assistant: { provider: ProviderId };
@@ -67,6 +69,7 @@ export function loadSettings(dataDir: string): Settings {
   return {
     recent,
     autoUpdate: raw.autoUpdate !== false,
+    compatibleDisplay: raw.compatibleDisplay === true,
     prefs: cleanPrefs(raw.prefs),
     assistant: { provider: isProviderId(provider) ? provider : 'claude' },
     keys: cleanKeys(raw.keys),
@@ -91,6 +94,10 @@ export function removeRecent(dataDir: string, projectDir: string): Settings {
 
 export function setAutoUpdate(dataDir: string, on: boolean): Settings {
   return save(dataDir, { ...loadSettings(dataDir), autoUpdate: on });
+}
+
+export function setCompatibleDisplay(dataDir: string, on: boolean): Settings {
+  return save(dataDir, { ...loadSettings(dataDir), compatibleDisplay: on });
 }
 
 /** Change some of the studio's settings; unknown keys and values are dropped. */

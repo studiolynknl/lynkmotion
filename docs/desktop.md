@@ -44,6 +44,7 @@ The settings button at the top right opens **Instellingen** (**Settings**), on t
 - **Rustige beweging** (**Calm motion**): Systeem, Aan or Uit. With less motion, panels fade instead of sliding, in 300 ms at most.
 - **Veilige zones tonen** (**Show safe zones**): shows where the buttons of TikTok and Instagram fall over the video.
 - **Automatisch bijwerken** (**Update automatically**), only in the app: see [Updates](#updates).
+- **Compatibele weergave** (**Compatible display**), only in the Windows app, off by default. Turn it on when your screens go black for a moment as Lynk Motion opens or closes, as they can with DisplayLink docks and USB screens. The window is then drawn without DirectComposition (Chromium's `--disable-direct-composition`); the graphics card still draws it. The change applies after a restart: **Werkt na herstarten.** (**Takes effect after a restart.**) with **Nu herstarten** (**Restart now**), which closes the project and starts the app again.
 
 **AI-assistent** (**AI assistant**) sets up the chat in the app:
 

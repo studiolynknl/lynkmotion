@@ -10,12 +10,18 @@ interface DesktopBridge {
   showItemInFolder?: (path: string) => Promise<boolean>;
   getAutoUpdate?: () => Promise<boolean | null>;
   setAutoUpdate?: (on: boolean) => Promise<boolean | null>;
+  getCompatibleDisplay?: () => Promise<CompatibleDisplay | null>;
+  setCompatibleDisplay?: (on: boolean) => Promise<CompatibleDisplay | null>;
+  relaunch?: () => Promise<boolean>;
   onOpenConnect?: (cb: () => void) => () => void;
   getPrefs?: () => Promise<unknown>;
   setPrefs?: (prefs: Record<string, unknown>) => Promise<unknown>;
   openKeyPage?: (provider: string) => Promise<boolean>;
   agentConfig?: () => Promise<{ config: Record<string, unknown>; command: string } | null>;
 }
+
+/** Compatibele weergave (the Windows app only): `on` as saved, `active` as the app started; a restart applies `on`. */
+export interface CompatibleDisplay { on: boolean; active: boolean }
 
 function bridge(): DesktopBridge | null {
   return (globalThis as unknown as { lynkDesktop?: DesktopBridge }).lynkDesktop ?? null;
@@ -41,6 +47,11 @@ export const desktop = {
   hasAutoUpdate: () => typeof bridge()?.getAutoUpdate === 'function',
   getAutoUpdate: () => bridge()?.getAutoUpdate?.() ?? Promise.resolve(null),
   setAutoUpdate: (on: boolean) => bridge()?.setAutoUpdate?.(on) ?? Promise.resolve(null),
+  /** Compatibele weergave: null in a browser and on macOS (nothing to switch there). */
+  getCompatibleDisplay: () => bridge()?.getCompatibleDisplay?.() ?? Promise.resolve(null),
+  setCompatibleDisplay: (on: boolean) => bridge()?.setCompatibleDisplay?.(on) ?? Promise.resolve(null),
+  /** "Nu herstarten": the app quits and starts again. */
+  relaunch: () => bridge()?.relaunch?.() ?? Promise.resolve(false),
   /** The app's version, when running inside the desktop app. */
   version: async () => (await bridge()?.info?.())?.version ?? null,
   /** Help › Connect in the desktop app's menu. */

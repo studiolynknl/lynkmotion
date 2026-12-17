@@ -132,6 +132,8 @@
 }
 .ui-setting-title { font-size: 15px; line-height: 22px; font-weight: 500; }
 .ui-setting-sub { font-size: 13px; line-height: 18px; color: var(--text-dim); }
+/* a setting that applies after a restart: the note and "Nu herstarten" under its text */
+.ui-setting-restart { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-2); color: var(--text); }
 .ui-version { color: var(--text-dim); font-variant-numeric: tabular-nums; }
 
 /* ---------- Tabs (Instellingen: Algemeen, AI-assistent) ---------- */

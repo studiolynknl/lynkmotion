@@ -157,6 +157,61 @@ describe('desktop app', () => {
   });
 });
 
+describe('Compatibele weergave (Windows)', () => {
+  it('is read at start, switched in Instellingen › Algemeen, and offers Nu herstarten until the app restarts', async () => {
+    const userData = tempDir('lynk-desktop-');
+    writeFileSync(join(userData, 'settings.json'), JSON.stringify({ recent: [], autoUpdate: true, compatibleDisplay: true }));
+    const { app, page, errors } = await launch(userData, {}, 'nl');
+    let quit = false;
+    try {
+      // the switch Chromium read at start: DirectComposition is off on Windows only
+      expect(await app.evaluate(({ app }) => app.commandLine.hasSwitch('disable-direct-composition'))).toBe(process.platform === 'win32');
+      await page.waitForSelector('[data-testid=welcome]');
+      await page.click('[data-testid=settings-open]');
+      const dlg = page.locator('[data-testid=settings-dialog]');
+      await dlg.waitFor();
+      await dlg.getByRole('tab', { name: 'Algemeen' }).click();
+      await dlg.locator('[data-testid=settings-auto-update]').waitFor();
+      const toggle = dlg.locator('[data-testid=settings-compatible-display]');
+      if (process.platform !== 'win32') {
+        // only Windows draws through DirectComposition: elsewhere there is no such setting
+        expect(await toggle.count()).toBe(0);
+        expect(await page.evaluate(() => (window as unknown as { lynkDesktop: { getCompatibleDisplay(): Promise<unknown> } }).lynkDesktop.getCompatibleDisplay())).toBeNull();
+        expect(errors).toEqual([]);
+        return;
+      }
+      expect(await dlg.textContent()).toContain('Compatibele weergave');
+      expect(await toggle.getAttribute('aria-checked')).toBe('true');
+      // as the app started: nothing to restart for
+      expect(await dlg.locator('[data-testid=settings-restart]').count()).toBe(0);
+      await toggle.click();
+      await expect.poll(() => JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf8')).compatibleDisplay).toBe(false);
+      const note = dlg.locator('[data-testid=settings-restart-note]');
+      await note.waitFor();
+      expect(await note.textContent()).toBe('Werkt na herstarten.');
+      // switched back: as the app started again, so the note goes
+      await toggle.click();
+      await note.waitFor({ state: 'detached' });
+      await toggle.click();
+      await note.waitFor();
+      // Nu herstarten: the app asks Electron to start it again, and quits
+      const marker = join(userData, 'relaunched');
+      await app.evaluate(({ app }, file) => {
+        const fs = process.getBuiltinModule('node:fs') as typeof import('node:fs');
+        app.relaunch = () => fs.writeFileSync(file, 'yes');
+      }, marker);
+      const closed = app.waitForEvent('close');
+      await dlg.locator('[data-testid=settings-restart]').click();
+      await closed;
+      quit = true;
+      expect(readFileSync(marker, 'utf8')).toBe('yes');
+      expect(errors).toEqual([]);
+    } finally {
+      if (!quit) await app.close();
+    }
+  });
+});
+
 /** A settings file that lists these project folders as recent, newest first. */
 function withRecent(dirs: string[]): string {
   const userData = tempDir('lynk-desktop-');

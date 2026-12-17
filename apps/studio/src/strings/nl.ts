@@ -275,6 +275,8 @@ export const nl: Strings = {
     motion: 'Rustige beweging', motionSub: 'Minder animatie. Volgt standaard je systeeminstelling.',
     motionOptions: { system: 'Systeem', on: 'Aan', off: 'Uit' },
     updates: 'Automatisch bijwerken', updatesSub: 'Nieuwe versies worden op de achtergrond geïnstalleerd.',
+    display: 'Compatibele weergave', displaySub: 'Zet dit aan als je schermen even zwart worden bij het openen of sluiten van Lynk Motion, bijvoorbeeld met een DisplayLink-dock.',
+    displayRestart: 'Werkt na herstarten.', restartNow: 'Nu herstarten',
     done: 'Klaar', version: (v: string) => `Lynk Motion ${v}`,
     reason: {
       needKey: (name: string) => `${name} heeft eerst je sleutel nodig. Zet hem hieronder erin, dan kun je beginnen.`,

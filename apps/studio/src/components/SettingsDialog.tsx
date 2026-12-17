@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { assistant, hintParts, KEY_PAGES, PROVIDERS, type AssistantError, type AssistantResult, type AssistantView, type ProviderId } from '../lib/assistant.ts';
-import { desktop } from '../lib/desktop.ts';
+import { desktop, type CompatibleDisplay } from '../lib/desktop.ts';
 import { getMotionPreference, setMotionPreference, type MotionPreference } from '../lib/motion.ts';
 import { setSafeZones, useSafeZones } from '../lib/prefs.ts';
 import { getLang, setLang, useStrings, type Lang } from '../strings/index.ts';
@@ -16,24 +16,29 @@ declare const __LYNK_VERSION__: string;
 
 export type SettingsTab = 'general' | 'assistant';
 
-function Row({ title, sub, children, testId }: { title: string; sub: string; children: ReactNode; testId?: string }) {
+function Row({ title, sub, children, testId, below }: { title: string; sub: string; children: ReactNode; testId?: string; below?: ReactNode }) {
   return (
     <div className="ui-setting" data-testid={testId}>
       <div>
         <div className="ui-setting-title">{title}</div>
         <div className="ui-setting-sub">{sub}</div>
+        {below}
       </div>
       {children}
     </div>
   );
 }
 
-/** Algemeen: language (switches at once), safe zones, Rustige beweging, automatic updates (only in the app), the version. */
+/**
+ * Algemeen: language (switches at once), safe zones, Rustige beweging, automatic updates (only in the app),
+ * Compatibele weergave (only in the Windows app; applies after a restart, offered here), the version.
+ */
 function GeneralSettings() {
   const s = useStrings(); const S = s.settings;
   const safe = useSafeZones();
   const [motion, setMotion] = useState<MotionPreference>(getMotionPreference);
   const [autoUpdate, setAutoUpdate] = useState<boolean | null>(null);
+  const [display, setDisplay] = useState<CompatibleDisplay | null>(null);
   const [version, setVersion] = useState(__LYNK_VERSION__);
   const lang = getLang();
 
@@ -41,6 +46,7 @@ function GeneralSettings() {
     if (!desktop.hasAutoUpdate()) return;
     let live = true;
     void desktop.getAutoUpdate().then((on) => { if (live && on !== null) setAutoUpdate(on); });
+    void desktop.getCompatibleDisplay().then((d) => { if (live && d) setDisplay(d); });
     void desktop.version().then((v) => { if (live && v) setVersion(v); });
     return () => { live = false; };
   }, []);
@@ -68,6 +74,25 @@ function GeneralSettings() {
             <Toggle
               checked={autoUpdate} label={S.updates} testId="settings-auto-update"
               onChange={(on) => { setAutoUpdate(on); void desktop.setAutoUpdate(on); }}
+            />
+          </Row>
+        )}
+        {display && (
+          <Row
+            title={S.display} sub={S.displaySub}
+            below={display.on !== display.active && (
+              <div className="ui-setting-restart">
+                <span className="t-label" data-testid="settings-restart-note">{S.displayRestart}</span>
+                <button type="button" className="btn small" onClick={() => void desktop.relaunch()} data-testid="settings-restart">{S.restartNow}</button>
+              </div>
+            )}
+          >
+            <Toggle
+              checked={display.on} label={S.display} testId="settings-compatible-display"
+              onChange={(on) => {
+                setDisplay({ ...display, on });
+                void desktop.setCompatibleDisplay(on).then((d) => { if (d) setDisplay(d); });
+              }}
             />
           </Row>
         )}

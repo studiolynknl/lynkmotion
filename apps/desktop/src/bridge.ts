@@ -39,6 +39,14 @@ export function desktopBridge(ipc: RendererIpc, platform: string, pathForFile: (
     showItemInFolder: (path: string) => ipc.invoke('lynk:show-item', path),
     getAutoUpdate: () => ipc.invoke('lynk:get-auto-update'),
     setAutoUpdate: (on: boolean) => ipc.invoke('lynk:set-auto-update', on),
+    /**
+     * Compatibele weergave (Windows only, null elsewhere): `on` as saved, `active` as the app started with
+     * it. They differ until the app restarts.
+     */
+    getCompatibleDisplay: () => ipc.invoke('lynk:get-compatible-display'),
+    setCompatibleDisplay: (on: boolean) => ipc.invoke('lynk:set-compatible-display', on),
+    /** "Nu herstarten": the app closes the project, quits and starts again. */
+    relaunch: () => ipc.invoke('lynk:relaunch'),
     /** The studio's settings (language, Rustige beweging, safe zones), the same for every project. */
     getPrefs: () => ipc.invoke('lynk:get-prefs'),
     setPrefs: (prefs: Record<string, unknown>) => ipc.invoke('lynk:set-prefs', prefs),

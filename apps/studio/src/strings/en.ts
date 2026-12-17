@@ -276,6 +276,8 @@ export const en = {
     motion: 'Calm motion', motionSub: 'Less animation. Follows your system setting by default.',
     motionOptions: { system: 'System', on: 'On', off: 'Off' },
     updates: 'Update automatically', updatesSub: 'New versions are installed in the background.',
+    display: 'Compatible display', displaySub: 'Turn this on if your screens go black for a moment when Lynk Motion opens or closes, for example with a DisplayLink dock.',
+    displayRestart: 'Takes effect after a restart.', restartNow: 'Restart now',
     done: 'Done', version: (v: string) => `Lynk Motion ${v}`,
     reason: {
       needKey: (name: string) => `${name} needs your key first. Add it below, then you can start.`,

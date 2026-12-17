@@ -86,6 +86,7 @@ Per scherm staat hieronder wat anders is dan het canvas. **Opgelost** betekent d
 
 - Instellingen heeft nu twee tabbladen: Algemeen (dit scherm) en AI-assistent (zie R3-01). Binnen een project opent het op Algemeen.
 - "Automatisch bijwerken" staat er alleen in de app, niet in de browser.
+- "Compatibele weergave" staat er alleen in de Windows-app, onder "Automatisch bijwerken", en staat standaard uit. Het is nieuw na 0.3.0: met DisplayLink-docks en USB-schermen gaan de schermen anders even op zwart als Lynk Motion opent of sluit. Na omzetten staat eronder "Werkt na herstarten." met de knop "Nu herstarten".
 - **Jouw keuze:** Veilige zones is één schakelaar voor alle platforms. Het controleblad noemt "instelbaar per platform".
 
 ## R3-01 Instellingen vanaf het startscherm

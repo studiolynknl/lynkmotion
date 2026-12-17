@@ -1,10 +1,12 @@
 import { EventEmitter } from 'node:events';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { agentConfigFor, insideFolder } from '../src/agent.ts';
 import { desktopBridge, testBridge } from '../src/bridge.ts';
-import { loadSettings, setAutoUpdate, setStudioPrefs } from '../src/settings.ts';
+import { displaySwitches } from '../src/display.ts';
+import { loadSettings, setAutoUpdate, setCompatibleDisplay, setStudioPrefs } from '../src/settings.ts';
 import { startUpdates } from '../src/updates.ts';
 
 describe('desktop bridge', () => {
@@ -13,7 +15,7 @@ describe('desktop bridge', () => {
     const ipc = Object.assign(new EventEmitter(), { invoke: async (...a: unknown[]) => { calls.push(a); return a[0]; } });
     const api = desktopBridge(ipc, 'win32');
     expect(api.platform).toBe('win32');
-    expect(Object.keys(api).sort()).toEqual(['agentConfig', 'assistant', 'forget', 'getAutoUpdate', 'getPrefs', 'importFiles', 'info', 'newProject', 'onOpenConnect', 'openKeyPage', 'openProject', 'platform', 'setAutoUpdate', 'setPrefs', 'showItemInFolder', 'welcome'].sort());
+    expect(Object.keys(api).sort()).toEqual(['agentConfig', 'assistant', 'forget', 'getAutoUpdate', 'getCompatibleDisplay', 'getPrefs', 'importFiles', 'info', 'newProject', 'onOpenConnect', 'openKeyPage', 'openProject', 'platform', 'relaunch', 'setAutoUpdate', 'setCompatibleDisplay', 'setPrefs', 'showItemInFolder', 'welcome'].sort());
     await api.showItemInFolder('/p/exports/a.mp4');
     await api.getAutoUpdate();
     await api.setAutoUpdate(false);
@@ -25,10 +27,14 @@ describe('desktop bridge', () => {
     await api.assistant.setProvider('chatgpt');
     await api.openKeyPage('chatgpt');
     await api.agentConfig();
+    await api.getCompatibleDisplay();
+    await api.setCompatibleDisplay(true);
+    await api.relaunch();
     expect(calls).toEqual([
       ['lynk:show-item', '/p/exports/a.mp4'], ['lynk:get-auto-update'], ['lynk:set-auto-update', false], ['lynk:get-prefs'], ['lynk:set-prefs', { lang: 'en' }],
       ['lynk:assistant-get', { fresh: false }], ['lynk:assistant-get', { fresh: true }], ['lynk:assistant-set-key', { provider: 'claude', key: 'sk-ant-x' }], ['lynk:assistant-set-provider', { provider: 'chatgpt' }],
       ['lynk:open-key-page', { provider: 'chatgpt' }], ['lynk:agent-config'],
+      ['lynk:get-compatible-display'], ['lynk:set-compatible-display', true], ['lynk:relaunch'],
     ]);
     let opened = 0;
     const off = api.onOpenConnect(() => opened++);
@@ -82,7 +88,29 @@ describe('automatic updates setting', () => {
     const data = tempDir();
     expect(loadSettings(data).autoUpdate).toBe(true);
     setAutoUpdate(data, false);
-    expect(loadSettings(data)).toEqual({ recent: [], autoUpdate: false, prefs: {}, assistant: { provider: 'claude' }, keys: {} });
+    expect(loadSettings(data)).toEqual({ recent: [], autoUpdate: false, compatibleDisplay: false, prefs: {}, assistant: { provider: 'claude' }, keys: {} });
+  });
+});
+
+describe('Compatibele weergave', () => {
+  it('is off by default, persists in settings.json, and reads only true as on', () => {
+    const data = tempDir();
+    expect(loadSettings(data).compatibleDisplay).toBe(false);
+    setCompatibleDisplay(data, true);
+    expect(loadSettings(data).compatibleDisplay).toBe(true);
+    // the other settings stay
+    expect(loadSettings(data).autoUpdate).toBe(true);
+    setCompatibleDisplay(data, false);
+    expect(loadSettings(data).compatibleDisplay).toBe(false);
+    writeFileSync(join(data, 'settings.json'), JSON.stringify({ compatibleDisplay: 'yes' }));
+    expect(loadSettings(data).compatibleDisplay).toBe(false);
+  });
+
+  it('turns DirectComposition off on Windows only, and only when it is on', () => {
+    expect(displaySwitches('win32', true)).toEqual(['disable-direct-composition']);
+    expect(displaySwitches('win32', false)).toEqual([]);
+    expect(displaySwitches('darwin', true)).toEqual([]);
+    expect(displaySwitches('linux', true)).toEqual([]);
   });
 });
 

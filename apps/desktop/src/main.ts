@@ -12,7 +12,8 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, safe
 import { editMenu, platformMenu } from './menu.ts';
 import { applyToolEnv, lynkCommand, MissingToolError, resolveResources, testHook } from './paths.ts';
 import { agentConfigFor, insideFolder } from './agent.ts';
-import { addRecent, loadSettings, removeRecent, setAutoUpdate, setStudioPrefs } from './settings.ts';
+import { addRecent, loadSettings, removeRecent, setAutoUpdate, setCompatibleDisplay, setStudioPrefs } from './settings.ts';
+import { displaySwitches } from './display.ts';
 import { windowOptions } from './window.ts';
 import { TEST_FLAG } from './bridge.ts';
 import { projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
@@ -30,6 +31,9 @@ const GITHUB = 'https://github.com/studiolynknl/lynkmotion';
 const testUserData = testHook(process.env, 'LYNK_DESKTOP_USER_DATA');
 if (testUserData) app.setPath('userData', testUserData);
 const userData = app.getPath('userData');
+// Compatibele weergave (Windows): Chromium reads its switches once, before the app is ready (see display.ts)
+const compatibleDisplayAtStart = loadSettings(userData).compatibleDisplay;
+for (const sw of displaySwitches(process.platform, compatibleDisplayAtStart)) app.commandLine.appendSwitch(sw);
 // the bundled tools and studio, found as the bundled lynk finds them; the server process inherits them.
 // A tool missing from this Mac's slice (tools/darwin-arm64 or tools/darwin-x64) stops the app at start, naming the file.
 let missingTool: MissingToolError | null = null;
@@ -440,6 +444,21 @@ function registerIpc() {
     }
     if (on) void updates?.check();
     return s.autoUpdate;
+  });
+  // Compatibele weergave: Windows only (null elsewhere); `active` is what the app started with
+  const compatibleDisplay = () => ({ on: loadSettings(userData).compatibleDisplay, active: compatibleDisplayAtStart });
+  ipcMain.handle('lynk:get-compatible-display', (e) => (trusted(e) && process.platform === 'win32' ? compatibleDisplay() : null));
+  ipcMain.handle('lynk:set-compatible-display', (e, on: unknown) => {
+    if (!trusted(e) || process.platform !== 'win32' || typeof on !== 'boolean') return null;
+    setCompatibleDisplay(userData, on);
+    return compatibleDisplay();
+  });
+  // "Nu herstarten": before-quit closes the project and its server first, then the app starts again
+  ipcMain.handle('lynk:relaunch', (e) => {
+    if (!trusted(e)) return false;
+    app.relaunch();
+    app.quit();
+    return true;
   });
   // "Waar vind ik mijn sleutel?": the provider's key page in her browser, and no other address
   ipcMain.handle('lynk:open-key-page', (e, body: unknown) => {

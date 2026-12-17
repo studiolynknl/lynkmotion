@@ -1,9 +1,9 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { findClip, projectDuration, snapTime, type Analysis, type Clip, type Progress, type Project, type Transcript } from '@lynkmotion/core';
-import { assistant, type ProviderId } from './assistant.ts';
+import { assistant, type KeyStatus, type ProviderId } from './assistant.ts';
 import { deriveStage, type Stage } from './stage.ts';
-import { api, CHAT_ERRORS, connectEvents, type ChatErrorCode, type ChatEvent, type ChatMessage, type ChatReply, type ChatSendResult, type ChatUndoResult, type ExportJob, type OpError, type ServerEvent } from './api.ts';
+import { api, CHAT_ERRORS, connectEvents, type ActivityEntry, type ChatErrorCode, type ChatEvent, type ChatMessage, type ChatReply, type ChatSendResult, type ChatUndoResult, type ClientPresence, type ExportJob, type OpError, type ServerEvent } from './api.ts';
 import { playhead } from './playhead.ts';
 
 export interface Activity { id: number; source: string; kind: string; revision: number; at: number }
@@ -64,6 +64,12 @@ interface Studio {
   settingsReason: SettingsReason | null;
   /** An edit or progress report came in over MCP this session: Claude is connected. Never resets. */
   claudeSeen: boolean;
+  /** AI apps connected over MCP now (the presence folder, via the server). */
+  aiApps: ClientPresence[];
+  /** What those apps did in this project, the last 200 lines of its activity log (`activity` below is the edits). */
+  aiActivity: ActivityEntry[];
+  /** How the in-app assistant's key does; null until asked. Only 'missing' means there is no key. */
+  keyStatus: KeyStatus | null;
   /** Edits that arrived from somewhere else (agents via MCP/CLI, other windows). */
   activity: Activity[];
   error: (OpError & { at: number }) | { message: string; at: number; code?: string; hint?: string } | null;
@@ -152,6 +158,9 @@ export const useStudio = create<Studio>((set, get) => ({
   settingsReason: null,
   claudeSeen: false,
   activity: [],
+  aiApps: [],
+  aiActivity: [],
+  keyStatus: null,
   error: null,
   busy: null,
   progress: null,
@@ -295,8 +304,16 @@ useStudio.subscribe((s, prev) => { if (s.time !== prev.time) playhead.set(s.time
 // Settings closed: she may have chosen the other provider, whose name the chat shows.
 useStudio.subscribe((s, prev) => {
   if (prev.dialog !== 'settings' || s.dialog === 'settings') return;
-  void assistant.get().then((r) => { if (r.ok && r.info.provider !== useStudio.getState().chatProvider) useStudio.setState({ chatProvider: r.info.provider }); });
+  void refreshKey();
 });
+
+/** The provider and key status as the backend has them: the chat panel's states and the rail label follow. */
+export async function refreshKey(): Promise<void> {
+  const r = await assistant.get();
+  if (!r.ok) return;
+  const st = useStudio.getState();
+  if (r.info.provider !== st.chatProvider || r.info.status !== st.keyStatus) useStudio.setState({ chatProvider: r.info.provider, keyStatus: r.info.status });
+}
 
 let evaluated = false;
 /** The id of the reply whose `done` came last: the answer to its POST may arrive after it. */
@@ -478,6 +495,9 @@ function sceneVersionsUpdate(next: Record<string, number> | undefined): { sceneV
   return same ? {} : { sceneVersions: next };
 }
 
+/** Lines of the AI apps' activity the page keeps. */
+const AI_ACTIVITY_KEPT = 200;
+
 export function onEvent(e: ServerEvent) {
   switch (e.type) {
     case 'hello': {
@@ -489,6 +509,7 @@ export function onEvent(e: ServerEvent) {
         loaded: true, project: e.project, transcripts: e.transcripts, analysis: e.analysis, analyzing: e.analyzing,
         canUndo: e.canUndo, canRedo: e.canRedo, fonts: e.fonts, jobs: Object.fromEntries(e.jobs.map((j) => [j.id, j])),
         ...sceneVersionsUpdate(e.sceneVersions),
+        aiApps: e.clients ?? [], aiActivity: (e.activity ?? []).slice(-AI_ACTIVITY_KEPT),
         ...(e.progress?.source === 'mcp' ? { claudeSeen: true } : {}),
       });
       if (e.testHooks) exposeTestHooks();
@@ -529,6 +550,12 @@ export function onEvent(e: ServerEvent) {
       useStudio.setState({ analyzing: [...analyzing], analysis });
       break;
     }
+    case 'activity':
+      useStudio.setState({ aiActivity: [...useStudio.getState().aiActivity, ...e.entries].slice(-AI_ACTIVITY_KEPT) });
+      break;
+    case 'clients':
+      useStudio.setState({ aiApps: e.clients });
+      break;
     case 'scenes':
       useStudio.setState(sceneVersionsUpdate(e.sceneVersions));
       break;
@@ -552,6 +579,7 @@ export function onEvent(e: ServerEvent) {
 }
 
 export function startSync() {
+  void refreshKey();
   const stop = connectEvents(onEvent, (connected) => useStudio.setState({ connected }));
   const ticker = setInterval(() => evaluateStage(), 1000);
   return () => {

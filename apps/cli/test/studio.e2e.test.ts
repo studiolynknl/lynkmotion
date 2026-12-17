@@ -11,10 +11,11 @@ import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
+import { appendActivity, closeRenderers, getBrowser, ProjectStore, type ActivityLabel } from '@lynkmotion/engine';
 import { BUILTIN_SCENES, CAPTION_STYLE_PRESETS, clipBox, clipViewport, coverage, TEMPLATES, TEXT_STYLE_PRESETS, type Clip, type Project, type VisualClip } from '@lynkmotion/core';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { fileKeyStore, memoryKeyStore } from '../src/assistant/keys.ts';
+import { clientsDir, writePresence } from '../src/clients.ts';
 import { startStudioServer } from '../src/server.ts';
 import { anthropicError, headerText, startFakeApi, type FakeApi, type Reply } from './fake-providers.ts';
 import { cutsProject } from './playback-bench.ts';
@@ -2002,6 +2003,47 @@ describe('chat panel (e2e)', () => {
 
   const box = (p: Page, sel: string) => p.locator(sel).first().boundingBox();
 
+  it('without a key the panel offers to connect, then shows the AI app that connected and what it does', async () => {
+    const config = tempDir('lynk-config-');
+    const saved = process.env.LYNK_CONFIG_DIR;
+    process.env.LYNK_CONFIG_DIR = config;
+    const cp = await chatProject('Verbonden', { key: false });
+    const p = await openEditor(cp.srv.url);
+    try {
+      await openChat(p);
+      const panel = p.locator('.workspace [data-testid=chat-panel]');
+      await panel.locator('[data-testid=chat-setup]').waitFor();
+      expect(await panel.locator('[data-testid=chat-connect]').textContent()).toBe('Koppelen');
+      expect(await panel.locator('[data-testid=chat-use-key]').textContent()).toBe('Of vul een API-sleutel in');
+      expect(await p.textContent('[data-testid=rail-chat]')).toContain('AI');
+      // the button opens the connect dialog
+      await panel.locator('[data-testid=chat-connect]').click();
+      await p.locator('[data-testid=connect-dialog]').waitFor();
+      await p.keyboard.press('Escape');
+      await p.locator('[data-testid=connect-dialog]').waitFor({ state: 'detached' });
+      // ChatGPT connects (a live pid, like `lynk mcp` writes) and works in the project
+      writePresence(clientsDir(), { app: 'chatgpt', name: 'openai-mcp', label: 'ChatGPT', pid: process.pid, at: Date.now() });
+      const at = Date.now();
+      const entry = (id: string, status: 'start' | 'done', tool: string, label: ActivityLabel) => ({ id, at, app: 'chatgpt' as const, name: 'openai-mcp', tool, status, label });
+      appendActivity(cp.srv.store.paths.activity, entry('a1', 'start', 'apply_ops', { key: 'ops', count: 3 }));
+      appendActivity(cp.srv.store.paths.activity, entry('a1', 'done', 'apply_ops', { key: 'ops', count: 3 }));
+      appendActivity(cp.srv.store.paths.activity, entry('a2', 'done', 'get_frame', { key: 'frame', at: 12 }));
+      const connected = panel.locator('[data-testid=chat-connected]');
+      await connected.waitFor();
+      expect(await connected.textContent()).toContain('Verbonden met ChatGPT');
+      expect(await connected.locator('[data-testid=chat-open-app]').textContent()).toContain('Open ChatGPT');
+      await panel.locator('[data-testid=activity-row]').nth(1).waitFor();
+      expect(await panel.locator('[data-testid=activity-row]').allTextContents()).toEqual(['3 bewerkingen toegepast', 'Bekijkt beeld op 0:12']);
+      expect(await panel.locator('[data-testid=chat-connected-note]').textContent()).toBe('Typ je vraag in de ChatGPT-app.');
+      expect(await panel.locator('[data-testid=chat-composer]').count()).toBe(0);
+      expect(await p.textContent('[data-testid=rail-chat]')).toContain('ChatGPT');
+    } finally {
+      await p.close();
+      await cp.close();
+      if (saved === undefined) delete process.env.LYNK_CONFIG_DIR; else process.env.LYNK_CONFIG_DIR = saved;
+    }
+  });
+
   it('the working stage shows the plan inside the reply and the status Claude is bezig', async () => {
     const cp = await chatProject('Mijn tuin', { clips: false });
     const p = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
@@ -2570,16 +2612,14 @@ describe('chat panel (e2e)', () => {
       await p.close();
       await cp.close();
     }
-    // no key at all: the chat points to Settings, which opens on the AI tab with the reason
+    // no key at all: the panel offers to connect an AI app, and "Of vul een API-sleutel in" opens Settings on the AI tab with the reason
     const np = await chatProject('Geen sleutel', { key: false });
     const q = await openEditor(np.srv.url);
     try {
       await openChat(q);
-      await send(q, 'Maak de titel groter');
-      const error = q.locator('.workspace [data-testid=chat-reply] [data-testid=chat-error]');
-      await error.waitFor({ timeout: 10_000 });
-      expect(await error.textContent()).toContain('Claude heeft eerst je sleutel nodig.');
-      await error.getByRole('button', { name: 'Naar Instellingen' }).click();
+      await q.locator('.workspace [data-testid=chat-setup]').waitFor();
+      expect(await q.locator('.workspace [data-testid=chat-composer]').count()).toBe(0);
+      await q.locator('.workspace [data-testid=chat-use-key]').click();
       const dlg = q.locator('[data-testid=settings-dialog]');
       await dlg.waitFor();
       expect(await dlg.getByRole('tab', { name: 'AI-assistent' }).getAttribute('aria-selected')).toBe('true');

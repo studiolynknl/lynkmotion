@@ -17,6 +17,7 @@ import { Handover } from './components/stage/Handover.tsx';
 import { StartBackdrop, StartScreen } from './components/stage/StartScreen.tsx';
 import { WorkingScreen } from './components/stage/WorkingScreen.tsx';
 import { ChatPanel } from './components/chat/ChatPanel.tsx';
+import { railLabel } from './lib/aiApps.ts';
 import { useChatLayout } from './lib/chatLayout.ts';
 import { api } from './lib/api.ts';
 import { desktop } from './lib/desktop.ts';
@@ -77,6 +78,9 @@ function Workspace({ onCanvas }: { onCanvas: (c: HTMLCanvasElement | null) => vo
   const chatOpen = useStudio((x) => x.chatOpen);
   const working = useStudio((x) => x.stage === 'working');
   const provider = useStudio((x) => x.chatProvider);
+  const apps = useStudio((x) => x.aiApps);
+  const keyStatus = useStudio((x) => x.keyStatus);
+  const railName = railLabel(keyStatus !== 'missing', provider, apps, s);
   const setChatOpen = useStudio((x) => x.setChatOpen);
   const aspect = useStudio((x) => (x.project ? x.project.settings.width / x.project.settings.height : 9 / 16));
   const layout = useChatLayout(aspect);
@@ -96,7 +100,7 @@ function Workspace({ onCanvas }: { onCanvas: (c: HTMLCanvasElement | null) => vo
       <div className="rail-column" data-panel="rail">
         <ToolRail
           active={tool} onChange={(t) => setTool(tool === t ? null : t)}
-          chat={{ open: chatOpen, label: s.settings.providers[provider].name, onToggle: () => setChatOpen(!chatOpen) }}
+          chat={{ open: chatOpen, label: railName, onToggle: () => setChatOpen(!chatOpen) }}
         />
         {tool && <ToolFlyout tool={tool} onClose={() => setTool(null)} />}
       </div>

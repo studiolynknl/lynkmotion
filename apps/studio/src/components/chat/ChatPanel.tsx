@@ -1,10 +1,13 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { planReplyIndex, showSuggestions } from '../../lib/chat.ts';
 import { useChatLayout } from '../../lib/chatLayout.ts';
+import { activityRows, chatMode, mergeTimeline, railLabel } from '../../lib/aiApps.ts';
 import { useStudio } from '../../lib/store.ts';
 import { getLang, useStrings } from '../../strings/index.ts';
 import { Icon } from '../Icon.tsx';
+import { ActivityRow } from './ActivityRow.tsx';
 import { Composer } from './Composer.tsx';
+import { ConnectedHeader } from './ConnectedHeader.tsx';
 import { Message } from './Message.tsx';
 import './chat.css';
 
@@ -36,7 +39,14 @@ export function ChatPanel({ mode, onClose, leaving = false }: {
   const stopChat = useStudio((x) => x.stopChat);
   const aspect = useStudio((x) => (x.project ? x.project.settings.width / x.project.settings.height : 9 / 16));
   const layout = useChatLayout(aspect);
-  const name = s.settings.providers[provider].name;
+  const apps = useStudio((x) => x.aiApps);
+  const aiActivity = useStudio((x) => x.aiActivity);
+  const keyStatus = useStudio((x) => x.keyStatus);
+  // Unknown counts as a key: the panel stays as it was until the backend has answered.
+  const hasKey = keyStatus !== 'missing';
+  const kind = chatMode(hasKey, apps);
+  const name = railLabel(hasKey, provider, apps, s);
+  const rows = useMemo(() => activityRows(aiActivity), [aiActivity]);
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<'busy' | 'tooLong' | 'failed' | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -48,7 +58,7 @@ export function ChatPanel({ mode, onClose, leaving = false }: {
   useLayoutEffect(() => {
     const el = log.current;
     if (el && atEnd.current) el.scrollTop = el.scrollHeight;
-  }, [chat, progress]);
+  }, [chat, progress, rows]);
 
   const send = async () => {
     const text = draft.trim();
@@ -93,32 +103,59 @@ export function ChatPanel({ mode, onClose, leaving = false }: {
           <Icon name="close" size={18} />
         </button>
       </header>
-      <div
-        className="chat-log" ref={log} role="log" aria-live="polite" aria-label={s.chat.log} tabIndex={0}
-        onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX; }}
-      >
-        <div className="chat-log-inner">
-          {chat.map((m, i) => (
-            <Message key={m.role === 'assistant' && m.replyId ? m.replyId : `m${i}`} m={m} plan={i === planAt ? progress : null} />
-          ))}
-        </div>
-      </div>
-      <div className="chat-foot">
-        {showSuggestions(chat) && !running && (
-          <div className="chat-chips" role="group" aria-label={s.chat.suggestions} data-testid="chat-chips">
-            {Object.values(s.chat.chips).map((chip) => (
-              <button key={chip} type="button" className="chat-chip t-label" onClick={() => suggest(chip)}>{chip}</button>
-            ))}
+      {kind === 'setup' ? (
+        <div className="chat-setup" data-testid="chat-setup">
+          <h3 className="chat-setup-title t-heading">{s.chat.ai.setupTitle}</h3>
+          <p className="chat-setup-sub t-body-sm">{s.chat.ai.setupSub}</p>
+          <div className="chat-setup-actions">
+            <button type="button" className="btn primary" onClick={() => useStudio.setState({ dialog: 'connect', exportOpen: false, settingsReason: null })} data-testid="chat-connect">{s.chat.ai.connect}</button>
+            <button type="button" className="link-btn t-body-sm" onClick={() => useStudio.setState({ dialog: 'settings', exportOpen: false, settingsReason: { kind: 'needKey', provider } })} data-testid="chat-use-key">{s.chat.ai.useKey}</button>
           </div>
-        )}
-        <Composer
-          value={draft} onChange={(v) => { setDraft(v); setProblem(null); }} onSend={() => void send()} inputRef={field}
-          label={start.message(name)} placeholder={s.chat.placeholder(name)} sendLabel={s.chat.send} sending={sending}
-          disabled={running} tone="white" round rows={2} testId="chat-composer"
-          stop={running ? { label: s.chat.stop, onStop: () => void stopChat() } : undefined}
-          note={running ? s.chat.busy(name) : problem && <span role="alert">{problem === 'busy' ? start.busy(name) : start[problem]}</span>}
-        />
-      </div>
+        </div>
+      ) : (
+        <>
+          {kind === 'connected' && <ConnectedHeader apps={apps} />}
+          <div
+            className="chat-log" ref={log} role="log" aria-live="polite" aria-label={s.chat.log} tabIndex={0}
+            onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX; }}
+          >
+            <div className="chat-log-inner">
+              {kind === 'connected'
+                ? rows.map((row) => <ActivityRow key={row.id} row={row} />)
+                : kind === 'chat'
+                  ? chat.map((m, i) => (
+                    <Message key={m.role === 'assistant' && m.replyId ? m.replyId : `m${i}`} m={m} plan={i === planAt ? progress : null} />
+                  ))
+                  : mergeTimeline(chat, rows).map((item) => item.kind === 'activity'
+                    ? <ActivityRow key={`a${item.row.id}`} row={item.row} by={apps.find((a) => a.app === item.row.app)?.label ?? item.row.name} />
+                    : <Message key={item.message.role === 'assistant' && item.message.replyId ? item.message.replyId : `m${item.index}`} m={item.message} plan={item.index === planAt ? progress : null} />)}
+            </div>
+          </div>
+          <div className="chat-foot">
+            {kind === 'connected' ? (
+              <p className="chat-connected-note t-body-sm" data-testid="chat-connected-note">{s.chat.ai.composer(name)}</p>
+            ) : (
+              <>
+                {kind === 'chat+connected' && <ConnectedHeader apps={apps} compact />}
+                {showSuggestions(chat) && !running && (
+                  <div className="chat-chips" role="group" aria-label={s.chat.suggestions} data-testid="chat-chips">
+                    {Object.values(s.chat.chips).map((chip) => (
+                      <button key={chip} type="button" className="chat-chip t-label" onClick={() => suggest(chip)}>{chip}</button>
+                    ))}
+                  </div>
+                )}
+                <Composer
+                  value={draft} onChange={(v) => { setDraft(v); setProblem(null); }} onSend={() => void send()} inputRef={field}
+                  label={start.message(name)} placeholder={s.chat.placeholder(name)} sendLabel={s.chat.send} sending={sending}
+                  disabled={running} tone="white" round rows={2} testId="chat-composer"
+                  stop={running ? { label: s.chat.stop, onStop: () => void stopChat() } : undefined}
+                  note={running ? s.chat.busy(name) : problem && <span role="alert">{problem === 'busy' ? start.busy(name) : start[problem]}</span>}
+                />
+              </>
+            )}
+          </div>
+        </>
+      )}
     </aside>
   );
 }

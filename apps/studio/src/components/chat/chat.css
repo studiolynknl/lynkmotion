@@ -107,3 +107,23 @@
 .workspace.has-chat.chat-floating .stage-tools {
   margin-left: calc(var(--chat-w) + var(--space-3)); max-width: calc(100% - var(--chat-w) - var(--space-3));
 }
+
+/* ---------- AI apps connected over MCP (0.3.1): setup, header and activity rows ---------- */
+.chat-setup { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: var(--space-3); padding: var(--space-5); }
+.chat-setup-title { margin: 0; }
+.chat-setup-sub { margin: 0; color: var(--text-dim-glass); }
+.chat-setup-actions { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); margin-top: var(--space-2); }
+.chat-connected { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--fill-subtle); }
+.chat-connected.is-compact { padding: var(--space-1) 0; border-bottom: 0; }
+.chat-connected-text { margin: 0; display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.chat-dot { flex: none; width: var(--space-2); height: var(--space-2); border-radius: 50%; background: var(--text); }
+.chat-connected-note { margin: 0; padding: var(--space-3) var(--space-1); color: var(--text-dim-glass); }
+.activity-row { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); color: var(--text-dim-glass); }
+.activity-row > svg { flex: none; }
+.activity-row.is-running > svg { animation: activity-pulse 1.2s ease-in-out infinite; }
+.activity-row.is-error { color: var(--text); }
+.activity-row.is-error > svg { color: var(--warn); }
+.activity-text { min-width: 0; }
+.activity-by { margin-left: auto; flex: none; }
+@keyframes activity-pulse { 50% { opacity: 0.4; } }
+@media (prefers-reduced-motion: reduce) { .activity-row.is-running > svg { animation: none; } }

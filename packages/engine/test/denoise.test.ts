@@ -1,6 +1,6 @@
 /** "Ruis weg": the cleaned audio file of a media, its store job and what a missing file does. */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { denoiseAudio, ProjectStore } from '../src/index.ts';
@@ -102,5 +102,71 @@ describe('ensureDenoised', () => {
     expect(await job).toBe(false);
     expect(seen?.aborted).toBe(true);
     expect(events).toEqual(['running']);
+  });
+});
+
+describe('when the store starts noise removal', () => {
+  const clipWith = (s: ProjectStore, mediaId: string) => ({ op: 'clip.add' as const, trackId: s.project.tracks[2].id, clip: { type: 'audio' as const, mediaId, start: 0, duration: 2, denoise: true } });
+
+  it('starts it for an op that sets denoise, with no server involved', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Op' });
+    const m = await s.importMedia(noisyTone(dir), { analyze: false });
+    const runs: string[][] = [];
+    s.denoiseRunner = async (args) => { runs.push(args); throw new Error('stub'); };
+    expect((await s.apply([clipWith(s, m.id)])).ok).toBe(true);
+    await expect.poll(() => runs.length).toBe(1);
+    await s.close();
+  });
+
+  it('starts it when a project opens with such a clip', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Open' });
+    const m = await s.importMedia(noisyTone(dir), { analyze: false });
+    s.denoiseRunner = async () => { throw new Error('stub'); };
+    await s.apply([clipWith(s, m.id)]);
+    await s.close();
+    const again = await ProjectStore.open(dir);
+    await expect.poll(() => existsSync(again.paths.denoised(m.id))).toBe(true);
+    expect(again.denoised.has(m.id)).toBe(true);
+    await again.close();
+  });
+
+  it('does not run FFmpeg again for a media it failed for, on later changes', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Failed' });
+    const m = await s.importMedia(noisyTone(dir), { analyze: false });
+    let runs = 0;
+    const events: string[] = [];
+    s.on('denoise', (e: { status: string }) => events.push(e.status));
+    s.denoiseRunner = async () => { runs++; throw new Error('stub'); };
+    await s.apply([clipWith(s, m.id)]);
+    await expect.poll(() => events.includes('error')).toBe(true);
+    for (let i = 0; i < 3; i++) await s.apply([{ op: 'project.update', settings: { background: `#00000${i}` } }]);
+    expect(runs).toBe(1);
+    expect(events).toEqual(['running', 'error']);
+    await s.close();
+  });
+
+  it('tells when a file turns up or is gone, so the list the studio keeps stays true', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Stale' });
+    const m = await s.importMedia(noisyTone(dir), { analyze: false });
+    expect(await s.ensureDenoised(m.id)).toBe(true);
+    const events: string[] = [];
+    s.on('denoise', (e: { status: string }) => events.push(e.status));
+    // the file is gone: the list drops it (an error), and a new run starts
+    s.denoiseRunner = async () => { throw new Error('stub'); };
+    rmSync(s.paths.denoised(m.id));
+    expect(await s.ensureDenoised(m.id)).toBe(false);
+    expect(events).toEqual(['error', 'running', 'error']);
+    expect(s.denoised.has(m.id)).toBe(false);
+    // a file another process made turns up
+    await denoiseAudio(s.mediaPath(m), s.paths.denoised(m.id));
+    events.length = 0;
+    expect(await s.ensureDenoised(m.id)).toBe(true);
+    expect(events).toEqual(['done']);
+    expect(s.denoised.has(m.id)).toBe(true);
+    await s.close();
   });
 });

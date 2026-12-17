@@ -331,8 +331,6 @@ export async function startStudioServer(opts: {
     broadcast({ type: 'change', kind: ev.kind, source: ev.source, revision: ev.revision, project: ev.project, transcripts, sceneVersions, canUndo: store.canUndo, canRedo: store.canRedo });
     // the edit may use other scene files: a 'scenes' event follows when their versions change
     recheckScenes();
-    // a clip may now ask for noise removal (an edit here, an AI app's, or a file change)
-    store.ensureProjectDenoised();
   };
   const onAnalysis = (ev: { mediaId: string; status: string; error?: string }) => {
     broadcast({ type: 'analysis', ...ev, analysis: ev.status === 'done' || ev.status === 'faces' ? store.analysis[ev.mediaId] : undefined });
@@ -628,8 +626,6 @@ export async function startStudioServer(opts: {
     console.warn(`[lynk] could not check for interrupted analyses: ${(e as Error).message}`);
   }
   for (const id of interrupted) queueAnalysis(id).catch(() => undefined);
-  // clips that ask for noise removal: their cleaned files are made (or found) now
-  store.ensureProjectDenoised();
   if (opts.currentProjectFile) writeCurrentProject(opts.currentProjectFile, store.dir);
 
   return {

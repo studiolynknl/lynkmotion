@@ -439,12 +439,13 @@ describe('render sources', () => {
 
 
 describe('export with noise removal', () => {
-  async function denoiseProject() {
+  async function denoiseProject(runner?: (args: string[]) => Promise<unknown>) {
     const dir = tempDir();
     const tone = join(dir, 'tone.wav');
     execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=48000:duration=2', '-ac', '2', tone]);
     const s = await ProjectStore.init(dir, { name: 'Denoise', width: 320, height: 568 });
     const m = await s.importMedia(tone, { analyze: false });
+    if (runner) s.denoiseRunner = runner;
     const r = await s.apply([{ op: 'clip.add', trackId: s.project.tracks[2].id, clip: { type: 'audio', mediaId: m.id, start: 0, duration: 2, denoise: true } }]);
     expect(r.ok, JSON.stringify(r)).toBe(true);
     return { s, m };
@@ -461,10 +462,14 @@ describe('export with noise removal', () => {
   });
 
   it('exports with the original audio and a warning when the file is missing and FFmpeg fails', async () => {
-    const { s, m } = await denoiseProject();
-    expect(await s.ensureDenoised(m.id, async () => { throw new Error('ffmpeg failed (stub)'); })).toBe(false);
+    // the edit starts the run; the export asks for the file itself (the run is already failing or failed)
+    let runs = 0;
+    const { s } = await denoiseProject(async () => { runs++; throw new Error('ffmpeg failed (stub)'); });
+    await expect.poll(() => runs).toBe(1);
+    await expect.poll(() => s.denoisingIds.length).toBe(0);
     const r = await exportProject(s, { preset: 'custom', workers: 1 });
     expect(statSync(r.file).size).toBeGreaterThan(0);
+    expect(runs).toBe(2);
     expect(r.warnings.some((w) => w.startsWith('Noise removal was not ready'))).toBe(true);
     // the original tone is in the mix: the export is not silent
     const levels = rmsPer100ms(r.file);

@@ -228,6 +228,11 @@ export async function exportProject(
     // 1. audio
     onProgress({ stage: 'audio', progress: 0 });
     const wav = join(tmp, 'mix.wav');
+    // "Ruis weg": wait for the cleaned files of clips that ask for them; a failure leaves the original audio and a warning
+    const cleaning = new Set<string>();
+    for (const t of project.tracks) for (const c of t.clips) if ((c.type === 'video' || c.type === 'audio') && c.denoise && !c.muted) cleaning.add(c.mediaId);
+    await Promise.all([...cleaning].map((id) => store.ensureDenoised(id)));
+    opts.signal?.throwIfAborted();
     const hasAudio = await mixAudio(project, store, { start: range.start, end: range.start + exactDuration }, wav, { transcripts: store.transcripts, analysis: store.analysis }, s.warnings);
     opts.signal?.throwIfAborted();
     const loud = hasAudio && opts.normalize !== false ? await measureForLoudnorm(wav, s.loudnessTarget) : null;

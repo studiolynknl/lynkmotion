@@ -192,6 +192,9 @@ function clipsNeedingFaces(op: Op | OpInput): string[] | 'track' | null {
 }
 
 /** Owns one project folder: loading, atomic saving, undo/redo, imports, and change events. */
+/** What identifies a media file for a failed noise removal: another file or length is tried again. */
+const denoiseKey = (m: MediaAsset) => `${m.path}|${m.probe.duration}`;
+
 export class ProjectStore extends EventEmitter {
   readonly paths: ProjectPaths;
   project!: Project;
@@ -224,6 +227,10 @@ export class ProjectStore extends EventEmitter {
   readonly denoised = new Set<string>();
   /** Media being denoised now, by this store: one run per media. */
   private denoising = new Map<string, Promise<boolean>>();
+  /** Media whose noise removal failed (by path and length), so an edit does not start FFmpeg for them again. */
+  private denoiseFailed = new Map<string, string>();
+  /** Replaces FFmpeg in this store's noise removal (tests: a failing or counting stub). */
+  denoiseRunner?: FfmpegRunner;
   /** Face detection started by this store, per media id. Each resolves with the faces, or undefined when none were found. */
   private faceJobs = new Map<string, Promise<Faces | undefined>>();
   /** Pending-faces tokens of files waiting in the studio's analysis queue, handed to analyze() when it starts. */
@@ -273,6 +280,7 @@ export class ProjectStore extends EventEmitter {
     await s.loadAll();
     await s.loadUndoState();
     s.syncProgress();
+    s.ensureProjectDenoised();
     return s;
   }
 
@@ -509,6 +517,7 @@ export class ProjectStore extends EventEmitter {
   private emitChange(kind: ChangeEvent['kind'], source: string, transcriptsChanged: string[]) {
     const ev: ChangeEvent = { project: this.project, source, revision: this.project.revision, transcriptsChanged, kind };
     this.emit('change', ev);
+    this.ensureProjectDenoised();
   }
 
   private async persist(changedTranscripts: string[], source: string) {
@@ -659,23 +668,31 @@ export class ProjectStore extends EventEmitter {
     const asset = this.project.media.find((m) => m.id === mediaId);
     if (!asset || !asset.probe.hasAudio || this.closed) return Promise.resolve(false);
     const out = this.paths.denoised(mediaId);
+    // keep `denoised` (and the studio's copy of it) true to the disk: tell when a file turns up or is gone
     if (existsSync(out)) {
-      this.denoised.add(mediaId);
+      if (!this.denoised.has(mediaId)) {
+        this.denoised.add(mediaId);
+        this.emit('denoise', { mediaId, status: 'done' });
+      }
       return Promise.resolve(true);
     }
-    this.denoised.delete(mediaId);
+    if (this.denoised.delete(mediaId)) this.emit('denoise', { mediaId, status: 'error', error: 'The cleaned audio file is gone.' });
     const running = this.denoising.get(mediaId);
     if (running) return running;
     this.emit('denoise', { mediaId, status: 'running' });
     const job = (async () => {
       try {
-        await denoiseAudio(this.mediaPath(asset), out, this.closing.signal, run);
+        await denoiseAudio(this.mediaPath(asset), out, this.closing.signal, run ?? this.denoiseRunner);
         this.denoised.add(mediaId);
+        this.denoiseFailed.delete(mediaId);
         this.emit('denoise', { mediaId, status: 'done' });
         return true;
       } catch (e) {
         // stopped by the close: nothing to tell, and the next open starts it again
-        if (!this.closed) this.emit('denoise', { mediaId, status: 'error', error: (e as Error).message });
+        if (!this.closed) {
+          this.denoiseFailed.set(mediaId, denoiseKey(asset));
+          this.emit('denoise', { mediaId, status: 'error', error: (e as Error).message });
+        }
         return false;
       } finally {
         this.denoising.delete(mediaId);
@@ -687,12 +704,19 @@ export class ProjectStore extends EventEmitter {
     return job;
   }
 
-  /** Start the noise removal of every media a clip asks it for ("denoise": true). Call when a project opens and after edits. */
+  /**
+   * Start the noise removal of every media a clip asks it for ("denoise": true), except media it failed
+   * for until that media changes. Runs when the project opens and after every change (edit, undo, reload).
+   */
   ensureProjectDenoised(): void {
     if (this.closed) return;
     const wanted = new Set<string>();
     for (const t of this.project.tracks) for (const c of t.clips) if ((c.type === 'video' || c.type === 'audio') && c.denoise) wanted.add(c.mediaId);
-    for (const id of wanted) void this.ensureDenoised(id);
+    for (const id of wanted) {
+      const asset = this.project.media.find((m) => m.id === id);
+      if (asset && this.denoiseFailed.get(id) === denoiseKey(asset)) continue;
+      void this.ensureDenoised(id);
+    }
   }
 
   /**

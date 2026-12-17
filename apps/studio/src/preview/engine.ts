@@ -136,7 +136,8 @@ export class PreviewEngine {
 
   /** Test hook: the gain a clip's element plays at now (the GainNode value, else el.volume). */
   gainOf(clipId: string): number | undefined {
-    const slot = this.slots.find((s) => s.clipId === clipId);
+    // a video clip with a cleaned file is heard from its extra slot; its own element is silent
+    const slot = this.slots.find((s) => s.clipId === `${clipId}${DENOISED_SUFFIX}`) ?? this.slots.find((s) => s.clipId === clipId);
     if (!slot) return undefined;
     return this.gains.get(slot.el)?.gain.value ?? slot.el.volume;
   }

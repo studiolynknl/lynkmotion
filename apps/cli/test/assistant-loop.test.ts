@@ -426,6 +426,19 @@ describe('assistant loop', () => {
       store.close();
     });
 
+    it('stops inside one round of parallel calls: 3 identical failures, then the rest of the round does not run', async () => {
+      const store = await project();
+      const other = { ops: [{ op: 'project.update', name: 'Mag niet draaien' }] };
+      const provider = scripted(() => tools(call('apply_ops', bad), call('apply_ops', bad), call('apply_ops', bad), call('apply_ops', other)));
+      const before = store.project.revision;
+      const events = await collect(runReply({ store, provider, text: 'Probeer', signal: new AbortController().signal }));
+      expect(events.filter((e) => e.type === 'tool' && e.status === 'start')).toHaveLength(3);
+      expect(provider.requests).toHaveLength(1);
+      expect(store.project.revision).toBe(before);
+      expect(events.at(-2)).toEqual({ type: 'error', code: 'stuck' });
+      store.close();
+    });
+
     it('does not count a success, or a different failing call, in between', async () => {
       const store = await project();
       const good = { ops: [{ op: 'project.update', name: 'Goed' }] };
@@ -478,6 +491,51 @@ describe('assistant loop', () => {
     } finally {
       for (const sp of spies) sp.mockRestore();
       await api.close();
+      store.close();
+    }
+  });
+
+  it('a loop that throws an Error with the key in its message logs it without the key (a key not shaped like sk-)', async () => {
+    const api = await startFakeApi();
+    const store = await project();
+    const key = 'test-key-NOT-sk-shaped-123';
+    const logged: string[] = [];
+    const spies = (['log', 'error', 'warn', 'info', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation((...a: unknown[]) => void logged.push(a.map(String).join(' '))));
+    try {
+      const real = createProvider('claude', { key, baseURL: api.url, maxRetries: 0 });
+      // the loop itself throws reading the answer (not the provider): its message carries the key
+      const provider: Provider = { ...real, turn: async () => ({ get text(): string { throw new Error(`boom with ${key} inside`); }, calls: [], stop: 'end', raw: { provider: 'claude', content: [] } }) };
+      const events: ChatEvent[] = [];
+      const chat = createChat({ store, provider: () => provider, broadcast: (e) => events.push(e) });
+      chat.send('Hoi');
+      await chat.idle();
+      const warned = logged.filter((l) => l.includes('the assistant\'s reply failed'));
+      expect(warned).toHaveLength(1);
+      expect(warned[0]).toContain('boom with');
+      expect(logged.join('\n')).not.toContain(key);
+      expect(JSON.stringify(events)).not.toContain(key);
+      expect(events).toContainEqual({ type: 'error', code: 'failed' });
+      await chat.close();
+    } finally {
+      for (const sp of spies) sp.mockRestore();
+      await api.close();
+      store.close();
+    }
+  });
+
+  it('a loop that throws null or undefined does not break the failure handling', async () => {
+    const store = await project();
+    const events: ChatEvent[] = [];
+    const spy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const chat = createChat({ store, provider: () => ({ ...scripted([]), turn: async () => ({ get text(): string { throw null; }, calls: [], stop: 'end', raw: { provider: 'claude', content: [] } }) }), broadcast: (e) => events.push(e) });
+      chat.send('Hoi');
+      await chat.idle();
+      expect(events).toContainEqual({ type: 'error', code: 'failed' });
+      expect(events.at(-1)).toMatchObject({ type: 'done' });
+      await chat.close();
+    } finally {
+      spy.mockRestore();
       store.close();
     }
   });

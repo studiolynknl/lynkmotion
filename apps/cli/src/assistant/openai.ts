@@ -7,7 +7,7 @@ import OpenAI from 'openai';
 import { toResponseInputItems } from 'openai/lib/responses/ResponseInputItems';
 import { CHATGPT_EFFORT, CHATGPT_MODEL, CHECK_TIMEOUT_MS, ENDPOINTS, MAX_TOKENS } from './models.ts';
 import { PROVIDER_NAMES, ProviderError, type ErrorDetails, type KeyStatus, type ProviderErrorCode } from './keys.ts';
-import { redact } from './redact.ts';
+import { redact, redactKeys } from './redact.ts';
 import type { ChatMessage, Provider, ProviderOptions, StopReason, ToolCall, ToolOutcome, TurnRequest, TurnResult } from './providers.ts';
 import { abortReason, answeredCalls, inputSchema } from './wire.ts';
 
@@ -106,7 +106,7 @@ export function chatgptProvider(opts: ProviderOptions): Provider {
   return {
     id: 'chatgpt',
     name: PROVIDER_NAMES.chatgpt,
-    redact: (text) => redact(text, opts.key),
+    redact: (text, log) => (log ? redactKeys(text, [opts.key]) : redact(text, opts.key)),
 
     async turn(req: TurnRequest): Promise<TurnResult> {
       let res: OpenAI.Responses.Response;

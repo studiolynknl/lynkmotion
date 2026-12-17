@@ -8,7 +8,7 @@
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import { startStudioServer, type StudioServer } from '@lynkmotion/cli/server';
 import { isProviderId, memoryKeyStore } from '@lynkmotion/cli/assistant/keys';
-import { redact } from '@lynkmotion/cli/assistant/redact';
+import { redactKeys } from '@lynkmotion/cli/assistant/redact';
 import { CONFIG_ENV, type FromServer, type ServerConfig, type ToServer } from './server-host.ts';
 
 /** Electron's parentPort in a utility process; Node's IPC channel under `fork`. */
@@ -21,8 +21,8 @@ const keys = memoryKeyStore();
 export const apiKeys = () => ({ claude: keys.key('claude'), chatgpt: keys.key('chatgpt') });
 
 // one failing request must not take the open project down (as when the server ran in main)
-// a stack can carry a provider's text, and so the key: logged through redact
-const safe = (v: unknown) => [keys.key('claude'), keys.key('chatgpt')].reduce<string>((t, k) => redact(t, k), String((v as Error)?.stack ?? v));
+// a stack can carry a provider's text, and so the key: logged without the keys, whole (these logs are the crash diagnostics)
+const safe = (v: unknown) => redactKeys(String((v as Error)?.stack ?? v), [keys.key('claude'), keys.key('chatgpt')]);
 process.on('uncaughtException', (e) => console.error(`uncaught: ${safe(e)}`));
 process.on('unhandledRejection', (e) => console.error(`unhandled rejection: ${safe(e)}`));
 

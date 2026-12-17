@@ -7,7 +7,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { CHECK_TIMEOUT_MS, CLAUDE_EFFORT, CLAUDE_FALLBACK_BETA, CLAUDE_MODEL, ENDPOINTS, MAX_TOKENS } from './models.ts';
 import { PROVIDER_NAMES, ProviderError, type ErrorDetails, type KeyStatus, type ProviderErrorCode } from './keys.ts';
-import { redact } from './redact.ts';
+import { redact, redactKeys } from './redact.ts';
 import type { ChatMessage, Provider, ProviderOptions, StopReason, ToolCall, ToolOutcome, TurnRequest, TurnResult } from './providers.ts';
 import { abortReason, answeredCalls, inputSchema } from './wire.ts';
 
@@ -110,7 +110,7 @@ export function claudeProvider(opts: ProviderOptions): Provider {
   return {
     id: 'claude',
     name: PROVIDER_NAMES.claude,
-    redact: (text) => redact(text, opts.key),
+    redact: (text, log) => (log ? redactKeys(text, [opts.key]) : redact(text, opts.key)),
 
     async turn(req: TurnRequest): Promise<TurnResult> {
       let message: Anthropic.Beta.Messages.BetaMessage;

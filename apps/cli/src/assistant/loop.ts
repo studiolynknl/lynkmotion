@@ -10,7 +10,7 @@ import type { RenderHost } from '../actions.ts';
 import { ASSISTANT_IMAGE_WIDTH, assistantTools, runTool, type ToolContext, type ToolDef } from '../tools.ts';
 import { boundHistory, capResult, fitMessages, replaceOlderReads, RESULT_CHARS } from './budget.ts';
 import { KEY_STATUSES, ProviderError, type ErrorDetails, type ProviderErrorCode } from './keys.ts';
-import { redact } from './redact.ts';
+import { redactFor } from './redact.ts';
 import { systemPrompt, type Lang } from './prompt.ts';
 import type { ChatMessage, Provider, ToolOutcome, TurnResult } from './providers.ts';
 
@@ -70,6 +70,7 @@ function callKey(name: string, input: unknown): string {
   return `${name}\n${JSON.stringify(sorted(input)) ?? ''}`;
 }
 
+const STUCK_NOTE = 'This call did not run: the same step had failed three times in a row.';
 const STOPPED_NOTE = 'She stopped this reply before the tool ran.';
 
 export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
@@ -124,7 +125,7 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
         } else {
           error = 'failed';
           // the loop's own failure: its message may carry a provider's text
-          details = { message: (provider.redact ?? ((t) => redact(t, undefined)))(e instanceof Error ? e.message : String(e)) };
+          details = { message: redactFor(provider, e instanceof Error ? e.message : String(e)) };
         }
         break;
       }
@@ -142,6 +143,11 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
         const t = tools.find((x) => x.name === c.name);
         if (signal.aborted) {
           results.push({ callId: c.id, text: STOPPED_NOTE, isError: true });
+          continue;
+        }
+        // three identical failures already ran in this round: the rest of it does not run
+        if (repeats >= STUCK_REPEATS) {
+          results.push({ callId: c.id, text: STUCK_NOTE, isError: true });
           continue;
         }
         yield { type: 'tool', name: c.name, status: 'start' };

@@ -13,7 +13,7 @@ import { tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { createProvider, type ChatMessage, type Provider, type ToolDef } from '../src/assistant/providers.ts';
 import { fileKeyStore, KEY_STATUSES, keyHint, passing, ProviderError, type ProviderId } from '../src/assistant/keys.ts';
 import { CHAT_ERROR_CODES } from '../src/assistant/loop.ts';
-import { redact } from '../src/assistant/redact.ts';
+import { redact, redactFor, redactKeys } from '../src/assistant/redact.ts';
 import { CHAT_ERRORS } from '../../studio/src/lib/api.ts';
 import { KEY_STATUSES as STUDIO_STATUSES } from '../../studio/src/lib/assistant.ts';
 import { en } from '../../studio/src/strings/en.ts';
@@ -150,6 +150,20 @@ for (const id of ['claude', 'chatgpt'] as const) {
       api.queue(rateLimited[id]);
       const limited = await p.turn({ system: 'S', tools, messages: [{ role: 'user', text: 'Hoi' }], signal: signal() }).then(() => null, (e: unknown) => e) as ProviderError;
       expect(limited.details).toBeUndefined();
+    });
+
+    it('a key that is not shaped like sk-… is still removed from details (the exact key, not the pattern)', async () => {
+      const api = await fake();
+      const key = 'test-key-NOT-sk-shaped-123';
+      const p = make(api, key);
+      const message = `bad request from ${key} here`;
+      api.queue(id === 'claude' ? anthropicError(400, 'invalid_request_error', message) : openaiError(400, 'invalid_request_error', message, 'bad_thing'));
+      const err = await p.turn({ system: 'S', tools, messages: [{ role: 'user', text: 'Hoi' }], signal: signal() }).then(() => null, (e: unknown) => e) as ProviderError;
+      expect(err.code).toBe('failed');
+      expect(JSON.stringify(err.details)).not.toContain(key);
+      expect(err.details!.message).toContain('bad request from');
+      expect(p.redact!(`x ${key} y`)).toBe('x ••• y');
+      expect(p.redact!(`x ${key} y`, true)).toBe('x ••• y');
     });
 
     it('an overloaded provider (529, 500, 502, 503) is overloaded, not offline, and is asked again next time', async () => {
@@ -620,5 +634,29 @@ describe('redact', () => {
     expect(out).toBe('k=••• ••• ••• ••• fine');
     expect(redact('woord '.repeat(100), undefined)).toHaveLength(300);
     expect(redact('plain', undefined)).toBe('plain');
+  });
+});
+
+describe('redactKeys (for log lines)', () => {
+  it('removes the keys, sk- shapes and bearer tokens, and keeps a long stack and its long paths whole', () => {
+    const key = 'test-key-NOT-sk-shaped-123';
+    const path = '/home/user/lynkmotion/apps/desktop/node_modules/.pnpm/some-package@1.2.3/node_modules/some-package/dist/index.js:123:45';
+    const stack = `Error: failed for ${key} and sk-ant-abc12345678 with Bearer tok.en-1\n${Array.from({ length: 20 }, () => `    at run (${path})`).join('\n')}`;
+    const out = redactKeys(stack, [key, undefined, 'other-secret-key']);
+    expect(out).not.toContain(key);
+    expect(out).not.toContain('sk-ant-abc12345678');
+    expect(out).not.toContain('tok.en-1');
+    expect(out.split(path)).toHaveLength(21);
+    expect(out.length).toBeGreaterThan(300);
+    expect(redactKeys('plain', [])).toBe('plain');
+  });
+
+  it('redactFor uses the provider\'s own key, and the patterns when it has none', () => {
+    const key = 'test-key-NOT-sk-shaped-123';
+    const p = { redact: (t: string, log?: boolean) => redactKeys(t, [key]) + (log ? '/log' : '/page') };
+    expect(redactFor(p, `a ${key}`)).toBe('a •••/page');
+    expect(redactFor(p, `a ${key}`, true)).toBe('a •••/log');
+    expect(redactFor({}, 'a sk-ant-abc12345678')).toBe('a •••');
+    expect(redactFor(undefined, 'a sk-ant-abc12345678', true)).toBe('a •••');
   });
 });

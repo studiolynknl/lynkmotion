@@ -351,7 +351,6 @@ export async function startStudioServer(opts: {
     mkdirSync(presenceDir, { recursive: true });
     clientsWatcher = watch(presenceDir, { persistent: false }, () => {
       clearTimeout(clientsTimer);
-      clearInterval(clientsPoll);
       clientsTimer = setTimeout(sendClients, 100);
     });
     clientsWatcher.on('error', () => { clientsWatcher?.close(); clientsWatcher = null; });
@@ -643,6 +642,7 @@ export async function startStudioServer(opts: {
       store.off('progress', onProgress);
       store.off('activity', onActivity);
       clearTimeout(clientsTimer);
+      clearInterval(clientsPoll);
       clientsWatcher?.close();
       // The project first, before anything that takes time: Ctrl+C stops FFmpeg too, and an analysis
       // whose FFmpeg exits before the project counts as closed reads as failed, not interrupted, and is

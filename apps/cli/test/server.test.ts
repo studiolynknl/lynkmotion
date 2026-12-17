@@ -888,4 +888,31 @@ describe('studio server', () => {
       if (saved === undefined) delete process.env.LYNK_CONFIG_DIR; else process.env.LYNK_CONFIG_DIR = saved;
     }
   }, 15_000);
+
+  it('still drops a crashed AI app after the presence folder changed while the server ran', async () => {
+    const saved = process.env.LYNK_CONFIG_DIR;
+    process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+    const dir = tempDir();
+    const store = await ProjectStore.init(dir, { name: 'Crash2' });
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      await nextMessage(ws, (m) => m.type === 'hello');
+      // a folder event: an AI app connects while the studio runs
+      const joined = nextMessage(ws, (m) => m.type === 'clients', 3000);
+      writePresence(clientsDir(), { app: 'claude', name: 'claude-ai', label: 'Claude', pid: child.pid!, at: Date.now() });
+      expect((await joined).clients).toMatchObject([{ label: 'Claude' }]);
+      // then it crashes, leaving its file: no further folder event
+      const gone = nextMessage(ws, (m) => m.type === 'clients', 8000);
+      child.kill('SIGKILL');
+      expect((await gone).clients).toEqual([]);
+      ws.close();
+    } finally {
+      child.kill('SIGKILL');
+      await srv.close();
+      await store.close();
+      if (saved === undefined) delete process.env.LYNK_CONFIG_DIR; else process.env.LYNK_CONFIG_DIR = saved;
+    }
+  }, 20_000);
 });

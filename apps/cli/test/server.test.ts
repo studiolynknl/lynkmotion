@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -863,4 +863,29 @@ describe('studio server', () => {
       if (saved === undefined) delete process.env.LYNK_CONFIG_DIR; else process.env.LYNK_CONFIG_DIR = saved;
     }
   });
+
+  it('drops an AI app whose process died without a trace in the presence folder', async () => {
+    const saved = process.env.LYNK_CONFIG_DIR;
+    process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+    const dir = tempDir();
+    const store = await ProjectStore.init(dir, { name: 'Crash' });
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    writePresence(clientsDir(), { app: 'claude', name: 'claude-ai', label: 'Claude', pid: child.pid!, at: Date.now() });
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      const hello = await nextMessage(ws, (m) => m.type === 'hello');
+      expect(hello.clients).toMatchObject([{ label: 'Claude' }]);
+      // a crash: the file stays, nothing in the folder changes
+      const gone = nextMessage(ws, (m) => m.type === 'clients', 8000);
+      child.kill('SIGKILL');
+      expect((await gone).clients).toEqual([]);
+      ws.close();
+    } finally {
+      child.kill('SIGKILL');
+      await srv.close();
+      await store.close();
+      if (saved === undefined) delete process.env.LYNK_CONFIG_DIR; else process.env.LYNK_CONFIG_DIR = saved;
+    }
+  }, 15_000);
 });

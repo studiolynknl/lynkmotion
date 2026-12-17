@@ -129,6 +129,9 @@ export interface AgentConfig { config: Record<string, unknown>; command: string 
  * The `lynk` of this checkout or install, run by the Node that runs this server. `entry` is the script
  * that started it (the CLI passes its own, which also covers the copy bundled in the desktop app).
  */
+/** How often the connected AI apps are checked for a process that died without removing its file. */
+const CLIENTS_RECHECK_MS = 5000;
+
 export function defaultAgentConfig(entry = resolve(import.meta.dirname, '..', 'bin', 'lynk.mjs')): AgentConfig {
   // the desktop app's bundled CLI runs on the app's own executable in Node mode
   const env = process.env.ELECTRON_RUN_AS_NODE ? { env: { ELECTRON_RUN_AS_NODE: '1' } } : {};
@@ -331,7 +334,8 @@ export async function startStudioServer(opts: {
   store.on('activity', onActivity);
 
   // Who is connected: each `lynk mcp` process keeps a file in the user config folder. Re-read on any change
-  // there (debounced: a write is a temp file and a rename), and when a process that crashed would be seen as alive.
+  // there (debounced: a write is a temp file and a rename). A crashed process leaves its file and fires no
+  // event, so the list is also checked every few seconds; sendClients only broadcasts when it changed.
   const presenceDir = clientsDir();
   let clientsJson = JSON.stringify(readPresence(presenceDir));
   const sendClients = () => {
@@ -347,12 +351,15 @@ export async function startStudioServer(opts: {
     mkdirSync(presenceDir, { recursive: true });
     clientsWatcher = watch(presenceDir, { persistent: false }, () => {
       clearTimeout(clientsTimer);
+      clearInterval(clientsPoll);
       clientsTimer = setTimeout(sendClients, 100);
     });
     clientsWatcher.on('error', () => { clientsWatcher?.close(); clientsWatcher = null; });
   } catch {
     // a config folder that cannot be watched only means the studio does not show who is connected
   }
+  const clientsPoll = setInterval(sendClients, CLIENTS_RECHECK_MS);
+  clientsPoll.unref();
 
   // The in-app assistant's conversation for this project; its replies run here, never in the page.
   const chat = createChat({

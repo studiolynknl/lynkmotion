@@ -8,7 +8,8 @@
  * element that is already there. A cut between two clips that continue each other in the source (a
  * plain split) keeps playing the same element. 200 cuts of one source use two elements.
  */
-import { clipGain, findMedia, type AudioClip, type Analysis, type MediaAsset, type Project, type VideoClip } from '@lynkmotion/core';
+import { findMedia, type AudioClip, type Analysis, type Envelope, type MediaAsset, type Project, type VideoClip } from '@lynkmotion/core';
+import { slotGains } from './slotGains.ts';
 import { Compositor, ensureFonts, evaluateFrame, ThreeHost, type FrameSources, type RenderNode } from '@lynkmotion/renderer';
 
 function mediaUrl(asset: MediaAsset, analysis: Record<string, Analysis>, preferProxy: boolean): string {
@@ -82,6 +83,15 @@ export class PreviewEngine {
   /** Called when an image the last paused frame was drawn without has loaded: draw that frame again. */
   onLateImage: (() => void) | null = null;
   private slots: Slot[] = [];
+  private envelopes: ReadonlyMap<string, Envelope> = new Map();
+  /**
+   * One shared AudioContext. A media element can be wrapped by createMediaElementSource only once, so the
+   * GainNode of each pooled element is kept here, created lazily on the element's first play.
+   */
+  private audioCtx: AudioContext | null = null;
+  private gains = new WeakMap<HTMLMediaElement, GainNode>();
+  /** Elements Web Audio could not take: they keep the plain `el.volume` (capped at 1) so they never go silent. */
+  private plain = new WeakSet<HTMLMediaElement>();
   private project: Project | null = null;
   private analysis: Record<string, Analysis> = {};
   private fontsKey = '';
@@ -106,6 +116,61 @@ export class PreviewEngine {
       this.canvas.height = h;
     }
     this.compositor.setScale(w / W);
+  }
+
+  /** The clips' audio envelopes (ducking, levelling), from the store: applied to the gains at the next render. */
+  setAudioData(envelopes: ReadonlyMap<string, Envelope>) {
+    this.envelopes = envelopes;
+  }
+
+  /** Test hook: the gain a clip's element plays at now (the GainNode value, else el.volume). */
+  gainOf(clipId: string): number | undefined {
+    const slot = this.slots.find((s) => s.clipId === clipId);
+    if (!slot) return undefined;
+    return this.gains.get(slot.el)?.gain.value ?? slot.el.volume;
+  }
+
+  /** The shared context, resumed: it runs from the play gesture, and routed elements are silent while it is suspended. */
+  private audioContext(): AudioContext | null {
+    if (!this.audioCtx) {
+      const Ctor = typeof AudioContext === 'undefined' ? undefined : AudioContext;
+      if (!Ctor) return null;
+      try { this.audioCtx = new Ctor(); } catch { return null; }
+    }
+    if (this.audioCtx.state === 'suspended') void this.audioCtx.resume().catch(() => undefined);
+    return this.audioCtx;
+  }
+
+  /** Route the element through a GainNode (once per element), or null when Web Audio is unavailable. */
+  private gainNode(el: HTMLMediaElement, ensure: boolean): GainNode | null {
+    const have = this.gains.get(el);
+    if (!ensure) return have ?? null;
+    const ctx = this.audioContext();
+    if (have || this.plain.has(el)) return have ?? null;
+    if (!ctx) { this.plain.add(el); return null; }
+    try {
+      const node = ctx.createGain();
+      ctx.createMediaElementSource(el).connect(node);
+      node.connect(ctx.destination);
+      this.gains.set(el, node);
+      return node;
+    } catch {
+      this.plain.add(el);
+      return null;
+    }
+  }
+
+  /** Play a clip's gain: through the GainNode (above 100% allowed, el.volume stays 1), else capped on the element. */
+  private applyGain(el: HTMLMediaElement, gain: number, playing: boolean) {
+    // Routed on first play only: a paused frame never wakes the audio context.
+    const node = this.gainNode(el, playing);
+    if (node) {
+      el.volume = 1;
+      node.gain.value = gain;
+    } else {
+      el.volume = Math.min(1, gain);
+    }
+    el.muted = gain === 0;
   }
 
   async setProject(project: Project, analysis: Record<string, Analysis>, fonts: { family: string; url: string }[], sceneVersions: Record<string, number> = {}) {
@@ -251,16 +316,15 @@ export class PreviewEngine {
 
   /** Active audio-bearing clips at t (video clips' own sound and audio-track clips). */
   private audible(project: Project, t: number) {
+    const gains = slotGains(project, this.envelopes, t);
     const out: { clip: VideoClip | AudioClip; asset: MediaAsset; sourceTime: number; gain: number }[] = [];
     for (const track of project.tracks) {
       for (const c of track.clips) {
         if (c.type !== 'video' && c.type !== 'audio') continue;
-        if (t < c.start || t >= c.start + c.duration) continue;
+        const gain = gains.get(c.id);
         const asset = findMedia(project, c.mediaId);
-        if (!asset) continue;
-        const local = t - c.start;
-        const silent = track.muted || c.muted || !asset.probe.hasAudio;
-        out.push({ clip: c, asset, sourceTime: c.in + local * c.speed, gain: silent ? 0 : Math.min(1, clipGain(c, undefined, t)) });
+        if (gain === undefined || !asset) continue;
+        out.push({ clip: c, asset, sourceTime: c.in + (t - c.start) * c.speed, gain });
       }
     }
     return out;
@@ -284,8 +348,7 @@ export class PreviewEngine {
     for (const [id, u] of uses) {
       if (u.gain === undefined) continue;
       const el = assigned.get(id)!.el;
-      el.volume = u.gain;
-      el.muted = u.gain === 0;
+      this.applyGain(el, u.gain, playing && rate > 0);
     }
     const sources = new Map<RenderNode, HTMLVideoElement>();
     for (const n of videoNodes) {
@@ -367,5 +430,7 @@ export class PreviewEngine {
   dispose() {
     this.pauseAll();
     this.slots = [];
+    void this.audioCtx?.close().catch(() => undefined);
+    this.audioCtx = null;
   }
 }

@@ -3085,6 +3085,32 @@ describe('playback with 200 cuts (e2e)', () => {
     expect(made).toBeLessThanOrEqual(2);
   });
 
+  it('plays a clip with volume 2 through a gain of 2, with el.volume at 1 (no cap at 100%)', async () => {
+    type Lynk = { previewGain?: (id: string) => number | undefined; playhead: { get(): number }; useStudio: { getState(): { setPlaying(p: boolean): void; project: Project } } };
+    // Every clip is 0.2 s long: give all of them volume 2, then read the gain of whichever plays.
+    const ops = (await state0()).tracks[0].clips.filter((c) => c.type === 'video').map((c) => ({ op: 'clip.update', id: c.id, set: { volume: 2 } }));
+    const r = await fetch(`${cs.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops, source: 'test' }) });
+    expect(r.ok).toBe(true);
+    await pc.waitForTimeout(500);
+    await seekTo(0);
+    try {
+      await pc.click('[data-testid=play]');
+      await pc.waitForTimeout(400);
+        const got = await pc.evaluate(() => {
+        const { previewGain, useStudio, playhead } = (window as unknown as { __lynk: Lynk }).__lynk;
+        const t = playhead.get();
+        const clip = useStudio.getState().project.tracks[0].clips.find((c) => t >= c.start && t < c.start + c.duration);
+        return clip ? previewGain?.(clip.id) : undefined;
+      });
+      expect(got).toBe(2);
+      const volumes = await pc.evaluate(() => (window as unknown as { __media: HTMLMediaElement[] }).__media.map((m) => m.volume));
+      expect(volumes.every((v) => v === 1)).toBe(true);
+    } finally {
+      await pc.evaluate(() => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().setPlaying(false));
+      await pc.waitForTimeout(300);
+    }
+  });
+
   it('the playhead line stays with the clock when it holds or runs at another rate', async () => {
     type Lynk = { playhead: { get(): number }; useStudio: { getState(): { playing: boolean; setRate(r: number): void; setPlaying(p: boolean): void } } };
     const setRate = (r: number) => pc.evaluate((x) => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().setRate(x), r);

@@ -138,7 +138,7 @@ describe('store: test hooks', () => {
       expect(g.window.__lynk).toBeUndefined();
       g.location = { search: '?lynk-test' };
       helloWith(true);
-      expect(g.window.__lynk).toEqual({ useStudio, playhead: expect.anything() });
+      expect(g.window.__lynk).toEqual({ useStudio, playhead: expect.anything(), previewGain: expect.any(Function) });
     } finally {
       delete g.window;
       delete g.location;

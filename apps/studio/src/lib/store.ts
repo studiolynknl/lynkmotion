@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
-import { findClip, projectDuration, snapTime, type Analysis, type Clip, type Progress, type Project, type Transcript } from '@lynkmotion/core';
+import { audioEnvelopes, findClip, projectDuration, snapTime, type Analysis, type Clip, type Envelope, type Progress, type Project, type Transcript } from '@lynkmotion/core';
 import { assistant, type KeyStatus, type ProviderId } from './assistant.ts';
 import { deriveStage, type Stage } from './stage.ts';
 import { api, CHAT_ERRORS, connectEvents, type ActivityEntry, type ChatErrorCode, type ChatEvent, type ChatMessage, type ChatReply, type ChatSendResult, type ChatUndoResult, type ClientPresence, type ExportJob, type OpError, type ServerEvent } from './api.ts';
@@ -615,6 +615,21 @@ export function usePlayheadValue<T extends string | number | boolean | null | un
 
 const identity = (t: number) => t;
 
+let envelopeCache: { project: Project; transcripts: Record<string, Transcript>; analysis: Record<string, Analysis>; envelopes: Map<string, Envelope> } | null = null;
+
+/**
+ * The clips' audio envelopes for the preview. Recomputed only when the project, transcripts or analysis
+ * object changes identity (speech regions are not cheap), so a playhead tick or a selection costs nothing.
+ */
+export function previewEnvelopes(project: Project): Map<string, Envelope> {
+  const { transcripts, analysis } = useStudio.getState();
+  const c = envelopeCache;
+  if (c && c.project === project && c.transcripts === transcripts && c.analysis === analysis) return c.envelopes;
+  const envelopes = audioEnvelopes(project, { transcripts, analysis });
+  envelopeCache = { project, transcripts, analysis, envelopes };
+  return envelopes;
+}
+
 /** The playhead time: exact when paused, at most `hz` updates per second while playing. */
 export function usePlayheadTime(hz: number): number {
   return usePlayheadValue(identity, hz);
@@ -626,7 +641,11 @@ export function usePlayheadTime(hz: number): number {
  * takes it, so the studio she uses never puts its store on the page. As the desktop app's
  * LYNK_DESKTOP_TEST, it is read at run time: the e2e tests drive the same build that ships.
  */
+/** Set by the viewer: the gain the preview plays a clip at. Read only through `window.__lynk.previewGain`. */
+let previewGainHook: ((clipId: string) => number | undefined) | null = null;
+export function setPreviewGainHook(fn: ((clipId: string) => number | undefined) | null) { previewGainHook = fn; }
+
 function exposeTestHooks() {
   if (typeof location === 'undefined' || !new URLSearchParams(location.search).has('lynk-test')) return;
-  Object.assign(window, { __lynk: { useStudio, playhead } });
+  Object.assign(window, { __lynk: { useStudio, playhead, previewGain: (clipId: string) => previewGainHook?.(clipId) } });
 }

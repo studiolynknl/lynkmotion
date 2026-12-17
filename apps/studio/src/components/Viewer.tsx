@@ -7,7 +7,7 @@ import {
 import { playhead, type Motion } from '../lib/playhead.ts';
 import { PreviewEngine } from '../preview/engine.ts';
 import { modKey } from '../lib/platform.ts';
-import { snapToFrame, useStudio } from '../lib/store.ts';
+import { previewEnvelopes, setPreviewGainHook, snapToFrame, useStudio } from '../lib/store.ts';
 import { cropDrag, dragTransform, gestureOps, handlePoints, panClamp, snap, type CropStart, type DragStart, type Handle, type TransformValues } from '../lib/handles.ts';
 import { useStrings } from '../strings/index.ts';
 import { NoteBubble } from './Notes.tsx';
@@ -167,8 +167,9 @@ export function Viewer({ onCanvas, onFit }: { onCanvas?: (canvas: HTMLCanvasElem
   useEffect(() => {
     engineRef.current = new PreviewEngine(canvasRef.current!);
     engineRef.current.onLateImage = () => setLateImages((n) => n + 1);
+    setPreviewGainHook((id) => engineRef.current?.gainOf(id));
     onCanvas?.(canvasRef.current);
-    return () => { onCanvas?.(null); engineRef.current?.dispose(); };
+    return () => { onCanvas?.(null); setPreviewGainHook(null); engineRef.current?.dispose(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Track the space the frame is shown in: measured before the first paint, then on every resize.
@@ -228,6 +229,7 @@ export function Viewer({ onCanvas, onFit }: { onCanvas?: (canvas: HTMLCanvasElem
     if (!engine || playing || !measured) return;
     let cancelled = false;
     (async () => {
+      engine.setAudioData(previewEnvelopes(shown));
       await engine.setProject(shown, analysis, fonts, sceneVersions);
       if (cancelled) return;
       engine.resize(box.w, box.h, window.devicePixelRatio || 1);
@@ -258,6 +260,7 @@ export function Viewer({ onCanvas, onFit }: { onCanvas?: (canvas: HTMLCanvasElem
       playhead.setMotion(anchor);
       playhead.set(anchor.from);
     });
+    engine.setAudioData(previewEnvelopes(project));
     void engine.setProject(project, analysis, fonts, sceneVersions).then(() => engine.resize(box.w, box.h, window.devicePixelRatio || 1));
     // The clock writes the playhead, not the store: only what shows the playhead follows it.
     const tick = (now: number) => {

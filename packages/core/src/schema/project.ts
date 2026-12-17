@@ -98,6 +98,8 @@ export const AnalysisSchema = z.object({
   silences: z.array(z.object({ start: z.number(), end: z.number() })).default([]),
   scenes: z.array(z.number()).default([]).describe('Source times of detected shot changes.'),
   loudness: z.object({ integrated: z.number(), truePeak: z.number().optional(), lra: z.number().optional() }).optional(),
+  beats: z.array(z.number()).optional().describe('Audio media (music): source times of the beats; empty when there is no clear pulse.'),
+  bpm: z.number().optional().describe('Audio media (music): the tempo in beats per minute, when there are beats.'),
   faces: FacesSchema.optional(),
   warnings: z.array(z.string()).optional().describe('Analysis steps that were skipped or failed, and why.'),
 });

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -487,6 +487,66 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     const music = await s.importMedia(m.music, { analyze: false });
     expect(music.kind).toBe('audio');
     expect(music.probe.duration).toBeCloseTo(8, 0);
+  });
+
+  describe('beats of music analysed before beat detection', () => {
+    /** A project with a 120 BPM click track, a steady tone and a video, whose analyses are as an older version wrote them (no beats). */
+    async function oldProject() {
+      const dir = tempDir();
+      const clicks = join(dir, 'clicks.m4a');
+      execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', "aevalsrc='0.8*sin(2*PI*2000*t)*lt(mod(t-0.25,0.5),0.005)*gte(t,0.25)':s=48000:d=12",
+        '-c:a', 'aac', '-b:a', '192k', clicks]);
+      const s = await ProjectStore.init(join(dir, 'p'), {});
+      const music = await s.importMedia(clicks);
+      const tone = await s.importMedia(testMedia().music);
+      const video = await s.importMedia(testMedia().talk, { faces: false });
+      expect(s.analysis[music.id].beats?.length).toBeGreaterThan(0);
+      for (const id of [music.id, tone.id]) {
+        const { beats: _b, bpm: _p, ...old } = s.analysis[id];
+        writeFileSync(s.paths.analysis(id), JSON.stringify(old, null, 2));
+      }
+      await s.close();
+      return { dir: s.dir, music, tone, video };
+    }
+
+    it('are found once, in the background, when the project opens', async () => {
+      const { dir, music, tone, video } = await oldProject();
+      const s = await ProjectStore.open(dir);
+      // open does not wait for them
+      expect(s.analysis[music.id].beats).toBeUndefined();
+      const events: unknown[] = [];
+      s.on('analysis', (e) => events.push(e));
+      await s.backfillBeats();
+      expect(events).toEqual([{ mediaId: music.id, status: 'done' }, { mediaId: tone.id, status: 'done' }]);
+      expect(Math.abs(s.analysis[music.id].bpm! - 120)).toBeLessThanOrEqual(2);
+      expect(s.analysis[music.id].beats!.length).toBeGreaterThanOrEqual(22);
+      // no pulse in a steady tone: none, and that is kept so it is not looked for again
+      expect(s.analysis[tone.id].beats).toEqual([]);
+      expect(s.analysis[video.id]).not.toHaveProperty('beats');
+      expect(JSON.parse(readFileSync(s.paths.analysis(music.id), 'utf8')).beats).toEqual(s.analysis[music.id].beats);
+      await s.close();
+      // the next open has nothing left to do
+      const again = await ProjectStore.open(dir);
+      const later: unknown[] = [];
+      again.on('analysis', (e) => later.push(e));
+      await again.backfillBeats();
+      expect(later).toEqual([]);
+      expect(childProcesses()).toEqual([]);
+      await again.close();
+    });
+
+    it('closing the project stops them, and the next open finds them', async () => {
+      const { dir, music } = await oldProject();
+      // open has started FFmpeg on the click track; the close kills it before anything is written
+      const s = await ProjectStore.open(dir);
+      await s.close();
+      expect(childProcesses()).toEqual([]);
+      expect(JSON.parse(readFileSync(s.paths.analysis(music.id), 'utf8'))).not.toHaveProperty('beats');
+      const again = await ProjectStore.open(dir);
+      await again.backfillBeats();
+      expect(again.analysis[music.id].beats!.length).toBeGreaterThanOrEqual(22);
+      await again.close();
+    });
   });
 
   it('probes rotated phone video with display dimensions', async () => {

@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Analysis, MediaAsset } from '@lynkmotion/core';
+import { detectBeats } from './beats.ts';
 import { ffmpeg } from './ffmpeg.ts';
 
 export async function measureLoudness(file: string, signal?: AbortSignal): Promise<Analysis['loudness'] | undefined> {
@@ -30,6 +31,21 @@ export async function detectScenes(file: string, threshold = 0.35, signal?: Abor
   const out: number[] = [];
   for (const m of r.stderr.matchAll(/pts_time:([\d.]+)/g)) out.push(round3(Number(m[1])));
   return out;
+}
+
+/**
+ * The beats of a music file on their own: for analyses made before beat detection. The same decode
+ * (8 kHz mono) and detector as the analysis.
+ */
+export async function beatsOf(file: string, signal?: AbortSignal): Promise<Pick<Analysis, 'beats' | 'bpm'>> {
+  const r = await ffmpeg(['-i', file, '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', '-'], { signal });
+  return beatsOfPcm(r.stdout);
+}
+
+/** Beats of 8 kHz mono PCM. No clear pulse gives `beats: []`, so the step is known to have run. */
+function beatsOfPcm(pcm: Buffer): Pick<Analysis, 'beats' | 'bpm'> {
+  const found = detectBeats(new Int16Array(pcm.buffer, pcm.byteOffset, Math.floor(pcm.length / 2)), 8000);
+  return found ? { beats: found.beats, bpm: found.bpm } : { beats: [] };
 }
 
 /** Peaks (0–255) at 100 per second, mono. */
@@ -204,13 +220,14 @@ async function videoPass(asset: MediaAsset, absPath: string, paths: CachePaths, 
 }
 
 /**
- * One decode of the audio, split into loudness, silences and the waveform. The silence threshold
- * follows the loudness, which is only known at the end, so silences are detected at every threshold
- * it can be (26 cheap filters) and the right one is kept. A canary branch (the same detector on the
- * audio turned down to nothing) always finds a silence: without it the log could not be read, and the
- * caller falls back to the separate pass. The same goes for a missing loudness summary.
+ * One decode of the audio, split into loudness, silences and the waveform, and for music (audio
+ * media) the beats, from the waveform's PCM. The silence threshold follows the loudness, which is only
+ * known at the end, so silences are detected at every threshold it can be (26 cheap filters) and the
+ * right one is kept. A canary branch (the same detector on the audio turned down to nothing) always
+ * finds a silence: without it the log could not be read, and the caller falls back to the separate
+ * pass. The same goes for a missing loudness summary.
  */
-async function audioPass(asset: MediaAsset, absPath: string, waveform: string, signal?: AbortSignal): Promise<Pick<Analysis, 'loudness' | 'silences'>> {
+async function audioPass(asset: MediaAsset, absPath: string, waveform: string, signal?: AbortSignal): Promise<Pick<Analysis, 'loudness' | 'silences' | 'beats' | 'bpm'>> {
   const { text, names } = audioGraph();
   const log: string[] = [];
   let summary = '';
@@ -245,7 +262,7 @@ async function audioPass(asset: MediaAsset, absPath: string, waveform: string, s
   }
   await mkdir(dirname(waveform), { recursive: true });
   await writeFile(waveform, JSON.stringify({ perSecond: 100, peaks: peaksOf(r.stdout, 8000, 100) }));
-  return { loudness, silences };
+  return { loudness, silences, ...(asset.kind === 'audio' ? beatsOfPcm(r.stdout) : {}) };
 }
 
 /** The audio pass's filter graph (input [0:a:0], output [wavea]), and the log contexts that name each threshold. */
@@ -273,9 +290,9 @@ export function audioGraph(): { text: string; names: Map<string, number | 'canar
 
 /**
  * Full analysis for one media asset: one decode of the video (proxy, scenes, filmstrip) and one of the
- * audio (loudness, silences, waveform), side by side. The filters and their settings are those of the
- * separate passes above, so the results match. Writes the cache files and returns the Analysis record
- * (without faces). `signal` stops it: its FFmpeg processes are killed, and it rejects once they have exited.
+ * audio (loudness, silences, waveform; beats for audio media), side by side. The filters and their
+ * settings are those of the separate passes above, so the results match. Writes the cache files and
+ * returns the Analysis record (without faces). `signal` stops it: its FFmpeg processes are killed, and it rejects once they have exited.
  */
 export async function analyzeMedia(asset: MediaAsset, absPath: string, paths: CachePaths, signal?: AbortSignal): Promise<Analysis> {
   const analysis: Analysis = { format: 'lynkmotion.analysis', version: 1, mediaId: asset.id, probe: asset.probe, silences: [], scenes: [] };

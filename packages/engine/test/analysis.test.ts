@@ -9,7 +9,7 @@ import { basename, dirname, join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type { MediaAsset } from '@lynkmotion/core';
 import {
-  analyzeMedia, audioGraph, detectScenes, detectSilences, makeFilmstrip, measureLoudness, parseSceneLog, parseSilenceLog, probe, waveformPeaks,
+  analyzeMedia, audioGraph, beatsOf, detectScenes, detectSilences, makeFilmstrip, measureLoudness, parseSceneLog, parseSilenceLog, probe, waveformPeaks,
 } from '../src/index.ts';
 import { tempDir, testMedia } from './fixtures.ts';
 
@@ -103,6 +103,31 @@ describe('media analysis', () => {
     expect(decodesOf(file)).toHaveLength(1);
     expect(a.loudness?.integrated).toBeLessThan(0);
     expect(existsSync(join(dir, 'proxy.mp4'))).toBe(false);
+  });
+
+  it('finds the beats of music in the same decode, and none for video', async () => {
+    const dir = tempDir();
+    // 120 BPM: a 5 ms 2 kHz click every 0.5 s from 0.25 s on, for 12 s
+    const clicks = join(dir, 'clicks.m4a');
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', "aevalsrc='0.8*sin(2*PI*2000*t)*lt(mod(t-0.25,0.5),0.005)*gte(t,0.25)':s=48000:d=12",
+      '-c:a', 'aac', '-b:a', '192k', clicks]);
+    const asset = await assetOf(clicks);
+    expect(asset.kind).toBe('audio');
+    vi.mocked(childProcess.spawn).mockClear();
+    const a = await analyzeMedia(asset, clicks, cachePaths(dir));
+    expect(decodesOf(clicks)).toHaveLength(1);
+    expect(Math.abs(a.bpm! - 120)).toBeLessThanOrEqual(2);
+    const truth = Array.from({ length: 24 }, (_, i) => 0.25 + i * 0.5);
+    expect(truth.filter((t) => a.beats!.some((b) => Math.abs(b - t) <= 0.03)).length).toBeGreaterThanOrEqual(22);
+    // the step on its own (for analyses made before it) finds the same
+    expect(await beatsOf(clicks)).toEqual({ beats: a.beats, bpm: a.bpm });
+    // a steady tone has no pulse: no beats, and the step has run (it is not run again)
+    const tone = await analyzeMedia(await assetOf(testMedia().music), testMedia().music, cachePaths(join(dir, 't')));
+    expect(tone.beats).toEqual([]);
+    expect(tone).not.toHaveProperty('bpm');
+    const video = await analyzeMedia(await assetOf(testMedia().talk), testMedia().talk, cachePaths(join(dir, 'v')));
+    expect(video).not.toHaveProperty('beats');
+    expect(video).not.toHaveProperty('bpm');
   });
 
   it('finds the same scenes, silences, loudness, waveform and filmstrip as the separate passes', async () => {

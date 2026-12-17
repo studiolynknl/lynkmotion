@@ -9,7 +9,7 @@ import {
   type Analysis, type ApplyResult, type Faces, type MediaAsset, type Op, type OpInput, type Progress, type Project, type Transcript,
 } from '@lynkmotion/core';
 import { appendActivity, readActivity, type ActivityEntry } from './activity.ts';
-import { analyzeMedia } from './analysis.ts';
+import { analyzeMedia, beatsOf } from './analysis.ts';
 import { closeRenderSession } from './browser.ts';
 import { detectFaces, facesWaitMs, proxyReadsDone } from './faces.ts';
 import { probe } from './probe.ts';
@@ -69,7 +69,7 @@ export interface ChangeEvent { project: Project; source: string; revision: numbe
 const PROJECT_README = `# Lynk Motion project
 
 - \`project.json\` — the timeline (edit with \`lynk ops\`, MCP \`apply_ops\` or the studio)
-- \`media/\` — imported media · \`transcripts/\` — editable word-level transcripts · \`analysis/\` — silences, scenes, loudness
+- \`media/\` — imported media · \`transcripts/\` — editable word-level transcripts · \`analysis/\` — silences, scenes, loudness, beats (music)
 - \`scenes/\` — custom Three.js scenes · \`fonts/\` — brand fonts · \`exports/\` — rendered videos
 - Start with: \`lynk context .\`
 `;
@@ -237,6 +237,8 @@ export class ProjectStore extends EventEmitter {
   private queuedFaces = new Map<string, string>();
   /** Places in the studio's analysis queue per media id, oldest first; analyze() takes the oldest when it starts. */
   private queuedAnalyses = new Map<string, { taken: boolean }[]>();
+  /** The beat backfill running now (see backfillBeats). */
+  private beatsBackfill: Promise<void> | null = null;
   private closed = false;
   /** Aborted by close(): stops the analyses running in this store, FFmpeg processes and all. */
   private readonly closing = new AbortController();
@@ -281,6 +283,7 @@ export class ProjectStore extends EventEmitter {
     await s.loadUndoState();
     s.syncProgress();
     s.ensureProjectDenoised();
+    void s.backfillBeats();
     return s;
   }
 
@@ -717,6 +720,41 @@ export class ProjectStore extends EventEmitter {
       if (asset && this.denoiseFailed.get(id) === denoiseKey(asset)) continue;
       void this.ensureDenoised(id);
     }
+  }
+
+  /**
+   * Find the beats of music analysed before beat detection: audio media whose analysis has no `beats`,
+   * one at a time. open() starts it in the background; a call while it runs gets the same promise. Each
+   * result is published as an analysis is (memory, file, an 'analysis' event with status 'done'). Never
+   * rejects: a failure is a warning. close() stops it, and the next open tries again.
+   */
+  backfillBeats(): Promise<void> {
+    if (this.beatsBackfill) return this.beatsBackfill;
+    const job = (async () => {
+      for (const asset of this.project.media) {
+        const id = asset.id;
+        // media being analysed (or waiting for it) gets its beats from that analysis
+        const wanted = () => !this.closed && asset.kind === 'audio' && !!this.analysis[id] && !this.analysis[id].beats && !this.analyzing.has(id) && !this.queuedAnalyses.has(id);
+        if (!wanted()) continue;
+        try {
+          const found = await beatsOf(this.mediaPath(asset), this.closing.signal);
+          if (!wanted()) continue;
+          const next: Analysis = { ...this.analysis[id], ...found };
+          await writeAtomic(this.paths.analysis(id), JSON.stringify(next, null, 2));
+          this.analysis[id] = next;
+          this.emit('analysis', { mediaId: id, status: 'done' });
+        } catch (e) {
+          if (!this.closed) console.warn(`[lynk] ${asset.name}: beat detection skipped: ${(e as Error).message.split('\n')[0]}`);
+        }
+      }
+    })();
+    this.beatsBackfill = job;
+    this.runningAnalyses.add(job);
+    void job.finally(() => {
+      this.runningAnalyses.delete(job);
+      this.beatsBackfill = null;
+    });
+    return job;
   }
 
   /**

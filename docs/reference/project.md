@@ -105,6 +105,8 @@ Shape: `{ "<property>": [{ "t": <clip seconds>, "value": <number>, "easing": "<e
 | `silences` | object[] | `[]` |  |
 | `scenes` | number[] | `[]` | Source times of detected shot changes. |
 | `loudness` | object |  |  |
+| `beats` | number[] |  | Audio media (music): source times of the beats; empty when there is no clear pulse. |
+| `bpm` | number |  | Audio media (music): the tempo in beats per minute, when there are beats. |
 | `faces` | object |  | Face detection over the source, sampled at sampleRate. |
 | `warnings` | string[] |  | Analysis steps that were skipped or failed, and why. |
 

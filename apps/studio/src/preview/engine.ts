@@ -8,20 +8,12 @@
  * element that is already there. A cut between two clips that continue each other in the source (a
  * plain split) keeps playing the same element. 200 cuts of one source use two elements.
  */
-import { findMedia, type AudioClip, type Analysis, type MediaAsset, type Project, type VideoClip } from '@lynkmotion/core';
+import { clipGain, findMedia, type AudioClip, type Analysis, type MediaAsset, type Project, type VideoClip } from '@lynkmotion/core';
 import { Compositor, ensureFonts, evaluateFrame, ThreeHost, type FrameSources, type RenderNode } from '@lynkmotion/renderer';
 
 function mediaUrl(asset: MediaAsset, analysis: Record<string, Analysis>, preferProxy: boolean): string {
   if (preferProxy && asset.kind === 'video' && analysis[asset.id]) return `/cache/proxies/${asset.id}.mp4`;
   return `/api/media/${encodeURIComponent(asset.id)}`;
-}
-
-function fadeGain(clip: VideoClip | AudioClip, local: number): number {
-  let g = clip.volume;
-  if (clip.fadeIn > 0 && local < clip.fadeIn) g *= Math.max(0, local / clip.fadeIn);
-  const left = clip.duration - local;
-  if (clip.fadeOut > 0 && left < clip.fadeOut) g *= Math.max(0, left / clip.fadeOut);
-  return Math.min(1, Math.max(0, g));
 }
 
 /** Seconds the next clip is cued ahead of its start. */
@@ -268,7 +260,7 @@ export class PreviewEngine {
         if (!asset) continue;
         const local = t - c.start;
         const silent = track.muted || c.muted || !asset.probe.hasAudio;
-        out.push({ clip: c, asset, sourceTime: c.in + local * c.speed, gain: silent ? 0 : fadeGain(c, local) });
+        out.push({ clip: c, asset, sourceTime: c.in + local * c.speed, gain: silent ? 0 : Math.min(1, clipGain(c, undefined, t)) });
       }
     }
     return out;

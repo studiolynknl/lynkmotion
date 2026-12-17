@@ -13,3 +13,4 @@ export * from './reference.ts';
 export * from './evaluate/index.ts';
 export * from './geometry.ts';
 export * from './faces.ts';
+export * from './audio.ts';

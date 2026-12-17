@@ -66,3 +66,17 @@ describe('progress', () => {
     expect(ProgressSchema.safeParse({ ...p, etaSeconds: 1e12 }).success).toBe(false);
   });
 });
+
+describe('0.3.1 audio fields', () => {
+  it('a 0.3.0 project re-serialises byte-identical (new fields stay absent)', () => {
+    const once = JSON.stringify(ProjectSchema.parse(example), null, 2);
+    const twice = JSON.stringify(ProjectSchema.parse(JSON.parse(once)), null, 2);
+    expect(twice).toBe(once);
+    expect(once).not.toMatch(/duckUnderSpeech|normalize|denoise/);
+  });
+  it('accepts the new fields on audio clips', () => {
+    const p = ProjectSchema.parse({ ...example, tracks: [{ id: 't_a', kind: 'audio', name: 'M', clips: [
+      { id: 'c_m', type: 'audio', mediaId: 'm_talk', start: 0, duration: 3, duckUnderSpeech: -12, normalize: true, denoise: false }] }] });
+    expect(p.tracks[0].clips[0]).toMatchObject({ duckUnderSpeech: -12, normalize: true, denoise: false });
+  });
+});

@@ -31,6 +31,9 @@ const mediaTiming = {
   muted: z.boolean().default(false),
   fadeIn: z.number().min(0).default(0).describe('Audio fade-in seconds.'),
   fadeOut: z.number().min(0).default(0).describe('Audio fade-out seconds.'),
+  duckUnderSpeech: z.number().min(-30).max(0).nullable().optional().describe('Lower this clip by this many dB while other clips speak (e.g. music under a voice). Off when absent or null.'),
+  normalize: z.boolean().optional().describe('Even loudness: bring this clip to a common loudness (-14 LUFS) using its measured level.'),
+  denoise: z.boolean().optional().describe('Remove background noise from the audio of this clip.'),
 };
 
 const fitSchema = z.enum(['cover', 'contain', 'fill', 'none']).describe('How the source fits the viewport (default: the whole frame) before transform. none = natural pixel size.');

@@ -17,6 +17,9 @@ A video file on a visual track. Its audio plays unless muted.
 | `muted` | boolean | `false` |  |
 | `fadeIn` | number (0…) | `0` | Audio fade-in seconds. |
 | `fadeOut` | number (0…) | `0` | Audio fade-out seconds. |
+| `duckUnderSpeech` | number (-30…0) \| null |  | Lower this clip by this many dB while other clips speak (e.g. music under a voice). Off when absent or null. |
+| `normalize` | boolean |  | Even loudness: bring this clip to a common loudness (-14 LUFS) using its measured level. |
+| `denoise` | boolean |  | Remove background noise from the audio of this clip. |
 | `fit` | "cover" \| "contain" \| "fill" \| "none" | `"cover"` | How the source fits the viewport (default: the whole frame) before transform. none = natural pixel size. |
 | `crop` | object |  | Fractions of the source to cut away on each side. |
 | `chromaKey` | object |  | Removes a solid background colour (green/blue screen, or cut-out provider output). |
@@ -34,6 +37,9 @@ Audio-only clip (music, voice-over, SFX) on an audio track.
 | `muted` | boolean | `false` |  |
 | `fadeIn` | number (0…) | `0` | Audio fade-in seconds. |
 | `fadeOut` | number (0…) | `0` | Audio fade-out seconds. |
+| `duckUnderSpeech` | number (-30…0) \| null |  | Lower this clip by this many dB while other clips speak (e.g. music under a voice). Off when absent or null. |
+| `normalize` | boolean |  | Even loudness: bring this clip to a common loudness (-14 LUFS) using its measured level. |
+| `denoise` | boolean |  | Remove background noise from the audio of this clip. |
 
 ## `image`
 A still image (png, jpg, webp, svg, gif first frame).

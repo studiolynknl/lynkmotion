@@ -553,6 +553,27 @@
                       "type": "number",
                       "minimum": 0
                     },
+                    "duckUnderSpeech": {
+                      "description": "Lower this clip by this many dB while other clips speak (e.g. music under a voice). Off when absent or null.",
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": -30,
+                          "maximum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "normalize": {
+                      "description": "Even loudness: bring this clip to a common loudness (-14 LUFS) using its measured level.",
+                      "type": "boolean"
+                    },
+                    "denoise": {
+                      "description": "Remove background noise from the audio of this clip.",
+                      "type": "boolean"
+                    },
                     "fit": {
                       "default": "cover",
                       "type": "string",
@@ -745,6 +766,27 @@
                       "description": "Audio fade-out seconds.",
                       "type": "number",
                       "minimum": 0
+                    },
+                    "duckUnderSpeech": {
+                      "description": "Lower this clip by this many dB while other clips speak (e.g. music under a voice). Off when absent or null.",
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": -30,
+                          "maximum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "normalize": {
+                      "description": "Even loudness: bring this clip to a common loudness (-14 LUFS) using its measured level.",
+                      "type": "boolean"
+                    },
+                    "denoise": {
+                      "description": "Remove background noise from the audio of this clip.",
+                      "type": "boolean"
                     }
                   },
                   "required": [

@@ -12,6 +12,11 @@ export interface ExportJob {
 }
 
 /** An AI app connected over MCP (the server's ClientPresence). */
+/** What the connect dialog copies: the MCP JSON for Claude, and the same launch as three fields for ChatGPT. */
+export interface AgentConfig {
+  config: Record<string, unknown>; command: string;
+  chatgpt: { command: string; args: string[]; env: Record<string, string> };
+}
 export interface ClientPresence { app: 'claude' | 'chatgpt' | 'other'; name: string; label: string; pid: number; at: number }
 
 /** What an AI app's call was about (the engine's ActivityLabel): the chat panel turns it into a sentence. */
@@ -201,7 +206,7 @@ export const api = {
   saveUi: async (ui: StudioUi): Promise<void> => {
     try { await fetch('/api/ui', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ui) }); } catch { /* kept for this visit only */ }
   },
-  agentConfig: async (): Promise<{ config: Record<string, unknown>; command: string }> => {
+  agentConfig: async (): Promise<AgentConfig> => {
     const r = await fetch('/api/agent-config');
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.json();

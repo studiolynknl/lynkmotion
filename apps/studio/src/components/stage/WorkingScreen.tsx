@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import { flipTransform, workingScale } from '../../lib/handover.ts';
 import { useStudio } from '../../lib/store.ts';
+import { actorName } from '../../lib/aiApps.ts';
 import { useStrings } from '../../strings/index.ts';
 import { ChatPanel } from '../chat/ChatPanel.tsx';
 import { ProgressCard } from './ProgressCard.tsx';
@@ -86,7 +87,8 @@ export function WorkingScreen({ handover = false }: { handover?: boolean }) {
   const chatOpen = useStudio((x) => x.chatOpen);
   const setChatOpen = useStudio((x) => x.setChatOpen);
   const provider = useStudio((x) => x.chatProvider);
-  const name = s.settings.providers[provider].name;
+  const aiApps = useStudio((x) => x.aiApps);
+  const name = actorName(byAssistant ? 'assistant' : 'mcp', aiApps, provider, s);
   const withChat = byAssistant && chatOpen;
   const layoutRef = useRef<HTMLDivElement>(null);
   const slotRef = useRef<HTMLDivElement>(null);
@@ -97,10 +99,10 @@ export function WorkingScreen({ handover = false }: { handover?: boolean }) {
         <div className="working-slot" ref={slotRef} aria-hidden />
         {withChat
           ? <ChatPanel mode="working" onClose={() => setChatOpen(false)} leaving={handover} />
-          : <ProgressCard progress={progress} finished={handover && !stoppedAt} stoppedAt={handover ? stoppedAt : null} by={byAssistant ? name : undefined} />}
+          : <ProgressCard progress={progress} finished={handover && !stoppedAt} stoppedAt={handover ? stoppedAt : null} name={name} />}
       </div>
       <div className="working-foot" data-handover="footer">
-        <p className="t-label">{byAssistant ? s.chat.footer(name) : s.stage.working.footer}</p>
+        <p className="t-label">{byAssistant ? s.chat.footer(name) : s.stage.working.footer(name)}</p>
         <button type="button" className="link-btn t-label" onClick={skipToEditor} disabled={handover} data-testid="skip-to-editor">
           {s.stage.working.skip}
         </button>

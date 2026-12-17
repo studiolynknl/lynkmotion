@@ -2,6 +2,8 @@
  * Every user-facing string of the studio, English. Dutch (nl.ts) is the default
  * and must have exactly the same keys. No em dashes in any copy.
  */
+import { sentence } from './sentence.ts';
+
 export const en = {
   appName: 'Lynk Motion',
   connecting: 'Connecting to lynk studio…',
@@ -124,7 +126,7 @@ export const en = {
   },
   timeline: {
     split: 'Split at playhead (S)', snap: 'Snapping', ripple: 'Ripple', rippleHint: 'Ripple: moving, trimming and deleting push or pull later clips', zoomIn: 'Zoom in', zoomOut: 'Zoom out',
-    delete: 'Delete', noteForClaude: 'Note for Claude', zoom: 'Zoom timeline', label: 'Timeline',
+    delete: 'Delete', noteForAi: 'Note for the AI', zoom: 'Zoom timeline', label: 'Timeline',
     tracks: { text: 'Text', captions: 'Captions', video: 'Video', music: 'Music' },
     addVideoTrack: 'Video track', addAudioTrack: 'Audio track', keyframeAt: (t: string) => `Keyframe at ${t}s`,
     removeSilences: 'Remove silences', addTrack: 'Add track', mute: 'Mute', hide: 'Hide', lock: 'Lock', empty: 'Drag media here or use “Add to timeline”.',
@@ -188,9 +190,8 @@ export const en = {
   shapes: { box: 'Box', circle: 'Circle', line: 'Line', progress: 'Progress' },
   errors: { importFailed: 'Import failed', op: 'Edit rejected', upload: (status: number) => `Upload failed (HTTP ${status})` },
   status: {
-    live: 'Claude is working', doneAt: (time: string) => `Claude finished at ${time}`, notStarted: 'Not started yet',
-    /** The in-app assistant's work, under the provider's name. */
-    liveBy: (name: string) => `${name} is working`, doneAtBy: (name: string, time: string) => `${name} finished at ${time}`,
+    /** `name` is the AI app at work (see actorName): Claude, ChatGPT or "the AI". */
+    live: (name: string) => `${sentence(name)} is working`, doneAt: (name: string, time: string) => `${sentence(name)} finished at ${time}`, notStarted: 'Not started yet',
   },
   stage: {
     start: {
@@ -210,13 +211,13 @@ export const en = {
       tooLong: 'Your message is too long. Make it shorter, then try again.',
     },
     working: {
-      title: 'Claude is editing your video', doneTitle: 'Your video is ready',
+      title: (name: string) => `${sentence(name)} is editing your video`, doneTitle: 'Your video is ready',
       step: (n: number, total: number) => `Step ${n} of ${total}`,
       eta: (minutes: number) => (minutes <= 1 ? 'Less than a minute left' : `About ${minutes} minutes left`),
       unknownEta: 'Hang on',
-      stopped: (n: number, total: number) => `Claude stopped at step ${n} of ${total}`,
+      stopped: (name: string, n: number, total: number) => `${sentence(name)} stopped at step ${n} of ${total}`,
       skip: 'Edit it myself',
-      footer: 'You can just leave this window open. The editor appears when Claude is done.',
+      footer: (name: string) => `You can just leave this window open. The editor appears when ${name} is done.`,
       allDone: (total: number) => `All ${total} steps done`,
       progress: 'Progress', steps: 'Steps',
     },
@@ -235,8 +236,6 @@ export const en = {
     mixed: 'Something else changed while this ran',
     undoFailed: 'This could not be undone. Use undo in the top bar.',
     stopped: 'Stopped',
-    editTitle: (name: string) => `${name} is editing your video`,
-    planStopped: (name: string, n: number, total: number) => `${name} stopped at step ${n} of ${total}`,
     footer: (name: string) => `The editor appears when ${name} is done.`,
     suggestions: 'Ideas',
     chips: { shorter: 'Make a shorter version', music: 'Different music', captions: 'Bigger captions' },
@@ -255,6 +254,7 @@ export const en = {
     ai: {
       setupTitle: 'Connect Claude or ChatGPT', setupSub: 'Works with your subscription, at no extra cost.',
       connect: 'Connect', useKey: 'Or enter an API key',
+      generic: 'the AI',
       connectedTo: (name: string) => `Connected to ${name}`, open: (name: string) => `Open ${name}`,
       composer: (name: string) => `Type your question in the ${name} app.`,
       rows: {
@@ -277,16 +277,21 @@ export const en = {
     musicEmpty: 'No music yet. Import an audio file to use it here.',
   },
   notes: {
-    label: 'For Claude', placeholder: 'What should Claude change here?', add: 'Note for Claude', jump: 'Go to this moment', remove: 'Delete note', field: 'Note for Claude', save: 'Save', cancel: 'Cancel',
+    label: 'For the AI', placeholder: 'What should the AI change here?', add: 'Note for the AI', jump: 'Go to this moment', remove: 'Delete note', field: 'Note for the AI', save: 'Save', cancel: 'Cancel',
     empty: 'No notes yet. Put the playhead on a moment and add a note.',
   },
   connect: {
-    title: 'Connect Claude', subtitle: 'Set it up once. After that, Claude can edit your videos.',
+    title: 'Connect an AI app', subtitle: 'Set it up once. After that, the AI can edit your videos.', tabs: 'AI app',
     step1: 'Open the Claude app on this computer.', step2: 'Copy the link and paste it into Claude.',
-    copy: 'Copy link', copied: 'Copied', step3: 'Ask Claude to edit your video.',
+    copy: 'Copy link', copyField: 'Copy', copied: 'Copied', step3: 'Ask Claude to edit your video.',
     example: '"Edit my video in Lynk Motion for Instagram."',
-    notConnected: "Not connected yet. This window notices as soon as Claude connects.", done: 'Done',
-    connected: 'Claude is connected.', copyFailed: 'Copying did not work. Select the text and copy it yourself.',
+    chatgptStep1: 'Open the ChatGPT app and go to Settings → MCP servers.',
+    chatgptStep2: 'Add a server, type STDIO, and fill in these three fields:',
+    chatgptStep3: 'Ask ChatGPT to edit your video.',
+    fields: { command: 'Command', args: 'Arguments (one per line)', env: 'Environment' },
+    fieldEmpty: 'Leave empty',
+    notConnected: (name: string) => `Not connected yet. This window notices as soon as ${name} connects.`, done: 'Done',
+    connected: (name: string) => `${name} is connected.`, copyFailed: 'Copying did not work. Select the text and copy it yourself.',
   },
   settings: {
     title: 'Settings', subtitle: 'Applies to all your projects.',

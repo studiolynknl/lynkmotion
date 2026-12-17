@@ -19,6 +19,16 @@ export function railLabel(hasKey: boolean, provider: ProviderId, apps: ClientPre
   return apps[0]?.label || 'AI';
 }
 
+/**
+ * Who did the work, for texts like "Claude is bezig": the first connected app for an MCP edit (the newest
+ * one, as aiApps lists newest first), the provider for the in-app assistant, else the generic "de AI".
+ */
+export function actorName(source: string | undefined, apps: ClientPresence[], provider: ProviderId, s: Strings): string {
+  if (source === 'assistant') return s.settings.providers[provider].name;
+  if (source === 'mcp') return apps[0]?.label || s.chat.ai.generic;
+  return s.chat.ai.generic;
+}
+
 /** One activity row: a call's start and end lines folded into one, the latest status winning. */
 export interface ActivityRow { id: string; at: number; label: ActivityLabel; app: AiApp; name: string; status: ActivityEntry['status'] }
 

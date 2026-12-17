@@ -1389,7 +1389,8 @@ describe('journey: waiting, working and handover (e2e)', () => {
     const card = pj.locator('[data-testid=progress-card]');
     await card.waitFor();
     expect(await stageOf(pj)).toBe('working');
-    expect(await card.textContent()).toContain('Claude bewerkt je video');
+    // no AI app has connected (the CLI reports the plan), so the card says "De AI"
+    expect(await card.textContent()).toContain('De AI bewerkt je video');
     expect(await card.textContent()).toContain('Stap 1 van 3');
     expect(await card.textContent()).toContain('Nog ongeveer 2 minuten');
     expect(await card.locator('[role=progressbar]').getAttribute('aria-valuenow')).toBe('0');
@@ -1402,7 +1403,7 @@ describe('journey: waiting, working and handover (e2e)', () => {
     expect(await pj.isVisible('[data-testid=inspector-column]')).toBe(false);
     expect(await pj.isVisible('[data-testid=timeline]')).toBe(false);
     expect(await pj.isVisible('[data-testid=export-open]')).toBe(false);
-    expect(await pj.textContent('[data-testid=activity]')).toContain('Claude is bezig');
+    expect(await pj.textContent('[data-testid=activity]')).toContain('De AI is bezig');
     expect(await pj.getByRole('button', { name: 'Toch zelf bewerken' }).isVisible()).toBe(true);
     // the next step moves the bar
     await lynk('progress', jp.dir, '--current', '1');
@@ -1594,7 +1595,7 @@ describe('journey: waiting, working and handover (e2e)', () => {
       expect(await p.locator('[data-testid=progress-card]').count()).toBe(0);
       // Claude was not stopped: the plan goes on and the status line stays live
       expect(sp.srv.store.progress?.done).toBe(false);
-      expect(await p.textContent('[data-testid=activity]')).toContain('Claude is bezig');
+      expect(await p.textContent('[data-testid=activity]')).toContain('De AI is bezig');
       await lynk('progress', sp.dir, '--current', '1');
       await p.waitForTimeout(300);
       expect(await stageOf(p)).toBe('editing');
@@ -2019,10 +2020,22 @@ describe('chat panel (e2e)', () => {
       // the button opens the connect dialog
       await panel.locator('[data-testid=chat-connect]').click();
       await p.locator('[data-testid=connect-dialog]').waitFor();
-      await p.keyboard.press('Escape');
-      await p.locator('[data-testid=connect-dialog]').waitFor({ state: 'detached' });
-      // ChatGPT connects (a live pid, like `lynk mcp` writes) and works in the project
+      // the ChatGPT tab: three fields to copy, and not connected yet
+      const dialog = p.locator('[data-testid=connect-dialog]');
+      await dialog.locator('[data-testid=connect-tab-chatgpt]').click();
+      const agent = await (await fetch(`${cp.srv.url}/api/agent-config`)).json();
+      expect(await dialog.locator('[data-testid=connect-field-command]').inputValue()).toBe(agent.chatgpt.command);
+      expect((await dialog.locator('[data-testid=connect-field-args]').inputValue()).split('\n')).toEqual(agent.chatgpt.args);
+      expect(agent.chatgpt.args.at(-1)).toBe('mcp');
+      expect(await dialog.locator('[data-testid=connect-field-env]').inputValue()).toBe('');
+      expect(await dialog.locator('[data-testid=connect-status-chatgpt]').textContent()).toContain('Nog niet gekoppeld');
+      // ChatGPT connects (a live pid, like `lynk mcp` writes): its tab turns to gekoppeld, Claude's does not
       writePresence(clientsDir(), { app: 'chatgpt', name: 'openai-mcp', label: 'ChatGPT', pid: process.pid, at: Date.now() });
+      await dialog.locator('[data-testid=connect-status-chatgpt]', { hasText: 'ChatGPT is gekoppeld' }).waitFor();
+      await dialog.locator('[data-testid=connect-tab-claude]').click();
+      expect(await dialog.locator('[data-testid=connect-status-claude]').textContent()).toContain('Nog niet gekoppeld');
+      await p.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
       const at = Date.now();
       const entry = (id: string, status: 'start' | 'done', tool: string, label: ActivityLabel) => ({ id, at, app: 'chatgpt' as const, name: 'openai-mcp', tool, status, label });
       appendActivity(cp.srv.store.paths.activity, entry('a1', 'start', 'apply_ops', { key: 'ops', count: 3 }));
@@ -2484,7 +2497,7 @@ describe('chat panel (e2e)', () => {
       const card = p.locator('[data-testid=working-screen] [data-testid=progress-card]');
       await card.waitFor();
       expect(await stageOf(p)).toBe('working');
-      expect(await card.textContent()).toContain('Claude bewerkt je video');
+      expect(await card.textContent()).toContain('De AI bewerkt je video');
       expect((await card.boundingBox())!.width).toBe(380);
       expect(await p.locator('[data-testid=chat-panel]').count()).toBe(0);
       expect(await p.textContent('[data-testid=working-screen] [data-handover=footer]')).toContain('Je kunt dit venster gewoon open laten staan.');
@@ -2655,24 +2668,29 @@ describe('connect dialog (e2e)', () => {
       await dlg.waitFor({ state: 'detached' });
       expect(await p.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe('settings-open');
       await openConnect();
-      expect(await dlg.locator('h2').textContent()).toBe('Claude koppelen');
-      expect(await dlg.locator('ol > li').count()).toBe(3);
-      expect(await p.textContent('[data-testid=connect-status]')).toContain('Nog niet gekoppeld');
+      expect(await dlg.locator('h2').textContent()).toBe('AI-app koppelen');
+      expect(await dlg.locator('[role=tab]').allTextContents()).toEqual(['Claude', 'ChatGPT']);
+      expect(await dlg.locator('[role=tabpanel]:not([hidden]) ol > li').count()).toBe(3);
+      expect(await p.textContent('[data-testid=connect-status-claude]')).toContain('Nog niet gekoppeld');
       await dlg.getByRole('button', { name: 'Koppeling kopiëren' }).click();
       await dlg.getByRole('button', { name: 'Gekopieerd' }).waitFor();
       const copied = JSON.parse(await p.inputValue('[data-testid=connect-config]'));
       expect(copied).toEqual((await (await fetch(`${cp.srv.url}/api/agent-config`)).json()).config);
-      // Claude edits over MCP from its own process, as it does for real: the status changes by itself,
-      // and the dialog stays open while Claude starts
-      const claude = new Client({ name: 'claude', version: '0' });
+      // Claude edits over MCP from its own process, as it does for real: the status changes by itself while
+      // it is connected, and the dialog stays open while Claude starts
+      const claude = new Client({ name: 'claude-ai', version: '0' });
       await claude.connect(new StdioClientTransport({ command: process.execPath, args: [LYNK, 'mcp', cp.dir], stderr: 'pipe' }));
       try {
         const r = await claude.callTool({ name: 'apply_ops', arguments: { ops: [{ op: 'project.update', name: 'Koppelen door Claude' }] } });
         expect(r.isError).toBeFalsy();
+        await p.locator('[data-testid=connect-status-claude]', { hasText: 'Claude is gekoppeld.' }).waitFor();
+        // ChatGPT's tab is its own: not connected, and its three fields hold the same launch as the Claude config
+        await dlg.locator('[data-testid=connect-tab-chatgpt]').click();
+        expect(await p.textContent('[data-testid=connect-status-chatgpt]')).toContain('Nog niet gekoppeld');
+        await dlg.locator('[data-testid=connect-tab-claude]').click();
       } finally {
         await claude.close();
       }
-      await p.locator('[data-testid=connect-status]', { hasText: 'Claude is gekoppeld.' }).waitFor();
       expect(await dlg.getByRole('button', { name: 'Gekopieerd' }).count() + await dlg.getByRole('button', { name: 'Koppeling kopiëren' }).count()).toBe(1);
       await dlg.getByRole('button', { name: 'Klaar' }).click();
       await dlg.waitFor({ state: 'detached' });
@@ -2917,7 +2935,7 @@ describe('settings: Algemeen and AI-assistent (e2e)', () => {
     const connect = ps.locator('[data-testid=connect-dialog]');
     await connect.waitFor();
     await dlg.waitFor({ state: 'detached' });
-    expect(await connect.locator('h2').textContent()).toBe('Claude koppelen');
+    expect(await connect.locator('h2').textContent()).toBe('AI-app koppelen');
     await expect.poll(() => ps.inputValue('[data-testid=connect-config]')).not.toBe('');
     await ps.keyboard.press('Escape');
     await connect.waitFor({ state: 'detached' });

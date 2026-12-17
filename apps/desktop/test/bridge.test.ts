@@ -70,11 +70,18 @@ describe('desktop bridge', () => {
 
   it('builds the MCP config from how the app starts lynk', () => {
     const packaged = agentConfigFor({ command: 'C:\\Lynk\\Lynk Motion.exe', args: ['C:\\Lynk\\cli.mjs'], env: { ELECTRON_RUN_AS_NODE: '1' }, shell: '"C:\\Lynk\\bin\\lynk.cmd"' });
-    expect(packaged).toEqual({
+    expect(packaged).toMatchObject({
       config: { mcpServers: { lynkmotion: { command: 'C:\\Lynk\\Lynk Motion.exe', args: ['C:\\Lynk\\cli.mjs', 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } } } },
       command: '"C:\\Lynk\\bin\\lynk.cmd"',
     });
     expect(agentConfigFor({ command: 'node', args: ['/x/lynk.mjs'], shell: 'node "/x/lynk.mjs"' }).config).toEqual({ mcpServers: { lynkmotion: { command: 'node', args: ['/x/lynk.mjs', 'mcp'] } } });
+  });
+
+  it('gives ChatGPT the same launch data as the Claude config: command, args ending in mcp, and the packaged env', () => {
+    const packaged = agentConfigFor({ command: 'C:\\Lynk\\Lynk Motion.exe', args: ['C:\\Lynk\\cli.mjs'], env: { ELECTRON_RUN_AS_NODE: '1' }, shell: 'x' });
+    expect(packaged.chatgpt).toEqual({ command: 'C:\\Lynk\\Lynk Motion.exe', args: ['C:\\Lynk\\cli.mjs', 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } });
+    // outside the packaged app there is no env to set
+    expect(agentConfigFor({ command: 'node', args: ['/x/lynk.mjs'], shell: 'node' }).chatgpt).toEqual({ command: 'node', args: ['/x/lynk.mjs', 'mcp'], env: {} });
   });
 
   it('only shows files inside the open project', () => {

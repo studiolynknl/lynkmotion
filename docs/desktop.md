@@ -51,7 +51,7 @@ The settings button at the top right opens **Instellingen** (**Settings**), on t
 - **Welke AI bewerkt je video?** (**Which AI edits your video?**): **Claude** (by Anthropic) or **ChatGPT** (by OpenAI). The choice applies to every project, and the chat and the tool rail show its name.
 - **The key.** Paste an API key from that provider and choose **Bewaren** (**Save**). The app checks it with the provider straight away and says **Werkt. Bewaard op deze computer.** (**Works. Saved on this computer.**) or what is wrong: a key that does not work, no credit left, too many requests, or no connection. Afterwards the field shows only the start of the key and its last four characters; **Wijzigen** (**Change**) replaces it. Each provider has its own key, so switching back and forth keeps both. When the first look at the key fails, **Opnieuw proberen** (**Try again**) asks again.
 - **Cost.** The dialog says it in plain words: you pay per use to the provider, not through Lynk Motion. The provider bills each use to your own account. **Waar vind ik mijn sleutel?** (**Where do I find my key?**) opens the provider's key page in your browser.
-- **Andere AI-app koppelen** (**Connect another AI app**): for advanced use. **Koppelen** (**Connect**) opens the **Claude koppelen** dialog with the MCP configuration, so an AI app outside Lynk Motion, such as the Claude app, can edit your videos. See [Connecting an AI agent](#connecting-an-ai-agent).
+- **Andere AI-app koppelen** (**Connect another AI app**): for advanced use. **Koppelen** (**Connect**) opens the **AI-app koppelen** dialog with the MCP configuration, so an AI app outside Lynk Motion, such as the Claude or ChatGPT app, can edit your videos. See [Connecting an AI agent](#connecting-an-ai-agent).
 
 **Where the key is kept.** The key never leaves the computer except in the calls to the provider you chose.
 
@@ -99,7 +99,7 @@ The preview, filmstrip and waveform of an imported video come first. Face detect
 
 ## Connecting an AI agent
 
-**Help → Connect an AI agent** shows the MCP configuration for this installation. With a project open it opens the editor's **Claude koppelen** dialog (**Connect Claude** in English), which copies the configuration for you; on the start screen a message box shows it and copies it to the clipboard. **Instellingen › AI-assistent › Andere AI-app koppelen** opens the same dialog, on the start screen too. It looks like this:
+**Help → Connect an AI agent** shows the MCP configuration for this installation. With a project open it opens the editor's **AI-app koppelen** dialog (**Connect an AI app** in English), with a tab for **Claude** and one for **ChatGPT**; the Claude tab copies the configuration for you; on the start screen a message box shows it and copies it to the clipboard. **Instellingen › AI-assistent › Andere AI-app koppelen** opens the same dialog, on the start screen too. It looks like this:
 
 ```json
 {
@@ -130,6 +130,19 @@ On a Mac, `Contents/Resources/bin/lynk` does the same. An alias in `~/.zshrc` ma
 alias lynk="'/Applications/Lynk Motion.app/Contents/Resources/bin/lynk'"
 lynk context ~/Movies/"my reel"
 ```
+
+### ChatGPT koppelen
+
+The **ChatGPT** tab of the same dialog is for the ChatGPT app, which has a form instead of a JSON file to paste. It has the same three steps as the Claude tab:
+
+1. Open the ChatGPT app and go to **Instellingen → MCP-servers** (Settings → MCP servers).
+2. Add a server, type **STDIO**, and fill in the three fields the dialog shows, each with its own copy button:
+   - **Command**: the app's executable, as in the JSON above.
+   - **Arguments**, one per line: the path of `cli.mjs`, then `mcp`.
+   - **Environment**: `ELECTRON_RUN_AS_NODE=1` in the installed app. Outside it (a development run) the field is empty and stays empty.
+3. Ask ChatGPT to edit your video.
+
+Each tab ends in a status line (**Claude is gekoppeld** / **ChatGPT is gekoppeld**) that turns on once that app has connected to the open project. The texts in the editor that say who is at work (**Claude is bezig**, the progress card) use the name of the app that is connected, and **de AI** (the AI) when it is not known.
 
 An agent and the app can work on the same project at the same time. Edits from the agent appear in the open window, and undo is shared.
 

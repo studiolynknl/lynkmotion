@@ -12,21 +12,20 @@ import { Icon } from '../Icon.tsx';
  * The content comes from lib/progressView.ts.
  *
  * Inside a reply of the chat (`inChat`, R3-03) the card is the plan only: the bar, the step with the
- * percentage, and the steps; the reply above it says who is working. `inChat.name` names the provider
- * where the plan stopped.
+ * percentage, and the steps; the reply above it says who is working. `name` is the AI app at work
+ * (actorName): it heads the card and names who stopped.
  */
-export function ProgressCard({ progress, finished = false, stoppedAt = null, inChat, by }: {
+export function ProgressCard({ progress, finished = false, stoppedAt = null, inChat = false, name }: {
   progress: Progress | null;
   finished?: boolean;
   stoppedAt?: { step: number; total: number } | null;
-  inChat?: { name: string };
-  /** The in-app assistant's plan with the chat closed: the card names its provider instead of Claude. */
-  by?: string;
+  inChat?: boolean;
+  name: string;
 }) {
   const s = useStrings();
-  const w = by ? { ...s.stage.working, title: s.chat.editTitle(by), stopped: (n: number, total: number) => s.chat.planStopped(by, n, total) } : s.stage.working;
-  const v = progressView(w, progress, { finished, stoppedAt });
-  if (inChat && progress) return <PlanCard progress={progress} v={{ ...v, sub: stoppedAt ? s.chat.planStopped(inChat.name, stoppedAt.step, stoppedAt.total) : v.sub }} />;
+  const w = s.stage.working;
+  const v = progressView(w, progress, { finished, stoppedAt, name });
+  if (inChat && progress) return <PlanCard progress={progress} v={v} />;
   return (
     <section className="progress-card glass" aria-label={v.title} data-testid="progress-card" data-handover="card">
       <div className="progress-head">

@@ -135,11 +135,11 @@ describe('strings', () => {
 
   it('defaults to Dutch and switches with setLang', () => {
     expect(getLang()).toBe('nl');
-    expect(t().status.live).toBe('Claude is bezig');
+    expect(t().status.live('Claude')).toBe('Claude is bezig');
     try {
       setLang('en');
       expect(getLang()).toBe('en');
-      expect(t().status.live).toBe('Claude is working');
+      expect(t().status.live('the AI')).toBe('The AI is working');
     } finally {
       setLang('nl');
     }

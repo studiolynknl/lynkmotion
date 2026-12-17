@@ -2,6 +2,7 @@
  * The calls the app's pages may make into the main process. No Electron import here, so tests can
  * check the shape without Electron; no Node import either, since the sandboxed preload cannot load one.
  */
+import type { AgentConfig } from './agent.ts';
 
 /** The part of Electron's ipcRenderer the bridge needs. */
 export interface RendererIpc {
@@ -65,7 +66,7 @@ export function desktopBridge(ipc: RendererIpc, platform: string, pathForFile: (
     /** "Waar vind ik mijn sleutel?": main opens that provider's key page in her browser; nothing else. */
     openKeyPage: (provider: string) => ipc.invoke('lynk:open-key-page', { provider }) as Promise<boolean>,
     /** The MCP config for another AI app ("Andere AI-app koppelen"), also on the start screen. */
-    agentConfig: () => ipc.invoke('lynk:agent-config') as Promise<{ config: Record<string, unknown>; command: string } | null>,
+    agentConfig: () => ipc.invoke('lynk:agent-config') as Promise<AgentConfig | null>,
     /** Help › Connect: the studio opens its own "Claude koppelen" dialog. Returns an unsubscribe. */
     onOpenConnect: (cb: () => void) => {
       const listener = () => cb();

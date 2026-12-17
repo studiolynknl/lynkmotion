@@ -218,7 +218,7 @@ describe('the key in the app', () => {
     mkdirSync(dir);
     (await ProjectStore.init(dir, { name: 'Sleutel' })).close();
     const output: string[] = [];
-    const agentConfig = { config: {}, command: 'lynk' };
+    const agentConfig = { config: {}, command: 'lynk', chatgpt: { command: 'lynk', args: ['mcp'], env: {} } };
     const server = await startServerProcess(dir, {
       fork: nodeFork, entry: join(SRC, 'server-process.ts'), env: { ...process.env } as Record<string, string>, agentConfig,
       currentProjectFile: join(tempDir(), 'c.json'), log: (line) => output.push(line), endpoints: { claude: api.url, chatgpt: api.url },

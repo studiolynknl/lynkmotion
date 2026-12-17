@@ -741,13 +741,14 @@ describe('studio server', () => {
     process.env.ELECTRON_RUN_AS_NODE = '1';
     try {
       expect(defaultAgentConfig('/app/dist/cli.mjs').config).toEqual({ mcpServers: { lynkmotion: { command: process.execPath, args: ['/app/dist/cli.mjs', 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } } } });
+      expect(defaultAgentConfig('/app/dist/cli.mjs').chatgpt).toEqual({ command: process.execPath, args: ['/app/dist/cli.mjs', 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } });
     } finally {
       delete process.env.ELECTRON_RUN_AS_NODE;
     }
     const config = { mcpServers: { lynkmotion: { command: 'C:\\Lynk Motion\\Lynk Motion.exe', args: ['cli.mjs', 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } } } };
-    const injected = await startStudioServer({ dir, port: 0, agentConfig: () => ({ config, command: '"lynk.cmd"' }) });
+    const injected = await startStudioServer({ dir, port: 0, agentConfig: () => ({ config, command: '"lynk.cmd"', chatgpt: { command: 'lynk', args: ['mcp'], env: {} } }) });
     try {
-      expect(await (await fetch(`${injected.url}/api/agent-config`)).json()).toEqual({ config, command: '"lynk.cmd"' });
+      expect(await (await fetch(`${injected.url}/api/agent-config`)).json()).toEqual({ config, command: '"lynk.cmd"', chatgpt: { command: 'lynk', args: ['mcp'], env: {} } });
     } finally {
       await injected.close();
     }

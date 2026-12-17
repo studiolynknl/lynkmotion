@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activityRows, chatMode, mergeTimeline, railLabel, rowText } from '../src/lib/aiApps.ts';
+import { activityRows, actorName, chatMode, mergeTimeline, railLabel, rowText } from '../src/lib/aiApps.ts';
 import type { ActivityEntry, ChatMessage, ClientPresence } from '../src/lib/api.ts';
 import { en, nl } from '../src/strings/index.ts';
 
@@ -50,5 +50,17 @@ describe('rowText', () => {
     expect(rowText({ label: { key: 'frame', at: 12 }, status: 'done' }, nl)).toBe('Bekijkt beeld op 0:12');
     expect(rowText({ label: { key: 'transcribe', media: 'video.mp4' }, status: 'error' }, nl)).toBe('Transcribeert video.mp4 (mislukt)');
     expect(rowText({ label: { key: 'export' }, status: 'start' }, en)).toBe('Exporting the video');
+  });
+});
+
+describe('actorName', () => {
+  it('names the AI app behind an MCP edit, the provider behind the assistant, else "de AI"', () => {
+    expect(actorName('mcp', [app('chatgpt', 'ChatGPT'), app('claude', 'Claude')], 'claude', nl)).toBe('ChatGPT');
+    expect(actorName('mcp', [], 'claude', nl)).toBe('de AI');
+    expect(actorName('mcp', [], 'claude', en)).toBe('the AI');
+    expect(actorName('assistant', [app('chatgpt', 'ChatGPT')], 'claude', nl)).toBe('Claude');
+    expect(actorName('assistant', [], 'chatgpt', en)).toBe('ChatGPT');
+    expect(actorName('cli', [app('claude', 'Claude')], 'claude', nl)).toBe('de AI');
+    expect(actorName(undefined, [app('claude', 'Claude')], 'claude', en)).toBe('the AI');
   });
 });

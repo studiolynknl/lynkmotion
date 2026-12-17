@@ -125,7 +125,7 @@ export function App() {
   const exportOpen = useStudio((s) => s.exportOpen);
   const stage = useStudio((s) => s.stage);
   const dialog = useStudio((s) => s.dialog);
-  const claudeSeen = useStudio((s) => s.claudeSeen);
+  const aiApps = useStudio((s) => s.aiApps);
   const settingsReason = useStudio((s) => s.settingsReason);
   const [frame, setFrame] = useState<HTMLCanvasElement | null>(null);
   const reducedMotion = useReducedMotion();
@@ -146,7 +146,7 @@ export function App() {
           reason={settingsReason ? s.settings.reason[settingsReason.kind](s.settings.providers[settingsReason.provider].name) : undefined}
         />
       )}
-      {dialog === 'connect' && <ConnectDialog onClose={closeDialog} connected={claudeSeen} loadConfig={api.agentConfig} />}
+      {dialog === 'connect' && <ConnectDialog onClose={closeDialog} connected={{ claude: aiApps.some((a) => a.app === 'claude'), chatgpt: aiApps.some((a) => a.app === 'chatgpt') }} loadConfig={api.agentConfig} />}
     </Fragment>
   );
   if (stage === 'waiting') {

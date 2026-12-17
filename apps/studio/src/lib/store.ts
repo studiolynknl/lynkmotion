@@ -62,8 +62,6 @@ interface Studio {
    * she opened it herself (on Algemeen).
    */
   settingsReason: SettingsReason | null;
-  /** An edit or progress report came in over MCP this session: Claude is connected. Never resets. */
-  claudeSeen: boolean;
   /** AI apps connected over MCP now (the presence folder, via the server). */
   aiApps: ClientPresence[];
   /** What those apps did in this project, the last 200 lines of its activity log (`activity` below is the edits). */
@@ -156,7 +154,6 @@ export const useStudio = create<Studio>((set, get) => ({
   exportChoice: { preset: 'tiktok', quality: 'balanced' },
   dialog: null,
   settingsReason: null,
-  claudeSeen: false,
   activity: [],
   aiApps: [],
   aiActivity: [],
@@ -510,7 +507,6 @@ export function onEvent(e: ServerEvent) {
         canUndo: e.canUndo, canRedo: e.canRedo, fonts: e.fonts, jobs: Object.fromEntries(e.jobs.map((j) => [j.id, j])),
         ...sceneVersionsUpdate(e.sceneVersions),
         aiApps: e.clients ?? [], aiActivity: (e.activity ?? []).slice(-AI_ACTIVITY_KEPT),
-        ...(e.progress?.source === 'mcp' ? { claudeSeen: true } : {}),
       });
       if (e.testHooks) exposeTestHooks();
       settleRevisions();
@@ -535,7 +531,7 @@ export function onEvent(e: ServerEvent) {
       acceptProject(e.project);
       if (e.source !== 'studio') {
         const a: Activity = { id: ++activityId, source: e.source, kind: e.kind, revision: e.revision, at: Date.now() };
-        useStudio.setState({ activity: [a, ...useStudio.getState().activity].slice(0, 20), ...(e.source === 'mcp' ? { claudeSeen: true } : {}) });
+        useStudio.setState({ activity: [a, ...useStudio.getState().activity].slice(0, 20) });
       }
       evaluateStage();
       break;
@@ -560,7 +556,7 @@ export function onEvent(e: ServerEvent) {
       useStudio.setState(sceneVersionsUpdate(e.sceneVersions));
       break;
     case 'progress':
-      useStudio.setState({ progress: e.progress, progressAt: e.at, ...(e.progress?.source === 'mcp' ? { claudeSeen: true } : {}) });
+      useStudio.setState({ progress: e.progress, progressAt: e.at });
       evaluateStage();
       break;
     case 'chat':

@@ -638,7 +638,7 @@ describe('studio server process', () => {
     return { env: { LYNK_FFMPEG: join(tools, 'ffmpeg'), LYNK_FFPROBE: join(tools, 'ffprobe') }, log };
   }
 
-  const agentConfig = { config: { mcpServers: { lynkmotion: { command: '/Apps/Lynk Motion', args: ['/Apps/cli.mjs', 'mcp'] } } }, command: '"/Apps/bin/lynk"' };
+  const agentConfig = { config: { mcpServers: { lynkmotion: { command: '/Apps/Lynk Motion', args: ['/Apps/cli.mjs', 'mcp'] } } }, command: '"/Apps/bin/lynk"', chatgpt: { command: '/Apps/Lynk Motion', args: ['/Apps/cli.mjs', 'mcp'], env: {} } };
 
   it.runIf(process.platform !== 'win32')('opens a project in a utility process, not in the main process', async () => {
     // main loads neither the engine nor the server, nor a provider SDK (a key is checked in key-check.ts)

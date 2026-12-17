@@ -36,7 +36,7 @@ function Reply({ reply, plan }: { reply: ChatReply; plan: Progress | null }) {
       <span className="chat-speaker t-caption" data-testid="chat-speaker">{name}</span>
       {paragraphs.map((p, i) => <p key={i} className="chat-text t-body-sm">{p}</p>)}
       {reply.pending && !paragraphs.length && !plan && <p className="chat-note t-label">{s.chat.thinking(name)}</p>}
-      {plan && shown && <ProgressCard progress={plan} finished={shown.finished} stoppedAt={shown.stoppedAt} inChat={{ name }} />}
+      {plan && shown && <ProgressCard progress={plan} finished={shown.finished} stoppedAt={shown.stoppedAt} inChat name={name} />}
       {reply.error ? <ReplyError reply={reply} name={name} /> : reply.stopped && <p className="chat-note t-label" data-testid="chat-stopped">{s.chat.stopped}</p>}
       <Undo reply={reply} />
     </div>

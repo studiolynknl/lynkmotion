@@ -24,13 +24,13 @@ export interface ProgressView {
 export function progressView(
   w: Strings['stage']['working'],
   progress: Progress | null,
-  o: { finished?: boolean; stoppedAt?: { step: number; total: number } | null } = {},
+  o: { finished?: boolean; stoppedAt?: { step: number; total: number } | null; /** The AI app at work (actorName). */ name: string },
 ): ProgressView {
   const total = progress?.steps.length ?? 0;
   if (o.stoppedAt) {
     const at = progress ? Math.min(progress.current, total) : 0;
     return {
-      title: w.title, sub: w.stopped(o.stoppedAt.step, o.stoppedAt.total),
+      title: w.title(o.name), sub: w.stopped(o.name, o.stoppedAt.step, o.stoppedAt.total),
       pct: progress ? Math.round((at / total) * 100) : 100, indeterminate: false, eta: null, breathing: false,
       steps: progress ? progress.steps.map((_, i) => (i < at ? 'done' : i === at ? 'stopped' : 'todo')) : [],
     };
@@ -42,11 +42,11 @@ export function progressView(
     };
   }
   if (!progress) {
-    return { title: w.title, sub: w.unknownEta, pct: null, indeterminate: true, eta: null, breathing: true, steps: [] };
+    return { title: w.title(o.name), sub: w.unknownEta, pct: null, indeterminate: true, eta: null, breathing: true, steps: [] };
   }
   const at = Math.min(progress.current, total);
   return {
-    title: w.title,
+    title: w.title(o.name),
     sub: w.step(Math.min(progress.current + 1, total), total),
     pct: Math.round((at / total) * 100),
     indeterminate: false,

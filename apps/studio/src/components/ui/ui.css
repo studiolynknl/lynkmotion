@@ -190,3 +190,10 @@
 .ui-assistant .ui-setting { padding-bottom: 0; }
 /* the provider cards: name and maker closer together than on an export card, as on canvas R3-01 */
 .ui-provider-grid .ui-export-option { gap: var(--space-1); }
+
+/* ---------- Connect dialog: the ChatGPT fields ---------- */
+.ui-step-fields { align-self: stretch; flex: 1; min-width: 0; }
+.ui-copy-field { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; }
+.ui-copy-label { color: var(--text-dim-glass); }
+.ui-copy-row { display: flex; align-items: flex-start; gap: var(--space-3); }
+.ui-copy-text { flex: 1; min-width: 0; resize: none; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }

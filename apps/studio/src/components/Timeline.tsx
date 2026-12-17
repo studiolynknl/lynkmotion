@@ -367,8 +367,8 @@ export function Timeline() {
             <Icon name="wand" size={16} /><span className="btn-label">{s.timeline.removeSilences}</span>
           </button>
           <button type="button" className="btn ghost small note-btn" onClick={() => useStudio.getState().startNote()} data-testid="add-note"
-            aria-label={s.timeline.noteForClaude} title={s.timeline.noteForClaude}>
-            <Icon name="note" size={16} /><span className="btn-label">{s.timeline.noteForClaude}</span>
+            aria-label={s.timeline.noteForAi} title={s.timeline.noteForAi}>
+            <Icon name="note" size={16} /><span className="btn-label">{s.timeline.noteForAi}</span>
           </button>
         </div>
         <div className="tl-group tl-transport">

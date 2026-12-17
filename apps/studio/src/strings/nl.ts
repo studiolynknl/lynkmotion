@@ -1,4 +1,5 @@
 import type { Strings } from './en.ts';
+import { sentence } from './sentence.ts';
 
 /** Dutch (default). Informal "je", sentence case, plain words. Same keys as en.ts. */
 export const nl: Strings = {
@@ -123,7 +124,7 @@ export const nl: Strings = {
   },
   timeline: {
     split: 'Knippen op afspeelpositie (S)', snap: 'Uitlijnen aan', ripple: 'Meeschuiven', rippleHint: 'Meeschuiven: verplaatsen, bijsnijden en verwijderen duwt of trekt latere clips mee', zoomIn: 'Inzoomen', zoomOut: 'Uitzoomen',
-    delete: 'Verwijderen', noteForClaude: 'Notitie voor Claude', zoom: 'Tijdlijn zoomen', label: 'Tijdlijn',
+    delete: 'Verwijderen', noteForAi: 'Notitie voor de AI', zoom: 'Tijdlijn zoomen', label: 'Tijdlijn',
     tracks: { text: 'Tekst', captions: 'Ondertitels', video: 'Video', music: 'Muziek' },
     addVideoTrack: 'Videospoor', addAudioTrack: 'Geluidsspoor', keyframeAt: (t: string) => `Keyframe op ${t}s`,
     removeSilences: 'Stiltes weghalen', addTrack: 'Spoor toevoegen', mute: 'Dempen', hide: 'Verbergen', lock: 'Vergrendelen', empty: 'Sleep media hierheen of kies “Op de tijdlijn zetten”.',
@@ -187,9 +188,8 @@ export const nl: Strings = {
   shapes: { box: 'Vak', circle: 'Cirkel', line: 'Lijn', progress: 'Voortgang' },
   errors: { importFailed: 'Importeren mislukt', op: 'Aanpassing geweigerd', upload: (status: number) => `Uploaden mislukt (HTTP ${status})` },
   status: {
-    live: 'Claude is bezig', doneAt: (time: string) => `Claude was klaar om ${time}`, notStarted: 'Nog niet begonnen',
-    /** The in-app assistant's work, under the provider's name. */
-    liveBy: (name: string) => `${name} is bezig`, doneAtBy: (name: string, time: string) => `${name} was klaar om ${time}`,
+    /** `name` is the AI app at work (see actorName): Claude, ChatGPT or "de AI". */
+    live: (name: string) => `${sentence(name)} is bezig`, doneAt: (name: string, time: string) => `${sentence(name)} was klaar om ${time}`, notStarted: 'Nog niet begonnen',
   },
   stage: {
     start: {
@@ -209,13 +209,13 @@ export const nl: Strings = {
       tooLong: 'Je bericht is te lang. Maak het korter en probeer het dan nog eens.',
     },
     working: {
-      title: 'Claude bewerkt je video', doneTitle: 'Je video is klaar',
+      title: (name: string) => `${sentence(name)} bewerkt je video`, doneTitle: 'Je video is klaar',
       step: (n: number, total: number) => `Stap ${n} van ${total}`,
       eta: (minutes: number) => (minutes <= 1 ? 'Nog minder dan een minuut' : `Nog ongeveer ${minutes} minuten`),
       unknownEta: 'Even geduld',
-      stopped: (n: number, total: number) => `Claude is gestopt bij stap ${n} van ${total}`,
+      stopped: (name: string, n: number, total: number) => `${sentence(name)} is gestopt bij stap ${n} van ${total}`,
       skip: 'Toch zelf bewerken',
-      footer: 'Je kunt dit venster gewoon open laten staan. De editor verschijnt als Claude klaar is.',
+      footer: (name: string) => `Je kunt dit venster gewoon open laten staan. De editor verschijnt als ${name} klaar is.`,
       allDone: (total: number) => `Alle ${total} stappen gedaan`,
       progress: 'Voortgang', steps: 'Stappen',
     },
@@ -234,8 +234,6 @@ export const nl: Strings = {
     mixed: 'Er is ondertussen ook iets anders veranderd',
     undoFailed: 'Dit kon niet ongedaan worden gemaakt. Gebruik de knop bovenin.',
     stopped: 'Gestopt',
-    editTitle: (name: string) => `${name} bewerkt je video`,
-    planStopped: (name: string, n: number, total: number) => `${name} is gestopt bij stap ${n} van ${total}`,
     footer: (name: string) => `De editor verschijnt als ${name} klaar is.`,
     suggestions: 'Ideeën',
     chips: { shorter: 'Maak een kortere versie', music: 'Andere muziek', captions: 'Ondertitels groter' },
@@ -254,6 +252,7 @@ export const nl: Strings = {
     ai: {
       setupTitle: 'Koppel Claude of ChatGPT', setupSub: 'Werkt met je abonnement, zonder extra kosten.',
       connect: 'Koppelen', useKey: 'Of vul een API-sleutel in',
+      generic: 'de AI',
       connectedTo: (name: string) => `Verbonden met ${name}`, open: (name: string) => `Open ${name}`,
       composer: (name: string) => `Typ je vraag in de ${name}-app.`,
       rows: {
@@ -276,16 +275,21 @@ export const nl: Strings = {
     musicEmpty: 'Nog geen muziek. Importeer een geluidsbestand om het hier te gebruiken.',
   },
   notes: {
-    label: 'Voor Claude', placeholder: 'Wat moet Claude hier veranderen?', add: 'Notitie voor Claude', jump: 'Naar dit moment', remove: 'Notitie verwijderen', field: 'Notitie voor Claude', save: 'Bewaren', cancel: 'Annuleren',
+    label: 'Voor de AI', placeholder: 'Wat moet de AI hier veranderen?', add: 'Notitie voor de AI', jump: 'Naar dit moment', remove: 'Notitie verwijderen', field: 'Notitie voor de AI', save: 'Bewaren', cancel: 'Annuleren',
     empty: 'Nog geen notities. Zet de afspeelpositie op een moment en voeg een notitie toe.',
   },
   connect: {
-    title: 'Claude koppelen', subtitle: 'Eén keer instellen. Daarna kan Claude je video\'s bewerken.',
+    title: 'AI-app koppelen', subtitle: 'Eén keer instellen. Daarna kan de AI je video\'s bewerken.', tabs: 'AI-app',
     step1: 'Open de Claude-app op deze computer.', step2: 'Kopieer de koppeling en plak die in Claude.',
-    copy: 'Koppeling kopiëren', copied: 'Gekopieerd', step3: 'Vraag Claude om je video te bewerken.',
+    copy: 'Koppeling kopiëren', copyField: 'Kopiëren', copied: 'Gekopieerd', step3: 'Vraag Claude om je video te bewerken.',
     example: '"Bewerk mijn video in Lynk Motion voor Instagram."',
-    notConnected: 'Nog niet gekoppeld. Dit venster ziet het vanzelf zodra Claude verbinding maakt.', done: 'Klaar',
-    connected: 'Claude is gekoppeld.', copyFailed: 'Kopiëren lukte niet. Selecteer de tekst en kopieer hem zelf.',
+    chatgptStep1: 'Open de ChatGPT-app en ga naar Instellingen → MCP-servers.',
+    chatgptStep2: 'Voeg een server toe, type STDIO, en vul deze drie velden in:',
+    chatgptStep3: 'Vraag ChatGPT om je video te bewerken.',
+    fields: { command: 'Command', args: 'Arguments (één per regel)', env: 'Environment' },
+    fieldEmpty: 'Leeg laten',
+    notConnected: (name: string) => `Nog niet gekoppeld. Dit venster ziet het vanzelf zodra ${name} verbinding maakt.`, done: 'Klaar',
+    connected: (name: string) => `${name} is gekoppeld.`, copyFailed: 'Kopiëren lukte niet. Selecteer de tekst en kopieer hem zelf.',
   },
   settings: {
     title: 'Instellingen', subtitle: 'Geldt voor al je projecten.',

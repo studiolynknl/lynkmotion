@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { EDIT_WINDOW_MS } from '../../lib/stage.ts';
 import { statusBy, statusOf } from '../../lib/status.ts';
 import { useStudio } from '../../lib/store.ts';
+import { actorName } from '../../lib/aiApps.ts';
 import { useStrings } from '../../strings/index.ts';
 
 function hhmm(ms: number) {
@@ -25,7 +26,7 @@ export function StatusLine() {
   const byAssistant = useStudio((x) => x.activity[0]?.source === 'assistant');
   const workingBy = useStudio((x) => x.workingBy);
   const provider = useStudio((x) => x.chatProvider);
-  const name = s.settings.providers[provider].name;
+  const aiApps = useStudio((x) => x.aiApps);
   const [now, setNow] = useState(Date.now);
   // An agent edit keeps the line live for a while: look again when that window closes.
   useEffect(() => {
@@ -37,11 +38,11 @@ export function StatusLine() {
   }, [lastEdit]);
   const input = { stage, lastAgentEditAt: lastEdit, progress, progressAt, stoppedAt, openedAt, replying, lastEditByAssistant: byAssistant, workingBy, now: Math.max(now, Date.now()) };
   const st = statusOf(input);
-  // the in-app assistant's work carries the provider's name; another agent keeps the round-2 text
-  const mine = statusBy(input, st) === 'assistant';
-  const text = st.kind === 'live' ? (mine ? s.status.liveBy(name) : s.status.live)
-    : st.kind === 'stopped' ? (mine ? s.chat.planStopped(name, st.step, st.total) : s.stage.working.stopped(st.step, st.total))
-    : st.kind === 'doneAt' ? (mine ? s.status.doneAtBy(name, hhmm(st.at)) : s.status.doneAt(hhmm(st.at)))
+  // the line names who did the work: the in-app assistant's provider, or the AI app connected over MCP
+  const name = actorName(statusBy(input, st) === 'assistant' ? 'assistant' : 'mcp', aiApps, provider, s);
+  const text = st.kind === 'live' ? s.status.live(name)
+    : st.kind === 'stopped' ? s.stage.working.stopped(name, st.step, st.total)
+    : st.kind === 'doneAt' ? s.status.doneAt(name, hhmm(st.at))
     : s.status.notStarted;
   const live = st.kind === 'live';
   return (

@@ -3,6 +3,7 @@
  * browser there is none and every call here reports that, so nothing depends on Electron.
  */
 import { t } from '../strings/index.ts';
+import type { AgentConfig } from './api.ts';
 
 interface DesktopBridge {
   importFiles?: (files: File[]) => Promise<{ ok: true } | { ok: false; error?: string; noPath?: true }>;
@@ -18,7 +19,7 @@ interface DesktopBridge {
   getPrefs?: () => Promise<unknown>;
   setPrefs?: (prefs: Record<string, unknown>) => Promise<unknown>;
   openKeyPage?: (provider: string) => Promise<boolean>;
-  agentConfig?: () => Promise<{ config: Record<string, unknown>; command: string } | null>;
+  agentConfig?: () => Promise<AgentConfig | null>;
 }
 
 /** Compatibele weergave (the Windows app only): `on` as saved, `active` as the app started; a restart applies `on`. */

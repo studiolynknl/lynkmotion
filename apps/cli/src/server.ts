@@ -123,7 +123,11 @@ async function jsonBody<T>(req: IncomingMessage): Promise<T> {
 }
 
 /** How an agent starts Lynk Motion: an MCP config to paste into Claude, and the command for a terminal. */
-export interface AgentConfig { config: Record<string, unknown>; command: string }
+export interface AgentConfig {
+  config: Record<string, unknown>; command: string;
+  /** The same launch as the three fields of ChatGPT's MCP server form; `env` is `{}` outside the packaged app. */
+  chatgpt: { command: string; args: string[]; env: Record<string, string> };
+}
 
 /**
  * The `lynk` of this checkout or install, run by the Node that runs this server. `entry` is the script
@@ -134,9 +138,11 @@ const CLIENTS_RECHECK_MS = 5000;
 
 export function defaultAgentConfig(entry = resolve(import.meta.dirname, '..', 'bin', 'lynk.mjs')): AgentConfig {
   // the desktop app's bundled CLI runs on the app's own executable in Node mode
-  const env = process.env.ELECTRON_RUN_AS_NODE ? { env: { ELECTRON_RUN_AS_NODE: '1' } } : {};
+  const env: Record<string, string> = process.env.ELECTRON_RUN_AS_NODE ? { ELECTRON_RUN_AS_NODE: '1' } : {};
+  const args = [entry, 'mcp'];
   return {
-    config: { mcpServers: { lynkmotion: { command: process.execPath, args: [entry, 'mcp'], ...env } } },
+    config: { mcpServers: { lynkmotion: { command: process.execPath, args, ...(process.env.ELECTRON_RUN_AS_NODE ? { env } : {}) } } },
+    chatgpt: { command: process.execPath, args, env },
     command: `"${process.execPath}" "${entry}"`,
   };
 }

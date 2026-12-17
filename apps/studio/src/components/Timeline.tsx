@@ -3,7 +3,7 @@ import { clipEnd, clipMarks, findMedia, projectDuration, snapTime, toClock, toSh
 import { api } from '../lib/api.ts';
 import { cssVar } from '../lib/cssVar.ts';
 import { playhead } from '../lib/playhead.ts';
-import { visibleTicks } from '../lib/ticks.ts';
+import { tickLefts, visibleTicks } from '../lib/ticks.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
 import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
@@ -157,7 +157,7 @@ const ClipView = memo(function ClipView({ project, track, clip, zoom, selected, 
       {(clip.type === 'audio' || clip.type === 'video') && media && findMedia(project, media)?.probe.hasAudio && (
         <Waveform mediaId={media} inPoint={inPoint} speed={speed} duration={dur} width={width} ready={ready} />
       )}
-      {ticks.map((t) => <span key={t} className="mark-tick" style={{ left: (t - start) * zoom }} />)}
+      {tickLefts(ticks, { clipStart: clip.start, start, width, zoom, moving: drag?.clipId === clip.id && drag.kind === 'move' }).map((x, i) => <span key={i} className="mark-tick" style={{ left: x }} />)}
       {kfTimes.map((t) => <span key={t} className="kf" style={{ left: t * zoom - 4 }} title={s.timeline.keyframeAt(t.toFixed(2))}><Icon name="diamond" size={9} /></span>)}
       {!track.locked && <>
         <div className="handle l" onPointerDown={(e) => { e.stopPropagation(); onPointerDown(e, 'trim-l', clip, track); }} />

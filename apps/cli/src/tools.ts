@@ -20,7 +20,7 @@ export const WORKFLOW = [
   'Workflow: get_context (ids, times, transcript, silences) → apply_ops (atomic JSON ops; see get_reference section "ops") → render_frame or render_contact_sheet to check → export.',
   'Call report_progress with all your steps before your first edit, again after each step, and with done: true at the end; the person watches these steps in the studio.',
   'The context lists "Notes from the person" (markers of kind "note"): act on each one, then remove it with the marker.remove op.',
-  'Use scene cuts and beats from the context to place cuts on natural moments; music clips can dip under speech with clip.update { duckUnderSpeech: -12 }.',
+  'Use scene cuts and beats from the context to place cuts on natural moments; music clips can dip under speech with clip.update and set: { duckUnderSpeech: -12 }.',
   'Times are seconds on the timeline (snapped to frames). Track 0 is the bottom layer. A failed batch changes nothing and returns the failing op index, a code and a hint.',
 ];
 

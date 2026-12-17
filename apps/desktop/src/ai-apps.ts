@@ -2,6 +2,11 @@ import { win32 } from 'node:path';
 
 export type AiAppId = 'claude' | 'chatgpt';
 
+/** The IPC guard: only a trusted sender, and only one of the two apps; anything else is refused (null). */
+export function aiAppRequest(trusted: boolean, arg: unknown): AiAppId | null {
+  return trusted && (arg === 'claude' || arg === 'chatgpt') ? arg : null;
+}
+
 /** What the platform logic needs from the outside, so it runs in tests without Electron or a real Mac. */
 export interface OpenDeps {
   exec(cmd: string, args: string[]): Promise<void>;

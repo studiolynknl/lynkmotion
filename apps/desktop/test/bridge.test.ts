@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { agentConfigFor, insideFolder } from '../src/agent.ts';
 import { desktopBridge, testBridge } from '../src/bridge.ts';
+import { aiAppRequest } from '../src/ai-apps.ts';
 import { displaySwitches } from '../src/display.ts';
 import { loadSettings, setAutoUpdate, setCompatibleDisplay, setStudioPrefs } from '../src/settings.ts';
 import { startUpdates } from '../src/updates.ts';
@@ -141,5 +142,16 @@ describe('studio preferences', () => {
     expect(updater.checks).toBe(0);
     await u.check({ manual: true });
     expect(updater.checks).toBe(1);
+  });
+});
+
+describe('open-ai-app request guard', () => {
+  it('lets only a trusted sender ask for claude or chatgpt', () => {
+    expect(aiAppRequest(true, 'claude')).toBe('claude');
+    expect(aiAppRequest(true, 'chatgpt')).toBe('chatgpt');
+    expect(aiAppRequest(false, 'claude')).toBeNull();
+    expect(aiAppRequest(true, 'foo')).toBeNull();
+    expect(aiAppRequest(true, undefined)).toBeNull();
+    expect(aiAppRequest(true, { app: 'claude' })).toBeNull();
   });
 });

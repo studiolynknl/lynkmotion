@@ -16,7 +16,7 @@ import { applyToolEnv, lynkCommand, MissingToolError, resolveResources, testHook
 import { agentConfigFor, insideFolder } from './agent.ts';
 import { addRecent, loadSettings, removeRecent, setAutoUpdate, setCompatibleDisplay, setStudioPrefs } from './settings.ts';
 import { displaySwitches } from './display.ts';
-import { openAiApp } from './ai-apps.ts';
+import { aiAppRequest, openAiApp } from './ai-apps.ts';
 import { windowOptions } from './window.ts';
 import { TEST_FLAG } from './bridge.ts';
 import { projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
@@ -28,6 +28,7 @@ import { KEY_PAGES } from '../../studio/src/lib/assistant.ts';
 import { createLog } from './log.ts';
 
 const HERE = import.meta.dirname;
+const execFileAsync = promisify(execFile);
 const GITHUB = 'https://github.com/studiolynknl/lynkmotion';
 
 // the app's own tests give it a data folder of their own (only with LYNK_DESKTOP_TEST=1, see testHook)
@@ -471,11 +472,11 @@ function registerIpc() {
     return true;
   });
   // "Open Claude/ChatGPT" in the chat panel: the installed app, else the AI's website (see ai-apps.ts)
-  ipcMain.handle('lynk:open-ai-app', async (e, app: unknown) => {
-    if (!trusted(e) || (app !== 'claude' && app !== 'chatgpt')) return null;
-    const run = promisify(execFile);
-    return openAiApp(app, process.platform, {
-      exec: async (cmd, args) => { await run(cmd, args); },
+  ipcMain.handle('lynk:open-ai-app', async (e, arg: unknown) => {
+    const which = aiAppRequest(trusted(e), arg);
+    if (!which) return null;
+    return openAiApp(which, process.platform, {
+      exec: async (cmd, args) => { await execFileAsync(cmd, args); },
       exists: existsSync,
       openPath: (p) => shell.openPath(p),
       openExternal: (url) => shell.openExternal(url),

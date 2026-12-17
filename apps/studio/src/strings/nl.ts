@@ -97,6 +97,8 @@ export const nl: Strings = {
     text: 'Tekst', style: 'Stijl', font: 'Lettertype', size: 'Grootte', color: 'Kleur', weight: 'Dikte', align: 'Uitlijning', uppercase: 'Hoofdletters',
     stroke: 'Omlijning', background: 'Achtergrond',
     audio: 'Geluid', volume: 'Volume', speed: 'Snelheid', fadeIn: 'Invloeien', fadeOut: 'Uitvloeien', mute: 'Dempen',
+    duck: 'Zachter bij spraak', duckSub: 'Zakt weg als iemand praat.', normalize: 'Gelijk niveau', normalizeSub: 'Even hard als je andere clips.',
+    denoise: 'Ruis weg', denoiseSub: 'Haalt geruis en brom weg.', denoising: 'Ruis wordt verwijderd…',
     preset: 'Voorinstelling', outlineWidth: 'Dikte omlijning', boxColour: 'Vakkleur', clipId: 'Clip-id (gebruik het in opdrachten)',
     keyframeHint: 'Zet de afspeelpositie op de clip om een keyframe te maken', keyColour: 'Sleutelkleur', transitionType: 'Soort',
     filters: 'Filters', brightness: 'Helderheid', contrast: 'Contrast', saturate: 'Verzadiging', blur: 'Vervaging',

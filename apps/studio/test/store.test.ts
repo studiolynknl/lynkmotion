@@ -249,3 +249,32 @@ describe('store: edits arrive once', () => {
     }
   });
 });
+
+describe('store denoising', () => {
+  const ev = (status: 'running' | 'done' | 'error') => onEvent({ type: 'denoise', mediaId: 'm1', status } as never);
+  const helloWith = (extra: object) => onEvent({ type: 'hello', project: project(0), transcripts: {}, analysis: {}, analyzing: [], canUndo: false, canRedo: false, fonts: [], jobs: [], ...extra } as never);
+
+  it('hello fills denoising from the server, or empties it', () => {
+    helloWith({ denoising: ['m1'] });
+    expect(useStudio.getState().denoising).toEqual(['m1']);
+    helloWith({});
+    expect(useStudio.getState().denoising).toEqual([]);
+  });
+
+  it('adds on running, and done moves it to denoised', () => {
+    helloWith({});
+    ev('running');
+    expect(useStudio.getState().denoising).toEqual(['m1']);
+    ev('done');
+    expect(useStudio.getState().denoising).toEqual([]);
+    expect(useStudio.getState().denoised).toEqual(['m1']);
+  });
+
+  it('removes on error and does not mark the media ready', () => {
+    helloWith({});
+    ev('running');
+    ev('error');
+    expect(useStudio.getState().denoising).toEqual([]);
+    expect(useStudio.getState().denoised).toEqual([]);
+  });
+});

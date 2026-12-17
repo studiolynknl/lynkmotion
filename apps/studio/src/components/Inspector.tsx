@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import {
-  ANIMATION_PRESETS, CAPTION_STYLE_PRESETS, clipEnd, FONT_FAMILIES, interpolateKeyframes, TEXT_STYLE_PRESETS, TRANSITION_TYPES, toTimecode,
+  ANIMATION_PRESETS, CAPTION_STYLE_PRESETS, clipEnd, findMedia, FONT_FAMILIES, interpolateKeyframes, TEXT_STYLE_PRESETS, TRANSITION_TYPES, toTimecode,
   type AnimatableProperty, type Clip,
 } from '@lynkmotion/core';
 import { resolveTextStyle } from '@lynkmotion/renderer';
@@ -36,6 +36,7 @@ export function Inspector() {
   const selection = useStudio((s) => s.selection);
   const time = usePlayheadTime(PLAYING_HZ);
   const apply = useStudio((s) => s.apply);
+  const denoising = useStudio((s) => s.denoising);
   const sel = selectedClip({ project, selection });
   // Which diamonds show "a keyframe here": checked on every playhead change, renders only when it changes,
   // so it stays exact while playing.
@@ -222,6 +223,17 @@ export function Inspector() {
           <Row label={S.fadeIn}><NumberField value={clip.fadeIn} min={0} step={0.05} precision={2} suffix="s" onCommit={(v) => void update({ fadeIn: v })} /></Row>
           <Row label={S.fadeOut}><NumberField value={clip.fadeOut} min={0} step={0.05} precision={2} suffix="s" onCommit={(v) => void update({ fadeOut: v })} /></Row>
           <Row label={S.speed}><NumberField value={clip.speed} min={0.1} max={10} step={0.05} precision={2} suffix="×" onCommit={(v) => void update({ speed: v })} /></Row>
+          {/* Silent media has nothing to duck, level or clean: export and preview skip it too. */}
+          {findMedia(project, clip.mediaId)?.probe.hasAudio !== false && (
+            <>
+              <Row label={S.duck}><Toggle value={clip.duckUnderSpeech != null} testId="insp-duck" onChange={(v) => void update({ duckUnderSpeech: v ? -12 : null })} /></Row>
+              <span className="hint wide">{S.duckSub}</span>
+              <Row label={S.normalize}><Toggle value={!!clip.normalize} testId="insp-normalize" onChange={(v) => void update({ normalize: v })} /></Row>
+              <span className="hint wide">{S.normalizeSub}</span>
+              <Row label={S.denoise}><Toggle value={!!clip.denoise} testId="insp-denoise" onChange={(v) => void update({ denoise: v })} /></Row>
+              <span className="hint wide">{clip.denoise && denoising.includes(clip.mediaId) ? S.denoising : S.denoiseSub}</span>
+            </>
+          )}
         </Section>
       )}
 

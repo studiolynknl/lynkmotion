@@ -567,6 +567,27 @@ describe('studio (e2e)', () => {
     });
   });
 
+  it('audio switches write their field to the project and undo restores it', async () => {
+    const field = (pr: Project) => {
+      const c = find(pr, ids.video);
+      return c?.type === 'video' ? { duck: c.duckUnderSpeech ?? null, normalize: !!c.normalize, denoise: !!c.denoise } : null;
+    };
+    const off = { duck: null, normalize: false, denoise: false };
+    for (const [testId, on] of [
+      ['insp-duck', { ...off, duck: -12 }],
+      ['insp-normalize', { ...off, normalize: true }],
+      ['insp-denoise', { ...off, denoise: true }],
+    ] as const) {
+      await page.click(`[data-testid=clip-${ids.video}]`, { position: { x: 10, y: 10 } });
+      await page.click(`[data-testid=${testId}]`);
+      await until((pr) => JSON.stringify(field(pr)) === JSON.stringify(on));
+      // focus out of the inspector (12 px in: the very corner of the video is the stage), then undo
+      await page.click('[data-testid=viewer-canvas]', { position: { x: 12, y: 12 } });
+      await page.keyboard.press('Control+z');
+      await until((pr) => JSON.stringify(field(pr)) === JSON.stringify(off));
+    }
+  });
+
   it('scales a clip by dragging its corner handle in one undo step', async () => {
     await seek(1);
     await page.click(`[data-testid=clip-${ids.video}]`, { position: { x: 20, y: 10 } });

@@ -100,6 +100,8 @@ export const en = {
     text: 'Text', style: 'Style', font: 'Font', size: 'Size', color: 'Colour', weight: 'Weight', align: 'Align', uppercase: 'Uppercase',
     stroke: 'Outline', background: 'Background',
     audio: 'Audio', volume: 'Volume', speed: 'Speed', fadeIn: 'Fade in', fadeOut: 'Fade out', mute: 'Mute',
+    duck: 'Lower under speech', duckSub: 'Dips when someone talks.', normalize: 'Even level', normalizeSub: 'As loud as your other clips.',
+    denoise: 'Remove noise', denoiseSub: 'Removes hiss and hum.', denoising: 'Removing noise…',
     preset: 'Preset', outlineWidth: 'Outline width', boxColour: 'Box colour', clipId: 'Clip id (use it in ops)',
     keyframeHint: 'Move the playhead over the clip to keyframe', keyColour: 'Key colour', transitionType: 'Type',
     filters: 'Filters', brightness: 'Brightness', contrast: 'Contrast', saturate: 'Saturation', blur: 'Blur',

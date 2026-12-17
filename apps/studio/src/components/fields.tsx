@@ -118,9 +118,9 @@ export function ColorField({ value, onChange }: { value: string; onChange: (v: s
   );
 }
 
-export function Toggle({ value, onChange, label }: { value: boolean; onChange: (v: boolean) => void; label?: string }) {
+export function Toggle({ value, onChange, label, testId }: { value: boolean; onChange: (v: boolean) => void; label?: string; testId?: string }) {
   return (
-    <button type="button" role="switch" className={`toggle ${value ? 'on' : ''}`} onClick={() => onChange(!value)} aria-checked={value}>
+    <button type="button" role="switch" className={`toggle ${value ? 'on' : ''}`} data-testid={testId} onClick={() => onChange(!value)} aria-checked={value}>
       <span className="knob" />{label && <span>{label}</span>}
     </button>
   );

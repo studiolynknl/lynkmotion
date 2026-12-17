@@ -27,6 +27,8 @@ interface Studio {
   analyzing: string[];
   /** Media whose noise-free audio file is ready: the preview plays it for clips with "Ruis weg". */
   denoised: string[];
+  /** Media whose noise-free file is being made right now: the inspector shows "Ruis wordt verwijderd…". */
+  denoising: string[];
   canUndo: boolean;
   canRedo: boolean;
   fonts: { family: string; url: string }[];
@@ -137,6 +139,7 @@ export const useStudio = create<Studio>((set, get) => ({
   analysis: {},
   analyzing: [],
   denoised: [],
+  denoising: [],
   canUndo: false,
   canRedo: false,
   fonts: [],
@@ -506,7 +509,7 @@ export function onEvent(e: ServerEvent) {
         // A reconnect must not count as a fresh open: the handover never replays.
         ...(first ? { openedAt: Date.now() } : {}),
         progress: e.progress ?? null, progressAt: e.progressAt ?? null, chatRunning: e.chatRunning === true, chatOpen: e.ui?.chatOpen === true,
-        loaded: true, project: e.project, transcripts: e.transcripts, analysis: e.analysis, analyzing: e.analyzing, denoised: e.denoised ?? [],
+        loaded: true, project: e.project, transcripts: e.transcripts, analysis: e.analysis, analyzing: e.analyzing, denoised: e.denoised ?? [], denoising: e.denoising ?? [],
         canUndo: e.canUndo, canRedo: e.canRedo, fonts: e.fonts, jobs: Object.fromEntries(e.jobs.map((j) => [j.id, j])),
         ...sceneVersionsUpdate(e.sceneVersions),
         aiApps: e.clients ?? [], aiActivity: (e.activity ?? []).slice(-AI_ACTIVITY_KEPT),
@@ -553,7 +556,10 @@ export function onEvent(e: ServerEvent) {
       const have = new Set(useStudio.getState().denoised);
       if (e.status === 'done') have.add(e.mediaId);
       else have.delete(e.mediaId);
-      useStudio.setState({ denoised: [...have] });
+      const busy = new Set(useStudio.getState().denoising);
+      if (e.status === 'running') busy.add(e.mediaId);
+      else busy.delete(e.mediaId);
+      useStudio.setState({ denoised: [...have], denoising: [...busy] });
       break;
     }
     case 'activity':

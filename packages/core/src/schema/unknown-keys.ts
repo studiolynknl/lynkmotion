@@ -31,7 +31,7 @@ export function findUnknownKey(schema: z.ZodType, value: unknown, path = ''): Un
       const shape = def.shape as Record<string, z.ZodType>;
       const catchall = def.catchall as z.ZodType | undefined;
       for (const [k, v] of Object.entries(value)) {
-        if (!(k in shape)) {
+        if (!Object.hasOwn(shape, k)) {
           if (catchall && defOf(catchall).type !== 'never') continue;
           return { path: join(path, k), key: k, allowed: Object.keys(shape) };
         }

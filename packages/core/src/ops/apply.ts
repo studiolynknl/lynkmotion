@@ -114,6 +114,15 @@ function time(st: State, v: string | number | undefined, field: string): number 
   }
 }
 
+/** Parse a time without snapping to the frame grid; a bad string fails as BAD_TIME with its path. */
+function parsedTime(st: State, v: string | number, field: string): number {
+  try {
+    return parseTime(v, st.fps);
+  } catch (e) {
+    fail('BAD_TIME', (e as Error).message, undefined, field);
+  }
+}
+
 function getTrack(st: State, id: string): Track {
   const t = st.p.tracks.find((x) => x.id === id);
   if (!t) fail('NOT_FOUND', `Track ${id} not found.`, `Existing tracks: ${st.p.tracks.map((x) => `${x.id} (${x.kind} "${x.name}")`).join(', ')}.`);
@@ -184,8 +193,12 @@ function parseClip(input: unknown, path: string): Clip {
   return r.data;
 }
 
+/** Keys that would reach Object.prototype through a merge; op JSON comes from agents, so never follow them. */
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function deepMerge(target: Record<string, unknown>, patch: Record<string, unknown>) {
   for (const [k, v] of Object.entries(patch)) {
+    if (UNSAFE_KEYS.has(k)) continue;
     if (v === null) delete target[k];
     else if (typeof v === 'object' && !Array.isArray(v) && typeof target[k] === 'object' && target[k] !== null && !Array.isArray(target[k])) {
       deepMerge(target[k] as Record<string, unknown>, v as Record<string, unknown>);
@@ -364,7 +377,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
         const inPt = typeof input.in === 'number' ? input.in : 0;
         input.duration = Math.max(1 / st.fps, (mediaDuration(st, input.mediaId) - inPt) / speed);
       } else input.duration = 3;
-    } else input.duration = parseTime(input.duration as string | number, st.fps);
+    } else input.duration = parsedTime(st, input.duration as string | number, 'clip.duration');
     const clip = parseClip(input, 'clip');
     snapClip(clip, st.fps);
     placeClip(st, track, clip, op.mode);
@@ -378,8 +391,8 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
     if ('type' in op.set && op.set.type !== f.clip.type) fail('INVALID', 'Cannot change a clip type; remove it and add a new clip.', undefined, 'set.type');
     const draft = structuredClone(f.clip) as unknown as Record<string, unknown>;
     deepMerge(draft, op.set);
-    if (typeof draft.start === 'string') draft.start = parseTime(draft.start, st.fps);
-    if (typeof draft.duration === 'string') draft.duration = parseTime(draft.duration, st.fps);
+    if (typeof draft.start === 'string') draft.start = parsedTime(st, draft.start, 'set.start');
+    if (typeof draft.duration === 'string') draft.duration = parsedTime(st, draft.duration, 'set.duration');
     const clip = parseClip(draft, 'set');
     snapClip(clip, st.fps);
     f.track.clips[f.index] = clip;

@@ -52,7 +52,7 @@ export function parseTime(value: string | number, fps: number): number {
   let m = /^(-?\d+(?:\.\d+)?)s?$/.exec(s);
   if (m) return Number(m[1]);
   m = /^(\d+):(\d{2}):(\d{2})[:;](\d{2})$/.exec(s);
-  if (m) return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / fps;
+  if (m) return ((Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) * Math.round(fps) + Number(m[4])) / fps;
   m = /^(\d+):(\d{1,2}(?:\.\d+)?)$/.exec(s);
   if (m) return Number(m[1]) * 60 + Number(m[2]);
   m = /^(\d+):(\d{2}):(\d{2}(?:\.\d+)?)$/.exec(s);

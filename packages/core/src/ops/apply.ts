@@ -716,7 +716,11 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
       if (k < idx.length && idx[k] === idx[k - 1] + 1) continue;
       const first = words[runStart];
       const last = words[idx[k - 1]];
-      ranges.push([snap(first.start - op.padding, st.fps), snap(last.end + op.padding, st.fps)]);
+      // floor/ceil to the frame grid: a word shorter than a frame still cuts a frame
+      const a = Math.max(0, Math.floor((first.start - op.padding) * st.fps + 1e-6) / st.fps);
+      const b = Math.max(0, Math.ceil((last.end + op.padding) * st.fps - 1e-6) / st.fps);
+      if (b - a <= EPS) st.warnings.push(`Nothing was cut for ${words.slice(runStart, k).map((w) => w.id).join(', ')}: the word has no duration.`);
+      ranges.push([a, b]);
       runStart = idx[k];
     }
     const merged = mergeRanges(ranges);
@@ -743,7 +747,9 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
     const end = Math.max(start + 1 / st.fps, snap(words[words.length - 1].end, st.fps));
     const rel = words.map((w) => ({ text: w.text, start: Math.max(0, w.start - start), end: Math.max(0, w.end - start), sourceWordId: w.id }));
     const clip = parseClip({ id: st.newClipId(), type: 'captions', start, duration: end - start, words: buildCaptionPages(rel, { maxWordsPerPage: maxWords }), style }, 'captions');
+    const carved = op.trackId ? track.clips.filter((c) => c.start < clipEnd(clip) - EPS && clipEnd(c) > clip.start + EPS).map((c) => c.id) : [];
     placeClip(st, track, clip, 'overwrite');
+    if (carved.length) st.warnings.push(`Captions were placed on ${track.id} over existing clips, which were cut or removed: ${carved.join(', ')}.`);
     st.created.push(clip.id);
   },
 
@@ -757,8 +763,15 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
       if (!op.text.trim()) { f.clip.words.splice(op.index, 1); return; }
       w.text = op.text;
     }
-    if (op.start !== undefined) w.start = Math.max(0, op.start);
-    if (op.end !== undefined) w.end = Math.max(w.start, op.end);
+    // clip-relative seconds; words stay in order, or the pager loses every later word
+    const dur = f.clip.duration;
+    const prev = f.clip.words[op.index - 1];
+    const next = f.clip.words[op.index + 1];
+    const start = op.start === undefined ? w.start : Math.min(dur, Math.max(0, op.start));
+    if (prev && start < prev.start - EPS) fail('BAD_TIME', `Word ${op.index} cannot start (${start}s) before word ${op.index - 1} (${prev.start}s).`, 'start/end are clip-relative seconds (0 = clip start), not timeline seconds.', 'start');
+    if (next && start > next.start + EPS) fail('BAD_TIME', `Word ${op.index} cannot start (${start}s) after word ${op.index + 1} (${next.start}s).`, 'start/end are clip-relative seconds (0 = clip start), not timeline seconds.', 'start');
+    w.start = start;
+    w.end = Math.min(dur, Math.max(start, op.end ?? w.end));
   },
 
   'captions.setStyle': (st, op) => {
@@ -796,7 +809,9 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
         if (find.length === repl.length) w.text = repl[k];
         else w.text = k === 0 ? op.replace.trim() : '';
       }
-      tr.words[i + find.length - 1].text += trailing;
+      // the first word holds the whole replacement when the word counts differ
+      const carrier = find.length === repl.length ? find.length - 1 : 0;
+      if (trailing && !/[^\p{L}\p{N}']$/u.test(tr.words[i + carrier].text)) tr.words[i + carrier].text += trailing;
       count++;
       if (!op.all) break;
       i += find.length - 1;

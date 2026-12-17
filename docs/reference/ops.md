@@ -227,7 +227,7 @@ Build captions from transcripts through the current cuts. Creates/uses a top tra
 | `replace` | boolean | `true` |  |
 
 ## `captions.editWord`
-Fix a caption word (index into words). Empty text removes the word.
+Fix a caption word (index into words). Empty text removes the word. start/end are clip-relative seconds (0 = start of the captions clip), kept inside the clip and in word order.
 
 | field | type | default | description |
 |---|---|---|---|

@@ -15,14 +15,17 @@ export interface TimelineWord {
 /**
  * Map transcript words (source time) onto the timeline through every audible
  * video/audio clip. A word belongs to a clip when its midpoint lies inside the
- * clip's source range.
+ * clip's source range. Words of muted clips/tracks only count where no audible clip has words
+ * nearby, so a muted second camera does not double the captions but a muted camera clip that
+ * holds the only transcript (sync sound) still captions.
  */
 export function timelineWords(
   project: Project,
   transcripts: Record<string, Transcript | undefined>,
   opts: { mediaIds?: string[] } = {},
 ): TimelineWord[] {
-  const out: TimelineWord[] = [];
+  const audible: TimelineWord[] = [];
+  const muted: TimelineWord[] = [];
   const seen = new Set<string>();
   for (const track of project.tracks) {
     for (const clip of track.clips) {
@@ -41,13 +44,27 @@ export function timelineWords(
         const key = `${w.id}@${start.toFixed(3)}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        out.push({ id: w.id, text: w.text, start, end: Math.max(end, start), clipId: clip.id, mediaId: clip.mediaId, trackId: track.id, speaker: w.speaker });
+        (clip.muted || track.muted ? muted : audible).push({ id: w.id, text: w.text, start, end: Math.max(end, start), clipId: clip.id, mediaId: clip.mediaId, trackId: track.id, speaker: w.speaker });
       }
     }
   }
+  // spans where audible speech exists (words joined across short pauses)
+  const spans: [number, number][] = [];
+  for (const w of [...audible].sort((a, b) => a.start - b.start)) {
+    const last = spans[spans.length - 1];
+    if (last && w.start <= last[1] + MUTED_JOIN_GAP) last[1] = Math.max(last[1], w.end);
+    else spans.push([w.start, w.end]);
+  }
+  const fallback = muted.filter((w) => {
+    const mid = (w.start + w.end) / 2;
+    return !spans.some(([a, b]) => mid >= a && mid <= b);
+  });
+  const out = [...audible, ...fallback];
   out.sort((a, b) => a.start - b.start);
   return out;
 }
+
+const MUTED_JOIN_GAP = 1;
 
 /** Group words into sentences (split on . ! ? or gaps > maxGap seconds). */
 export function groupSentences<T extends { text: string; start: number; end: number }>(words: T[], maxGap = 1.2): T[][] {

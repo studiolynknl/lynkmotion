@@ -3,8 +3,9 @@ import { readFileSync, statSync, writeFileSync, mkdirSync, rmSync } from 'node:f
 import { isAbsolute, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  closeRenderers, decoderStats, encoderFor, exportProject, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderStill, resolveExportSettings, videoEncoderArgs,
+  closeRenderers, decoderStats, encoderFor, exportProject, mixAudio, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderStill, resolveExportSettings, videoEncoderArgs, volumeExpr,
 } from '../src/index.ts';
+import { audioEnvelopes, dbAt, duckBreakpoints } from '@lynkmotion/core';
 import { codedFrame, frameCodedVideo, rotatedVfrVideo, tempDir, testMedia } from './fixtures.ts';
 
 function ffprobe(file: string) {
@@ -436,3 +437,73 @@ describe('render sources', () => {
   });
 });
 
+
+/** RMS level in dB of each 100 ms window of an audio file, through FFmpeg's astats. */
+function rmsPer100ms(file: string, filter = 'anull'): number[] {
+  const r = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-af', `${filter},asetnsamples=n=4800:p=0,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-`, '-f', 'null', '-']).toString();
+  return [...r.matchAll(/RMS_level=(-?[\d.]+|-inf)/g)].map((m) => (m[1] === '-inf' ? -120 : Number(m[1])));
+}
+
+describe('export audio gains', () => {
+  async function mixed(opts: { duck?: number; normalize?: boolean }) {
+    const dir = tempDir();
+    const tone = join(dir, 'tone.wav');
+    const quiet = join(dir, 'quiet.wav');
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=48000:duration=6', '-af', 'volume=-20dB', '-ac', '2', tone]);
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', '6', quiet]);
+    const s = await ProjectStore.init(dir, { name: 'Gains' });
+    const music = await s.importMedia(tone, { analyze: false });
+    const speech = await s.importMedia(quiet, { analyze: false });
+    const audio = s.project.tracks[2].id;
+    expect((await s.apply([{ op: 'track.add', kind: 'audio', name: 'Voice' }])).ok).toBe(true);
+    const voice = s.project.tracks[s.project.tracks.length - 1].id;
+    const r = await s.apply([
+      { op: 'clip.add', trackId: audio, clip: { type: 'audio', mediaId: music.id, start: 0, duration: 6, ...(opts.duck !== undefined ? { duckUnderSpeech: opts.duck } : {}), ...(opts.normalize ? { normalize: true } : {}) } },
+      { op: 'clip.add', trackId: voice, clip: { type: 'audio', mediaId: speech.id, start: 0, duration: 6 } },
+    ]);
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    // the speech clip's source is silent, so only the music is audible in the mix; its words sit at 2-3 s
+    s.transcripts[speech.id] = { format: 'lynkmotion.transcript', version: 1, mediaId: speech.id, provider: 'test', words: [{ id: 'w1', text: 'Hallo', start: 2, end: 2.5 }, { id: 'w2', text: 'daar', start: 2.5, end: 3 }] };
+    s.analysis[music.id] = { format: 'lynkmotion.analysis', version: 1, mediaId: music.id, probe: music.probe, silences: [], scenes: [], loudness: { integrated: -20 } };
+    const out = join(dir, 'mix.wav');
+    await mixAudio(s.project, s, { start: 0, end: 6 }, out, { transcripts: s.transcripts, analysis: s.analysis });
+    const envelopes = audioEnvelopes(s.project, { transcripts: s.transcripts, analysis: s.analysis });
+    s.close();
+    return { levels: rmsPer100ms(out), env: [...envelopes.values()][0] };
+  }
+
+  it('ducks the music under speech like the preview does', async () => {
+    const { levels, env } = await mixed({ duck: -12 });
+    const at = (t: number) => levels[Math.floor(t * 10)];
+    // each 100 ms window is compared at its centre
+    for (const t of [1.05, 2.55, 3.25, 4.05]) {
+      expect(Math.abs(at(t) - at(0.5) - (dbAt(env.duck, t) - dbAt(env.duck, 0.5))), `t=${t}`).toBeLessThan(0.5);
+    }
+    expect(at(2.55) - at(1.05)).toBeLessThan(-11);
+  });
+
+  it('lifts a clip with even loudness by the dB its measured loudness is off target', async () => {
+    const plain = await mixed({});
+    const levelled = await mixed({ normalize: true });
+    expect(Math.abs(levelled.levels[20] - plain.levels[20] - 6)).toBeLessThan(0.5);
+  });
+
+  it('applies nothing for a clip without an envelope', () => {
+    expect(volumeExpr(0, [], 0)).toBe('');
+  });
+
+  it('splits an envelope with hundreds of breakpoints into filters FFmpeg accepts and follows', () => {
+    const regions = Array.from({ length: 150 }, (_, i) => ({ start: 2 + i * 1.5, end: 2.3 + i * 1.5 }));
+    const bp = duckBreakpoints(regions, -12, { start: 0, end: 230 });
+    expect(bp.length).toBeGreaterThan(400);
+    const expr = volumeExpr(0, bp, 0);
+    expect(expr.split('volume=').length - 1).toBeGreaterThan(1);
+    const dir = tempDir();
+    const out = join(dir, 'long.wav');
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=48000:duration=230', '-af', `volume=-20dB,${expr}`, '-ac', '2', out]);
+    const levels = rmsPer100ms(out);
+    for (const t of [1.05, 2.15, 101.25, 150.55, 226.05]) {
+      expect(Math.abs(levels[Math.floor(t * 10)] - levels[5] - dbAt(bp, t)), `t=${t}`).toBeLessThan(0.5);
+    }
+  });
+});

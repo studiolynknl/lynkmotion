@@ -15,7 +15,7 @@ describe('desktop bridge', () => {
     const ipc = Object.assign(new EventEmitter(), { invoke: async (...a: unknown[]) => { calls.push(a); return a[0]; } });
     const api = desktopBridge(ipc, 'win32');
     expect(api.platform).toBe('win32');
-    expect(Object.keys(api).sort()).toEqual(['agentConfig', 'assistant', 'forget', 'getAutoUpdate', 'getCompatibleDisplay', 'getPrefs', 'importFiles', 'info', 'newProject', 'onOpenConnect', 'openKeyPage', 'openProject', 'platform', 'relaunch', 'setAutoUpdate', 'setCompatibleDisplay', 'setPrefs', 'showItemInFolder', 'welcome'].sort());
+    expect(Object.keys(api).sort()).toEqual(['agentConfig', 'assistant', 'forget', 'getAutoUpdate', 'getCompatibleDisplay', 'getPrefs', 'importFiles', 'info', 'newProject', 'onOpenConnect', 'openAiApp', 'openKeyPage', 'openProject', 'platform', 'relaunch', 'setAutoUpdate', 'setCompatibleDisplay', 'setPrefs', 'showItemInFolder', 'welcome'].sort());
     await api.showItemInFolder('/p/exports/a.mp4');
     await api.getAutoUpdate();
     await api.setAutoUpdate(false);
@@ -30,11 +30,12 @@ describe('desktop bridge', () => {
     await api.getCompatibleDisplay();
     await api.setCompatibleDisplay(true);
     await api.relaunch();
+    await api.openAiApp('claude');
     expect(calls).toEqual([
       ['lynk:show-item', '/p/exports/a.mp4'], ['lynk:get-auto-update'], ['lynk:set-auto-update', false], ['lynk:get-prefs'], ['lynk:set-prefs', { lang: 'en' }],
       ['lynk:assistant-get', { fresh: false }], ['lynk:assistant-get', { fresh: true }], ['lynk:assistant-set-key', { provider: 'claude', key: 'sk-ant-x' }], ['lynk:assistant-set-provider', { provider: 'chatgpt' }],
       ['lynk:open-key-page', { provider: 'chatgpt' }], ['lynk:agent-config'],
-      ['lynk:get-compatible-display'], ['lynk:set-compatible-display', true], ['lynk:relaunch'],
+      ['lynk:get-compatible-display'], ['lynk:set-compatible-display', true], ['lynk:relaunch'], ['lynk:open-ai-app', 'claude'],
     ]);
     let opened = 0;
     const off = api.onOpenConnect(() => opened++);

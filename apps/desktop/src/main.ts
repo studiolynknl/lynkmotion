@@ -5,8 +5,10 @@
  * screen opens or creates projects. Tools bundled with the app (FFmpeg, Chromium, whisper.cpp) are
  * found through LYNK_* variables, which the server process gets in its environment.
  */
+import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, utilityProcess, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { editMenu, platformMenu } from './menu.ts';
@@ -14,6 +16,7 @@ import { applyToolEnv, lynkCommand, MissingToolError, resolveResources, testHook
 import { agentConfigFor, insideFolder } from './agent.ts';
 import { addRecent, loadSettings, removeRecent, setAutoUpdate, setCompatibleDisplay, setStudioPrefs } from './settings.ts';
 import { displaySwitches } from './display.ts';
+import { openAiApp } from './ai-apps.ts';
 import { windowOptions } from './window.ts';
 import { TEST_FLAG } from './bridge.ts';
 import { projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
@@ -466,6 +469,18 @@ function registerIpc() {
     if (!mayAssist(e) || !isProviderId(provider)) return false;
     void shell.openExternal(KEY_PAGES[provider]).catch((err: Error) => log(`could not open the key page: ${err.message}`));
     return true;
+  });
+  // "Open Claude/ChatGPT" in the chat panel: the installed app, else the AI's website (see ai-apps.ts)
+  ipcMain.handle('lynk:open-ai-app', async (e, app: unknown) => {
+    if (!trusted(e) || (app !== 'claude' && app !== 'chatgpt')) return null;
+    const run = promisify(execFile);
+    return openAiApp(app, process.platform, {
+      exec: async (cmd, args) => { await run(cmd, args); },
+      exists: existsSync,
+      openPath: (p) => shell.openPath(p),
+      openExternal: (url) => shell.openExternal(url),
+      env: process.env,
+    }).catch((err: Error) => { log(`could not open the AI app: ${err.message}`); return null; });
   });
   // "Andere AI-app koppelen" on the start screen, which has no studio server to ask: the start screen
   // and the studio only, as for the assistant's calls below

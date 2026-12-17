@@ -13,6 +13,7 @@ interface DesktopBridge {
   getCompatibleDisplay?: () => Promise<CompatibleDisplay | null>;
   setCompatibleDisplay?: (on: boolean) => Promise<CompatibleDisplay | null>;
   relaunch?: () => Promise<boolean>;
+  openAiApp?: (app: 'claude' | 'chatgpt') => Promise<'app' | 'web' | null>;
   onOpenConnect?: (cb: () => void) => () => void;
   getPrefs?: () => Promise<unknown>;
   setPrefs?: (prefs: Record<string, unknown>) => Promise<unknown>;
@@ -52,6 +53,9 @@ export const desktop = {
   setCompatibleDisplay: (on: boolean) => bridge()?.setCompatibleDisplay?.(on) ?? Promise.resolve(null),
   /** "Nu herstarten": the app quits and starts again. */
   relaunch: () => bridge()?.relaunch?.() ?? Promise.resolve(false),
+  /** Whether the app can open Claude/ChatGPT itself; in a browser the header links to their websites. */
+  canOpenAiApp: () => typeof bridge()?.openAiApp === 'function',
+  openAiApp: (app: 'claude' | 'chatgpt') => bridge()?.openAiApp?.(app) ?? Promise.resolve(null),
   /** The app's version, when running inside the desktop app. */
   version: async () => (await bridge()?.info?.())?.version ?? null,
   /** Help › Connect in the desktop app's menu. */

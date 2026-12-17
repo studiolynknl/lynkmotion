@@ -47,6 +47,8 @@ export function desktopBridge(ipc: RendererIpc, platform: string, pathForFile: (
     setCompatibleDisplay: (on: boolean) => ipc.invoke('lynk:set-compatible-display', on),
     /** "Nu herstarten": the app closes the project, quits and starts again. */
     relaunch: () => ipc.invoke('lynk:relaunch'),
+    /** "Open Claude/ChatGPT": the installed app, else the website; says which one opened (null: refused). */
+    openAiApp: (app: 'claude' | 'chatgpt') => ipc.invoke('lynk:open-ai-app', app),
     /** The studio's settings (language, Rustige beweging, safe zones), the same for every project. */
     getPrefs: () => ipc.invoke('lynk:get-prefs'),
     setPrefs: (prefs: Record<string, unknown>) => ipc.invoke('lynk:set-prefs', prefs),

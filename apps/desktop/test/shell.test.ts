@@ -11,6 +11,7 @@ import { installedAt, lynkCommand, resolveResources, testHook, toolEnv, userData
 import { editMenu, platformMenu } from '../src/menu.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent } from '../src/updates.ts';
 import { createLog } from '../src/log.ts';
+import { openAiApp, type OpenDeps } from '../src/ai-apps.ts';
 import { startFakeApi } from '../../cli/test/fake-providers.ts';
 
 function project(name: string) {
@@ -834,5 +835,61 @@ describe('studio server process', () => {
     // a second stop has nothing left to do
     await server.stop();
     expect(child.killed).toBe(1);
+  });
+});
+
+describe('open the AI app', () => {
+  function deps(over: Partial<OpenDeps> = {}) {
+    const calls: unknown[][] = [];
+    const d: OpenDeps = {
+      exec: async (cmd, args) => { calls.push(['exec', cmd, args]); },
+      exists: () => true,
+      openPath: async (p) => { calls.push(['openPath', p]); return ''; },
+      openExternal: async (url) => { calls.push(['openExternal', url]); },
+      env: { LOCALAPPDATA: 'C:\\Users\\l\\AppData\\Local' },
+      ...over,
+    };
+    return { d, calls };
+  }
+
+  it('opens the installed app on a Mac by its bundle id', async () => {
+    const claude = deps();
+    expect(await openAiApp('claude', 'darwin', claude.d)).toBe('app');
+    expect(claude.calls).toEqual([['exec', 'open', ['-b', 'com.anthropic.claudefordesktop']]]);
+    const chatgpt = deps();
+    expect(await openAiApp('chatgpt', 'darwin', chatgpt.d)).toBe('app');
+    expect(chatgpt.calls).toEqual([['exec', 'open', ['-b', 'com.openai.chat']]]);
+  });
+
+  it('falls back to the website when the Mac app is not installed', async () => {
+    const { d, calls } = deps({ exec: async () => { throw new Error('unable to find application'); } });
+    expect(await openAiApp('chatgpt', 'darwin', d)).toBe('web');
+    expect(calls).toEqual([['openExternal', 'https://chatgpt.com']]);
+  });
+
+  it('starts Claude from its Windows install folder when it is there', async () => {
+    const { d, calls } = deps();
+    expect(await openAiApp('claude', 'win32', d)).toBe('app');
+    expect(calls).toEqual([['openPath', 'C:\\Users\\l\\AppData\\Local\\AnthropicClaude\\claude.exe']]);
+  });
+
+  it('uses the website on Windows when Claude is missing, would not open, or for ChatGPT', async () => {
+    const missing = deps({ exists: () => false });
+    expect(await openAiApp('claude', 'win32', missing.d)).toBe('web');
+    expect(missing.calls).toEqual([['openExternal', 'https://claude.ai']]);
+    const failed = deps({ openPath: async () => 'Failed to open path' });
+    expect(await openAiApp('claude', 'win32', failed.d)).toBe('web');
+    expect(failed.calls).toEqual([['openExternal', 'https://claude.ai']]);
+    const noEnv = deps({ env: {} });
+    expect(await openAiApp('claude', 'win32', noEnv.d)).toBe('web');
+    const chatgpt = deps();
+    expect(await openAiApp('chatgpt', 'win32', chatgpt.d)).toBe('web');
+    expect(chatgpt.calls).toEqual([['openExternal', 'https://chatgpt.com']]);
+  });
+
+  it('uses the website on Linux', async () => {
+    const { d, calls } = deps();
+    expect(await openAiApp('claude', 'linux', d)).toBe('web');
+    expect(calls).toEqual([['openExternal', 'https://claude.ai']]);
   });
 });

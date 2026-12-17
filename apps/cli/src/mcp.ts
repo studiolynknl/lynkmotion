@@ -13,6 +13,7 @@ import { resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { closeRenderers } from '@lynkmotion/engine';
+import { classifyClient, cleanName, clientsDir, removePresence, writePresence } from './clients.ts';
 import { Workspace } from './actions.ts';
 import { currentProjectFile, projectName, readCurrentProject, readRecentProjects, settingsFile } from './current.ts';
 import { INSTRUCTIONS, runTool, TOOLS, type ToolContext, type ToolResult } from './tools.ts';
@@ -74,8 +75,18 @@ export function createMcpServer(opts: { project?: string } = {}) {
     });
   }
 
+  // note who connected once the handshake is done; the studio shows it
+  const presenceDir = clientsDir();
+  server.server.oninitialized = () => {
+    const name = server.server.getClientVersion()?.name ?? '';
+    const { app, label } = classifyClient(name);
+    ctx.client = { app, label };
+    writePresence(presenceDir, { app, name: cleanName(name), label, pid: process.pid, at: Date.now() });
+  };
+
   const close = server.close.bind(server);
   server.close = async () => {
+    removePresence(presenceDir, process.pid);
     await close();
     await ws.close();
   };

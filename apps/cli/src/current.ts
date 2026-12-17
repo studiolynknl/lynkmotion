@@ -25,7 +25,7 @@ export function currentProjectFile(env: NodeJS.ProcessEnv = process.env): string
   return join(userConfigDir(env), 'current-project.json');
 }
 
-function alive(pid: number): boolean {
+export function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;

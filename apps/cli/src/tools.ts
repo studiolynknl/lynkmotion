@@ -8,7 +8,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, win32 } from 'node:path';
 import { z } from 'zod';
 import { MAX_ETA_SECONDS, parseTime, referenceMarkdown } from '@lynkmotion/core';
-import { ProjectStore } from '@lynkmotion/engine';
+import { ProjectStore, type AiApp } from '@lynkmotion/engine';
 import {
   applyOpsAction, contextAction, cutoutAction, exportAction, formatOpError, frameAction, importAction,
   presetsAction, progressAction, providersAction, sheetAction, transcribeAction, type RenderHost,
@@ -54,6 +54,8 @@ export interface ToolContext {
   heartbeatMs?: number;
   /** A project was created (create_project): the MCP server makes it its default. */
   created?(store: ProjectStore): void;
+  /** The AI app on the other end of the MCP connection, once it has said hello. */
+  client?: { app: AiApp; label: string };
 }
 
 export interface ToolDef<S extends z.ZodRawShape = z.ZodRawShape> {

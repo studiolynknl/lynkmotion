@@ -10,3 +10,4 @@ export * from './http/render-routes.ts';
 export * from './browser.ts';
 export * from './faces.ts';
 export * from './export/index.ts';
+export * from './activity.ts';

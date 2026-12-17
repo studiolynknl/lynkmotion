@@ -1,13 +1,14 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
 import { longTranscriptProject, tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { contextAction } from '../src/actions.ts';
 import { currentProjectFile, writeCurrentProject, clearCurrentProject } from '../src/current.ts';
+import { readPresence, clientsDir } from '../src/clients.ts';
 import { createMcpServer } from '../src/mcp.ts';
 import { assistantTools } from '../src/tools.ts';
 
@@ -189,6 +190,27 @@ describe('MCP server', () => {
     const eta = await client.callTool({ name: 'report_progress', arguments: { current: 0, etaSeconds: 86_401 } });
     expect(eta.isError).toBe(true);
     await server.close();
+  });
+
+  describe('presence', () => {
+    const saved = process.env.LYNK_CONFIG_DIR;
+    afterEach(() => { if (saved === undefined) delete process.env.LYNK_CONFIG_DIR; else process.env.LYNK_CONFIG_DIR = saved; });
+
+    it('notes which AI app connected, and forgets it on close', async () => {
+      process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+      const dir = join(tempDir(), 'p');
+      (await ProjectStore.init(dir, { name: 'p', width: 540, height: 960 })).close();
+      const server = createMcpServer({ project: dir });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: 'claude-ai', version: '1' });
+      await Promise.all([server.connect(a), client.connect(b)]);
+      const file = join(clientsDir(), `${process.pid}.json`);
+      await vi.waitFor(() => expect(existsSync(file)).toBe(true));
+      expect(readPresence(clientsDir())).toMatchObject([{ app: 'claude', label: 'Claude', name: 'claude-ai', pid: process.pid }]);
+      await client.close();
+      await server.close();
+      expect(existsSync(file)).toBe(false);
+    });
   });
 
   describe('asks which project before it edits', () => {

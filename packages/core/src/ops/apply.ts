@@ -198,7 +198,7 @@ const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function deepMerge(target: Record<string, unknown>, patch: Record<string, unknown>) {
   for (const [k, v] of Object.entries(patch)) {
-    if (UNSAFE_KEYS.has(k)) continue;
+    if (UNSAFE_KEYS.has(k)) fail('INVALID', `Unknown field "${k}".`, 'Remove it; see `lynk reference clips` for clip fields.', k);
     if (v === null) delete target[k];
     else if (typeof v === 'object' && !Array.isArray(v) && typeof target[k] === 'object' && target[k] !== null && !Array.isArray(target[k])) {
       deepMerge(target[k] as Record<string, unknown>, v as Record<string, unknown>);

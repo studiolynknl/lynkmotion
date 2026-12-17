@@ -102,6 +102,7 @@ export function Viewer({ onCanvas, onFit }: { onCanvas?: (canvas: HTMLCanvasElem
   const s = useStrings();
   const project = useStudio((s) => s.project)!;
   const analysis = useStudio((s) => s.analysis);
+  const denoised = useStudio((s) => s.denoised);
   const fonts = useStudio((s) => s.fonts);
   const sceneVersions = useStudio((s) => s.sceneVersions);
   /** The paused playhead (the store's time); while playing, `now` below is the frame on screen. */
@@ -230,6 +231,7 @@ export function Viewer({ onCanvas, onFit }: { onCanvas?: (canvas: HTMLCanvasElem
     let cancelled = false;
     (async () => {
       engine.setAudioData(previewEnvelopes(shown));
+      engine.setDenoised(new Set(denoised));
       await engine.setProject(shown, analysis, fonts, sceneVersions);
       if (cancelled) return;
       engine.resize(box.w, box.h, window.devicePixelRatio || 1);
@@ -240,7 +242,7 @@ export function Viewer({ onCanvas, onFit }: { onCanvas?: (canvas: HTMLCanvasElem
       if (!cancelled) force((n) => n + 1);
     })();
     return () => { cancelled = true; };
-  }, [shown, analysis, fonts, sceneVersions, time, playing, box.w, box.h, measured, lateImages]);
+  }, [shown, analysis, denoised, fonts, sceneVersions, time, playing, box.w, box.h, measured, lateImages]);
 
   // Playback clock. It runs from an anchor (position, moment, rate) and publishes every new anchor, so the
   // timeline's playhead line can move with it on the compositor.
@@ -261,6 +263,7 @@ export function Viewer({ onCanvas, onFit }: { onCanvas?: (canvas: HTMLCanvasElem
       playhead.set(anchor.from);
     });
     engine.setAudioData(previewEnvelopes(project));
+    engine.setDenoised(new Set(useStudio.getState().denoised));
     void engine.setProject(project, analysis, fonts, sceneVersions).then(() => engine.resize(box.w, box.h, window.devicePixelRatio || 1));
     // The clock writes the playhead, not the store: only what shows the playhead follows it.
     const tick = (now: number) => {

@@ -25,6 +25,8 @@ interface Studio {
   transcripts: Record<string, Transcript>;
   analysis: Record<string, Analysis>;
   analyzing: string[];
+  /** Media whose noise-free audio file is ready: the preview plays it for clips with "Ruis weg". */
+  denoised: string[];
   canUndo: boolean;
   canRedo: boolean;
   fonts: { family: string; url: string }[];
@@ -134,6 +136,7 @@ export const useStudio = create<Studio>((set, get) => ({
   transcripts: {},
   analysis: {},
   analyzing: [],
+  denoised: [],
   canUndo: false,
   canRedo: false,
   fonts: [],
@@ -503,7 +506,7 @@ export function onEvent(e: ServerEvent) {
         // A reconnect must not count as a fresh open: the handover never replays.
         ...(first ? { openedAt: Date.now() } : {}),
         progress: e.progress ?? null, progressAt: e.progressAt ?? null, chatRunning: e.chatRunning === true, chatOpen: e.ui?.chatOpen === true,
-        loaded: true, project: e.project, transcripts: e.transcripts, analysis: e.analysis, analyzing: e.analyzing,
+        loaded: true, project: e.project, transcripts: e.transcripts, analysis: e.analysis, analyzing: e.analyzing, denoised: e.denoised ?? [],
         canUndo: e.canUndo, canRedo: e.canRedo, fonts: e.fonts, jobs: Object.fromEntries(e.jobs.map((j) => [j.id, j])),
         ...sceneVersionsUpdate(e.sceneVersions),
         aiApps: e.clients ?? [], aiActivity: (e.activity ?? []).slice(-AI_ACTIVITY_KEPT),
@@ -544,6 +547,13 @@ export function onEvent(e: ServerEvent) {
       const analysis = { ...useStudio.getState().analysis };
       if (e.analysis) analysis[e.mediaId] = e.analysis;
       useStudio.setState({ analyzing: [...analyzing], analysis });
+      break;
+    }
+    case 'denoise': {
+      const have = new Set(useStudio.getState().denoised);
+      if (e.status === 'done') have.add(e.mediaId);
+      else have.delete(e.mediaId);
+      useStudio.setState({ denoised: [...have] });
       break;
     }
     case 'activity':

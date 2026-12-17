@@ -43,6 +43,9 @@ export interface StudioState {
   transcripts: Record<string, Transcript>;
   analysis: Record<string, Analysis>;
   analyzing: string[];
+  /** Media with a noise-free audio file ("Ruis weg"), and those being cleaned now. */
+  denoised?: string[];
+  denoising?: string[];
   canUndo: boolean;
   canRedo: boolean;
   fonts: { family: string; url: string }[];
@@ -124,6 +127,8 @@ export type ServerEvent =
   | { type: 'scenes'; sceneVersions: Record<string, number> }
   /** 'faces': face detection finished after the analysis ('done'), and `analysis` now has them. */
   | { type: 'analysis'; mediaId: string; status: 'running' | 'done' | 'faces' | 'error'; analysis?: Analysis; error?: string }
+  /** The noise-free audio file of a media is being made, is ready, or failed (the original audio plays then). */
+  | { type: 'denoise'; mediaId: string; status: 'running' | 'done' | 'error'; error?: string }
   | ({ type: 'export' } & ExportJob)
   | { type: 'progress'; progress: Progress | null; at: number }
   /** Lines the AI apps added to the activity log. */

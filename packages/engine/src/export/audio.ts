@@ -1,11 +1,13 @@
 import { audioEnvelopes, type AudioData, type Breakpoints, type Envelope, type Project } from '@lynkmotion/core';
+import { existsSync } from 'node:fs';
 import { ffmpeg } from '../ffmpeg.ts';
 import type { ProjectStore } from '../store.ts';
 
 interface AudibleClip { file: string; inPoint: number; srcDur: number; start: number; timelineStart: number; envelope?: Envelope; duration: number; speed: number; volume: number; fadeIn: number; fadeOut: number }
 
-export function audibleClips(project: Project, store: Pick<ProjectStore, 'mediaPath'>, range: { start: number; end: number }, envelopes: Map<string, Envelope> = new Map()): AudibleClip[] {
+export function audibleClips(project: Project, store: Pick<ProjectStore, 'mediaPath' | 'paths'>, range: { start: number; end: number }, envelopes: Map<string, Envelope> = new Map(), warnings: string[] = []): AudibleClip[] {
   const out: AudibleClip[] = [];
+  const warned = new Set<string>();
   for (const track of project.tracks) {
     if (track.muted) continue;
     for (const c of track.clips) {
@@ -16,8 +18,18 @@ export function audibleClips(project: Project, store: Pick<ProjectStore, 'mediaP
       const s = Math.max(c.start, range.start);
       const e = Math.min(c.start + c.duration, range.end);
       if (e - s <= 1e-3) continue;
+      // "Ruis weg": the cleaned file when it is there; else the original, and the export says so
+      let file = store.mediaPath(m);
+      if (c.denoise) {
+        const cleaned = store.paths.denoised(m.id);
+        if (existsSync(cleaned)) file = cleaned;
+        else if (!warned.has(m.id)) {
+          warned.add(m.id);
+          warnings.push(`Noise removal was not ready for ${m.name ?? m.id}: its original audio was used.`);
+        }
+      }
       out.push({
-        file: store.mediaPath(m), inPoint: c.in + (s - c.start) * c.speed, srcDur: (e - s) * c.speed, start: s - range.start, timelineStart: s, envelope: envelopes.get(c.id), duration: e - s,
+        file, inPoint: c.in + (s - c.start) * c.speed, srcDur: (e - s) * c.speed, start: s - range.start, timelineStart: s, envelope: envelopes.get(c.id), duration: e - s,
         speed: c.speed, volume: c.volume, fadeIn: s === c.start ? c.fadeIn : 0, fadeOut: e === c.start + c.duration ? c.fadeOut : 0,
       });
     }
@@ -74,8 +86,8 @@ function atempoChain(speed: number): string[] {
 }
 
 /** Mix every audible clip to a 48 kHz stereo WAV of exactly `duration` seconds. Returns false when silent. */
-export async function mixAudio(project: Project, store: Pick<ProjectStore, 'mediaPath'>, range: { start: number; end: number }, out: string, data: AudioData = { transcripts: {}, analysis: {} }): Promise<boolean> {
-  const clips = audibleClips(project, store, range, audioEnvelopes(project, data));
+export async function mixAudio(project: Project, store: Pick<ProjectStore, 'mediaPath' | 'paths'>, range: { start: number; end: number }, out: string, data: AudioData = { transcripts: {}, analysis: {} }, warnings: string[] = []): Promise<boolean> {
+  const clips = audibleClips(project, store, range, audioEnvelopes(project, data), warnings);
   if (!clips.length) return false;
   const duration = range.end - range.start;
   const args: string[] = ['-y'];

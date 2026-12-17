@@ -11,3 +11,4 @@ export * from './browser.ts';
 export * from './faces.ts';
 export * from './export/index.ts';
 export * from './activity.ts';
+export * from './denoise.ts';

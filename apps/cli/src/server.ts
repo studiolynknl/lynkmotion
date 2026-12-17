@@ -307,6 +307,9 @@ export async function startStudioServer(opts: {
       transcripts: store.transcripts,
       analysis: store.analysis,
       analyzing: [...store.analyzing],
+      // media with a noise-free audio file ("Ruis weg") and media being cleaned now
+      denoised: [...store.denoised],
+      denoising: store.denoisingIds,
       canUndo: store.canUndo,
       canRedo: store.canRedo,
       fonts,
@@ -328,12 +331,16 @@ export async function startStudioServer(opts: {
     broadcast({ type: 'change', kind: ev.kind, source: ev.source, revision: ev.revision, project: ev.project, transcripts, sceneVersions, canUndo: store.canUndo, canRedo: store.canRedo });
     // the edit may use other scene files: a 'scenes' event follows when their versions change
     recheckScenes();
+    // a clip may now ask for noise removal (an edit here, an AI app's, or a file change)
+    store.ensureProjectDenoised();
   };
   const onAnalysis = (ev: { mediaId: string; status: string; error?: string }) => {
     broadcast({ type: 'analysis', ...ev, analysis: ev.status === 'done' || ev.status === 'faces' ? store.analysis[ev.mediaId] : undefined });
   };
   store.on('change', onChange);
   store.on('analysis', onAnalysis);
+  const onDenoise = (ev: { mediaId: string; status: string; error?: string }) => broadcast({ type: 'denoise', ...ev });
+  store.on('denoise', onDenoise);
   const onProgress = (ev: { progress: unknown; at: number }) => broadcast({ type: 'progress', progress: ev.progress, at: ev.at });
   store.on('progress', onProgress);
   const onActivity = (entries: unknown) => broadcast({ type: 'activity', entries });
@@ -621,6 +628,8 @@ export async function startStudioServer(opts: {
     console.warn(`[lynk] could not check for interrupted analyses: ${(e as Error).message}`);
   }
   for (const id of interrupted) queueAnalysis(id).catch(() => undefined);
+  // clips that ask for noise removal: their cleaned files are made (or found) now
+  store.ensureProjectDenoised();
   if (opts.currentProjectFile) writeCurrentProject(opts.currentProjectFile, store.dir);
 
   return {
@@ -645,6 +654,7 @@ export async function startStudioServer(opts: {
       if (opts.currentProjectFile) clearCurrentProject(opts.currentProjectFile, store.dir);
       store.off('change', onChange);
       store.off('analysis', onAnalysis);
+      store.off('denoise', onDenoise);
       store.off('progress', onProgress);
       store.off('activity', onActivity);
       clearTimeout(clientsTimer);

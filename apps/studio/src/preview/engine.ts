@@ -9,6 +9,7 @@
  * plain split) keeps playing the same element. 200 cuts of one source use two elements.
  */
 import { findMedia, type AudioClip, type Analysis, type Envelope, type MediaAsset, type Project, type VideoClip } from '@lynkmotion/core';
+import { denoisedUrl, denoiseRoute } from './denoiseRoute.ts';
 import { slotGains } from './slotGains.ts';
 import { Compositor, ensureFonts, evaluateFrame, ThreeHost, type FrameSources, type RenderNode } from '@lynkmotion/renderer';
 
@@ -16,6 +17,9 @@ function mediaUrl(asset: MediaAsset, analysis: Record<string, Analysis>, preferP
   if (preferProxy && asset.kind === 'video' && analysis[asset.id]) return `/cache/proxies/${asset.id}.mp4`;
   return `/api/media/${encodeURIComponent(asset.id)}`;
 }
+
+/** Key suffix of the audio use that plays the cleaned file of a video clip. */
+const DENOISED_SUFFIX = '#denoised';
 
 /** Seconds the next clip is cued ahead of its start. */
 const PREROLL_S = 3;
@@ -84,6 +88,8 @@ export class PreviewEngine {
   onLateImage: (() => void) | null = null;
   private slots: Slot[] = [];
   private envelopes: ReadonlyMap<string, Envelope> = new Map();
+  /** Media whose cleaned audio file ("Ruis weg") exists: clips asking for it play it, the others and the rest play the original. */
+  private denoised: ReadonlySet<string> = new Set();
   /**
    * One shared AudioContext. A media element can be wrapped by createMediaElementSource only once, so the
    * GainNode of each pooled element is kept here, created lazily on the element's first play.
@@ -121,6 +127,11 @@ export class PreviewEngine {
   /** The clips' audio envelopes (ducking, levelling), from the store: applied to the gains at the next render. */
   setAudioData(envelopes: ReadonlyMap<string, Envelope>) {
     this.envelopes = envelopes;
+  }
+
+  /** The media with a ready noise-free audio file, from the server: used from the next render. */
+  setDenoised(ready: ReadonlySet<string>) {
+    this.denoised = ready;
   }
 
   /** Test hook: the gain a clip's element plays at now (the GainNode value, else el.volume). */
@@ -205,8 +216,15 @@ export class PreviewEngine {
     this.slots.splice(this.slots.indexOf(slot), 1);
   }
 
-  private create(asset: MediaAsset, kind: MediaKind): Slot {
-    const url = mediaUrl(asset, this.analysis, true);
+  /** The file a clip's element plays: the cleaned audio for an audio clip with "Ruis weg" (when ready), else the media. */
+  private urlFor(asset: MediaAsset, kind: MediaKind, clip?: VideoClip | AudioClip): string {
+    // an audio element of a clip with "Ruis weg" is either the audio clip itself ('swap') or a video clip's extra slot
+    if (clip && kind === 'audio' && denoiseRoute(clip, this.denoised) !== 'source') return denoisedUrl(asset.id);
+    return mediaUrl(asset, this.analysis, true);
+  }
+
+  private create(asset: MediaAsset, kind: MediaKind, clip?: VideoClip | AudioClip): Slot {
+    const url = this.urlFor(asset, kind, clip);
     const el = document.createElement(kind);
     el.preload = 'auto';
     el.crossOrigin = 'anonymous';
@@ -218,8 +236,8 @@ export class PreviewEngine {
   }
 
   /** Point a slot at the current URL of its media (the proxy replaces the original once it exists). */
-  private refreshUrl(slot: Slot, asset: MediaAsset) {
-    const url = mediaUrl(asset, this.analysis, true);
+  private refreshUrl(slot: Slot, asset: MediaAsset, clip?: VideoClip | AudioClip) {
+    const url = this.urlFor(asset, slot.kind, clip);
     if (slot.url === url) return;
     const t = slot.el.currentTime;
     slot.el.src = url;
@@ -236,9 +254,13 @@ export class PreviewEngine {
       if (asset) out.set(clip.id, { clip, asset, kind: 'video', time: n.sourceTime ?? 0, speed: clip.speed });
     }
     for (const a of this.audible(project, t)) {
+      // a video clip with a cleaned file: its own element is silent, an audio element plays the file at the clip's gain
+      const extra = denoiseRoute(a.clip, this.denoised) === 'extra';
+      const gain = extra ? 0 : a.gain;
       const u = out.get(a.clip.id);
-      if (u) u.gain = a.gain;
-      else out.set(a.clip.id, { clip: a.clip, asset: a.asset, kind: a.clip.type === 'video' ? 'video' : 'audio', time: a.sourceTime, speed: a.clip.speed, gain: a.gain });
+      if (u) u.gain = gain;
+      else out.set(a.clip.id, { clip: a.clip, asset: a.asset, kind: a.clip.type === 'video' ? 'video' : 'audio', time: a.sourceTime, speed: a.clip.speed, gain });
+      if (extra) out.set(`${a.clip.id}${DENOISED_SUFFIX}`, { clip: a.clip, asset: a.asset, kind: 'audio', time: a.sourceTime, speed: a.clip.speed, gain: a.gain });
     }
     return out;
   }
@@ -258,7 +280,7 @@ export class PreviewEngine {
         if (taken.has(s) || s.mediaId !== u.asset.id || s.kind !== u.kind) continue;
         if (!best || Math.abs(s.el.currentTime - u.time) < Math.abs(best.el.currentTime - u.time)) best = s;
       }
-      const slot = best ?? this.create(u.asset, u.kind);
+      const slot = best ?? this.create(u.asset, u.kind, u.clip);
       // Heard only when the clip is: a slot that played another clip keeps no volume of its own.
       if (u.gain === undefined) slot.el.muted = true;
       assigned.set(id, slot);
@@ -267,7 +289,8 @@ export class PreviewEngine {
     for (const [id, slot] of assigned) {
       slot.clipId = id;
       slot.cued = null;
-      this.refreshUrl(slot, uses.get(id)!.asset);
+      const u = uses.get(id)!;
+      this.refreshUrl(slot, u.asset, u.clip);
     }
     return assigned;
   }
@@ -298,8 +321,8 @@ export class PreviewEngine {
         if (continues) continue;
         const slot = this.slots.find((s) => s.clipId === c.id && !busy.has(s) && s.mediaId === asset.id && s.kind === kind)
           ?? this.slots.find((s) => !busy.has(s) && !cued.has(s) && s.mediaId === asset.id && s.kind === kind)
-          ?? this.create(asset, kind);
-        this.refreshUrl(slot, asset);
+          ?? this.create(asset, kind, c);
+        this.refreshUrl(slot, asset, c);
         if (slot.clipId !== c.id || slot.cued === null) {
           slot.clipId = c.id;
           slot.cued = c.in;

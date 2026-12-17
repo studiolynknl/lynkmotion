@@ -17,6 +17,8 @@ export function projectPaths(dir: string) {
     exports: join(dir, 'exports'),
     cache: join(dir, '.cache'),
     proxy: (id: string) => join(dir, '.cache', 'proxies', `${id}.mp4`),
+    /** The audio of the media with background noise removed ("Ruis weg"), used by preview and export. */
+    denoised: (id: string) => join(dir, '.cache', 'denoised', `${id}.m4a`),
     waveform: (id: string) => join(dir, '.cache', 'waveforms', `${id}.json`),
     filmstrip: (id: string) => join(dir, '.cache', 'filmstrips', `${id}.jpg`),
     filmstripMeta: (id: string) => join(dir, '.cache', 'filmstrips', `${id}.json`),

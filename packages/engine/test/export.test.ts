@@ -3,7 +3,7 @@ import { readFileSync, statSync, writeFileSync, mkdirSync, rmSync } from 'node:f
 import { isAbsolute, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  closeRenderers, decoderStats, encoderFor, exportProject, mixAudio, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderStill, resolveExportSettings, videoEncoderArgs, volumeExpr,
+  audibleClips, closeRenderers, decoderStats, encoderFor, exportProject, mixAudio, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderStill, resolveExportSettings, videoEncoderArgs, volumeExpr,
 } from '../src/index.ts';
 import { audioEnvelopes, dbAt, duckBreakpoints } from '@lynkmotion/core';
 import { codedFrame, frameCodedVideo, rotatedVfrVideo, tempDir, testMedia } from './fixtures.ts';
@@ -437,6 +437,41 @@ describe('render sources', () => {
   });
 });
 
+
+describe('export with noise removal', () => {
+  async function denoiseProject() {
+    const dir = tempDir();
+    const tone = join(dir, 'tone.wav');
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=48000:duration=2', '-ac', '2', tone]);
+    const s = await ProjectStore.init(dir, { name: 'Denoise', width: 320, height: 568 });
+    const m = await s.importMedia(tone, { analyze: false });
+    const r = await s.apply([{ op: 'clip.add', trackId: s.project.tracks[2].id, clip: { type: 'audio', mediaId: m.id, start: 0, duration: 2, denoise: true } }]);
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    return { s, m };
+  }
+
+  it('uses the cleaned file when it exists', async () => {
+    const { s, m } = await denoiseProject();
+    expect(await s.ensureDenoised(m.id)).toBe(true);
+    const warnings: string[] = [];
+    const clips = audibleClips(s.project, s, { start: 0, end: 2 }, new Map(), warnings);
+    expect(clips.map((c) => c.file)).toEqual([s.paths.denoised(m.id)]);
+    expect(warnings).toEqual([]);
+    await s.close();
+  });
+
+  it('exports with the original audio and a warning when the file is missing and FFmpeg fails', async () => {
+    const { s, m } = await denoiseProject();
+    expect(await s.ensureDenoised(m.id, async () => { throw new Error('ffmpeg failed (stub)'); })).toBe(false);
+    const r = await exportProject(s, { preset: 'custom', workers: 1 });
+    expect(statSync(r.file).size).toBeGreaterThan(0);
+    expect(r.warnings.some((w) => w.startsWith('Noise removal was not ready'))).toBe(true);
+    // the original tone is in the mix: the export is not silent
+    const levels = rmsPer100ms(r.file);
+    expect(Math.max(...levels)).toBeGreaterThan(-40);
+    await s.close();
+  });
+});
 
 /** RMS level in dB of each 100 ms window of an audio file, through FFmpeg's astats. */
 function rmsPer100ms(file: string, filter = 'anull'): number[] {

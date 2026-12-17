@@ -228,7 +228,7 @@ export async function exportProject(
     // 1. audio
     onProgress({ stage: 'audio', progress: 0 });
     const wav = join(tmp, 'mix.wav');
-    const hasAudio = await mixAudio(project, store, { start: range.start, end: range.start + exactDuration }, wav, { transcripts: store.transcripts, analysis: store.analysis });
+    const hasAudio = await mixAudio(project, store, { start: range.start, end: range.start + exactDuration }, wav, { transcripts: store.transcripts, analysis: store.analysis }, s.warnings);
     opts.signal?.throwIfAborted();
     const loud = hasAudio && opts.normalize !== false ? await measureForLoudnorm(wav, s.loudnessTarget) : null;
     onProgress({ stage: 'audio', progress: 1 });

@@ -55,6 +55,24 @@ describe('studio server', () => {
     }
   });
 
+  it('makes the noise-free audio of clips with "Ruis weg" when the project opens, and serves it', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Denoise' });
+    const m = await s.importMedia(testMedia().music, { analyze: false });
+    expect((await s.apply([{ op: 'clip.add', trackId: s.project.tracks[2].id, clip: { type: 'audio', mediaId: m.id, start: 0, duration: 2, denoise: true } }])).ok).toBe(true);
+    await s.close();
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const stateOf = async () => await (await fetch(`${srv.url}/api/state`)).json() as { denoised: string[] };
+      await expect.poll(async () => (await stateOf()).denoised, { timeout: 20_000 }).toEqual([m.id]);
+      const file = await fetch(`${srv.url}/cache/denoised/${m.id}.m4a`);
+      expect(file.status).toBe(200);
+      expect(file.headers.get('content-type')).toBe('audio/mp4');
+    } finally {
+      await srv.close();
+    }
+  });
+
   it('serves state, applies ops, undoes, and broadcasts external edits', async () => {
     const dir = tempDir();
     await ProjectStore.init(dir, { name: 'Server' });

@@ -14,6 +14,7 @@ import { closeRenderSession } from './browser.ts';
 import { detectFaces, facesWaitMs, proxyReadsDone } from './faces.ts';
 import { probe } from './probe.ts';
 import { ffmpeg } from './ffmpeg.ts';
+import { denoiseAudio, type FfmpegRunner } from './denoise.ts';
 import { mediaAbsPath, projectPaths, type ProjectPaths } from './paths.ts';
 import type { RenderRoutes } from './http/render-routes.ts';
 
@@ -219,6 +220,10 @@ export class ProjectStore extends EventEmitter {
   /** Steps whose file this store wrote or read. */
   private stepsOnDisk = new Set<string>();
   readonly analyzing = new Set<string>();
+  /** Media whose noise-free audio file ("Ruis weg") is ready. */
+  readonly denoised = new Set<string>();
+  /** Media being denoised now, by this store: one run per media. */
+  private denoising = new Map<string, Promise<boolean>>();
   /** Face detection started by this store, per media id. Each resolves with the faces, or undefined when none were found. */
   private faceJobs = new Map<string, Promise<Faces | undefined>>();
   /** Pending-faces tokens of files waiting in the studio's analysis queue, handed to analyze() when it starts. */
@@ -637,6 +642,57 @@ export class ProjectStore extends EventEmitter {
 
   mediaPath(asset: Pick<MediaAsset, 'path'>) {
     return mediaAbsPath(this.dir, asset);
+  }
+
+  /** Ids of media being denoised now. */
+  get denoisingIds(): string[] {
+    return [...this.denoising.keys()];
+  }
+
+  /**
+   * Make the noise-free audio file of a media ("Ruis weg"), once: a second call while it runs gets the same
+   * answer. Emits 'denoise' { mediaId, status: 'running' | 'done' | 'error' }. Resolves true when the file
+   * is there; false when it failed, was stopped by close(), or there is nothing to clean (no audio). It
+   * never rejects: preview and export use the original audio when the file is missing. `run` replaces FFmpeg (tests).
+   */
+  ensureDenoised(mediaId: string, run?: FfmpegRunner): Promise<boolean> {
+    const asset = this.project.media.find((m) => m.id === mediaId);
+    if (!asset || !asset.probe.hasAudio || this.closed) return Promise.resolve(false);
+    const out = this.paths.denoised(mediaId);
+    if (existsSync(out)) {
+      this.denoised.add(mediaId);
+      return Promise.resolve(true);
+    }
+    this.denoised.delete(mediaId);
+    const running = this.denoising.get(mediaId);
+    if (running) return running;
+    this.emit('denoise', { mediaId, status: 'running' });
+    const job = (async () => {
+      try {
+        await denoiseAudio(this.mediaPath(asset), out, this.closing.signal, run);
+        this.denoised.add(mediaId);
+        this.emit('denoise', { mediaId, status: 'done' });
+        return true;
+      } catch (e) {
+        // stopped by the close: nothing to tell, and the next open starts it again
+        if (!this.closed) this.emit('denoise', { mediaId, status: 'error', error: (e as Error).message });
+        return false;
+      } finally {
+        this.denoising.delete(mediaId);
+      }
+    })();
+    this.denoising.set(mediaId, job);
+    this.runningAnalyses.add(job);
+    void job.finally(() => this.runningAnalyses.delete(job));
+    return job;
+  }
+
+  /** Start the noise removal of every media a clip asks it for ("denoise": true). Call when a project opens and after edits. */
+  ensureProjectDenoised(): void {
+    if (this.closed) return;
+    const wanted = new Set<string>();
+    for (const t of this.project.tracks) for (const c of t.clips) if ((c.type === 'video' || c.type === 'audio') && c.denoise) wanted.add(c.mediaId);
+    for (const id of wanted) void this.ensureDenoised(id);
   }
 
   /**

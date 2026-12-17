@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyOps, parseTime, toTimecode, type Project } from '../src/index.ts';
+import { applyOps, parseTime, ProjectSchema, timelineWords, toTimecode, type Project } from '../src/index.ts';
 import { fixtureProject, fixtureTranscript } from './fixtures.ts';
 
 function ok(project: Project, ops: unknown[], ctx = {}) {
@@ -53,5 +53,130 @@ describe('timecode round trip (core-8)', () => {
       const tc = toTimecode(t, 29.97);
       expect(toTimecode(parseTime(tc, 29.97), 29.97)).toBe(tc);
     }
+  });
+});
+
+const T = fixtureProject;
+const lock = (p: Project, trackId: string) => { p.tracks.find((t) => t.id === trackId)!.locked = true; return p; };
+const trs = { m_v: fixtureTranscript() };
+
+describe('ops respect track locks (core-5)', () => {
+  it('timeline.insertGap with explicit trackIds', () => {
+    expect(err(lock(T(), 't_over'), [{ op: 'timeline.insertGap', at: 0, duration: 2, trackIds: ['t_over'] }]).code).toBe('LOCKED_TRACK');
+  });
+  it('animation.remove and keyframe.remove', () => {
+    const p = ok(T(), [{ op: 'animation.add', clipId: 'c_t', animation: { preset: 'fadeIn', duration: 0.3 } }, { op: 'keyframe.set', clipId: 'c_t', property: 'opacity', t: 0, value: 1 }]).project;
+    lock(p, 't_over');
+    expect(err(p, [{ op: 'animation.remove', clipId: 'c_t' }]).code).toBe('LOCKED_TRACK');
+    expect(err(p, [{ op: 'keyframe.remove', clipId: 'c_t', property: 'opacity' }]).code).toBe('LOCKED_TRACK');
+  });
+  it('track.remove force on a locked track with clips', () => {
+    expect(err(lock(T(), 't_over'), [{ op: 'track.remove', id: 't_over', force: true }]).code).toBe('LOCKED_TRACK');
+  });
+  it('captions.setStyle', () => {
+    const p = ok(T(), [{ op: 'captions.generate' }], { transcripts: trs }).project;
+    const cap = p.tracks.find((t) => t.name === 'Captions')!;
+    lock(p, cap.id);
+    expect(err(p, [{ op: 'captions.setStyle', clipId: cap.clips[0].id, style: { color: '#ff0000' } }]).code).toBe('LOCKED_TRACK');
+  });
+  it('clip.duplicate onto a locked target track', () => {
+    expect(err(lock(T(), 't_over'), [{ op: 'clip.duplicate', id: 'c_a', trackId: 't_over', start: 10 }]).code).toBe('LOCKED_TRACK');
+  });
+  it('media.remove force touching a locked track', () => {
+    expect(err(lock(T(), 't_main'), [{ op: 'media.remove', id: 'm_v', force: true }]).code).toBe('LOCKED_TRACK');
+  });
+});
+
+describe('captions.editWord keeps words ordered (core-4)', () => {
+  const captions = () => {
+    const p = ok(T(), [{ op: 'captions.generate' }], { transcripts: trs }).project;
+    const clip = p.tracks.find((t) => t.name === 'Captions')!.clips[0] as any;
+    return { p, clip };
+  };
+  it('clamps into the clip and keeps end >= start', () => {
+    const { p, clip } = captions();
+    const r = ok(p, [{ op: 'captions.editWord', clipId: clip.id, index: clip.words.length - 1, start: clip.duration + 50, end: 1 }]);
+    const w = (r.project.tracks.find((t) => t.name === 'Captions')!.clips[0] as any).words.at(-1);
+    expect(w.start).toBeLessThanOrEqual(clip.duration);
+    expect(w.end).toBeGreaterThanOrEqual(w.start);
+    expect(w.end).toBeLessThanOrEqual(clip.duration);
+  });
+  it('rejects a start that would pass the next word', () => {
+    const { p, clip } = captions();
+    const e = err(p, [{ op: 'captions.editWord', clipId: clip.id, index: 0, start: 5 }]);
+    expect(e.code).toBe('BAD_TIME');
+    expect(e.path).toBe('start');
+  });
+  it('rejects a start before the previous word', () => {
+    const { p, clip } = captions();
+    expect(err(p, [{ op: 'captions.editWord', clipId: clip.id, index: 2, start: 0 }]).code).toBe('BAD_TIME');
+  });
+  it('still accepts a start between its neighbours', () => {
+    const { p, clip } = captions();
+    const s = (clip.words[0].start + clip.words[1].start) / 2;
+    ok(p, [{ op: 'captions.editWord', clipId: clip.id, index: 0, start: s - 0.001 }]);
+  });
+});
+
+describe('timeline.removeWords on sub-frame words (core-6)', () => {
+  const tr = (words: { id: string; start: number; end: number }[]) => ({ m_v: { ...fixtureTranscript(), words: [{ id: 'a', text: 'hello', start: 0.1, end: 0.4 }, ...words.map((w) => ({ ...w, text: 'um' })), { id: 'z', text: 'bye', start: 3, end: 3.4 }] } });
+  it('cuts one frame for a word shorter than a frame', () => {
+    const p = ok(T(), [{ op: 'timeline.removeWords', wordIds: ['u'] }], { transcripts: tr([{ id: 'u', start: 0.505, end: 0.515 }]) });
+    expect(p.project.tracks[0].clips[0].duration).toBeLessThan(5);
+    expect(p.warnings).toEqual([]);
+  });
+  it('warns when a requested word produced no cut', () => {
+    const p = ok(T(), [{ op: 'timeline.removeWords', wordIds: ['u'] }], { transcripts: tr([{ id: 'u', start: 0.5, end: 0.5 }]) });
+    expect(p.project.tracks[0].clips.map((c) => c.duration)).toEqual([5, 5]);
+    expect(p.warnings.join(' ')).toMatch(/u/);
+  });
+});
+
+describe('transcript.replace punctuation (core-7)', () => {
+  it('carries trailing punctuation onto the replacement, no stray word', () => {
+    const base = fixtureTranscript();
+    const words = [{ id: 'a', text: 'in', start: 0, end: 0.2 }, { id: 'b', text: 'new', start: 0.3, end: 0.5 }, { id: 'c', text: 'york.', start: 0.6, end: 0.9 }];
+    const r = ok(T(), [{ op: 'transcript.replace', mediaId: 'm_v', find: 'new york', replace: 'NYC' }], { transcripts: { m_v: { ...base, words } } });
+    expect(r.transcripts.m_v.words.map((w: any) => w.text).filter(Boolean)).toEqual(['in', 'NYC.']);
+  });
+});
+
+describe('muted clips do not double the spoken words (core-9)', () => {
+  const withMuted = (muted: 'clip' | 'track', span = 5) => {
+    const p = T();
+    p.media.push({ id: 'm_w', kind: 'audio', path: 'media/w.wav', name: 'w.wav', probe: { duration: 20, hasAudio: true } } as any);
+    p.tracks.push({ id: 't_cam2', kind: 'audio', name: 'Cam2', muted: muted === 'track', hidden: false, locked: false, clips: [{ id: 'c_w', type: 'audio', mediaId: 'm_w', start: 0, duration: span, in: 0, speed: 1, volume: 1, muted: muted === 'clip', fadeIn: 0, fadeOut: 0 } as any] });
+    const words = Array.from({ length: 40 }, (_, i) => ({ id: `x_${i}`, text: `x${i}`, start: i * 0.5 + 0.05, end: i * 0.5 + 0.45 }));
+    return { p: ProjectSchema.parse(p), transcripts: { m_v: fixtureTranscript(), m_w: { ...fixtureTranscript(), mediaId: 'm_w', words } } };
+  };
+  it('prefers words of audible clips', () => {
+    for (const kind of ['clip', 'track'] as const) {
+      const { p, transcripts } = withMuted(kind);
+      const ws = timelineWords(p, transcripts);
+      expect(ws.some((w) => w.mediaId === 'm_w'), kind).toBe(false);
+      expect(ws.some((w) => w.mediaId === 'm_v')).toBe(true);
+    }
+  });
+  it('falls back to muted words where no audible clip has words', () => {
+    const { p, transcripts } = withMuted('clip', 12);
+    const ws = timelineWords(p, transcripts);
+    const muted = ws.filter((w) => w.mediaId === 'm_w');
+    expect(muted.length).toBeGreaterThan(0);
+    expect(muted.every((w) => w.start >= 9.5)).toBe(true);
+  });
+  it('a muted clip with the only transcript still gives words', () => {
+    const { p, transcripts } = withMuted('clip');
+    const ws = timelineWords(p, { m_w: transcripts.m_w });
+    expect(ws.length).toBeGreaterThan(0);
+  });
+});
+
+describe('captions.generate on an explicit track (core-10)', () => {
+  it('warns which clips were carved out', () => {
+    const r = ok(T(), [{ op: 'captions.generate', trackId: 't_over' }], { transcripts: trs });
+    expect(r.warnings.join(' ')).toContain('c_t');
+  });
+  it('does not warn on the default Captions track', () => {
+    expect(ok(T(), [{ op: 'captions.generate' }], { transcripts: trs }).warnings).toEqual([]);
   });
 });

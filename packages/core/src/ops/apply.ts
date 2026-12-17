@@ -328,6 +328,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
     const idx = st.p.media.findIndex((m) => m.id === op.id);
     if (idx < 0) fail('NOT_FOUND', `Media ${op.id} not found.`);
     const users = st.p.tracks.flatMap((t) => t.clips).filter((c) => 'mediaId' in c && c.mediaId === op.id);
+    if (op.force) for (const t of st.p.tracks) if (t.clips.some((c) => 'mediaId' in c && c.mediaId === op.id)) assertUnlocked(t);
     if (users.length && !op.force) fail('MEDIA_IN_USE', `Media ${op.id} is used by ${users.map((c) => c.id).join(', ')}.`, 'Pass force: true to remove those clips too.');
     for (const t of st.p.tracks) t.clips = t.clips.filter((c) => !('mediaId' in c && c.mediaId === op.id));
     st.p.media.splice(idx, 1);
@@ -354,6 +355,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
   'track.remove': (st, op) => {
     const t = getTrack(st, op.id);
     if (t.clips.length && !op.force) fail('TRACK_NOT_EMPTY', `Track ${t.id} has ${t.clips.length} clip(s).`, 'Pass force: true to delete it with its clips.');
+    if (t.clips.length) assertUnlocked(t);
     st.p.tracks = st.p.tracks.filter((x) => x.id !== op.id);
   },
 
@@ -629,6 +631,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
   'clip.duplicate': (st, op) => {
     const f = getClip(st, op.id);
     const target = op.trackId ? getTrack(st, op.trackId) : f.track;
+    assertUnlocked(target);
     const copy = structuredClone(f.clip);
     copy.id = st.newClipId();
     copy.start = op.start !== undefined ? time(st, op.start, 'start') : clipEnd(f.clip);
@@ -644,6 +647,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
     const at = time(st, op.at, 'at');
     const d = time(st, op.duration, 'duration');
     const tracks = op.trackIds ? op.trackIds.map((id) => getTrack(st, id)) : st.p.tracks.filter((t) => !t.locked);
+    if (op.trackIds) tracks.forEach(assertUnlocked);
     for (const t of tracks) {
       st.created.push(...splitTrackAt(t, at, st));
       shiftFrom(t, at, d);
@@ -760,6 +764,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
   'captions.setStyle': (st, op) => {
     const f = getClip(st, op.clipId);
     if (f.clip.type !== 'captions') fail('INVALID', `Clip ${op.clipId} is not a captions clip.`);
+    assertUnlocked(f.track);
     let style = { ...f.clip.style } as Record<string, unknown>;
     if (op.preset) {
       const preset = CAPTION_STYLE_PRESETS[op.preset];
@@ -809,6 +814,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
   'keyframe.remove': (st, op) => {
     const f = getClip(st, op.clipId);
     if (!('keyframes' in f.clip)) fail('INVALID', `Clip ${op.clipId} has no keyframes.`);
+    assertUnlocked(f.track);
     const kfs = f.clip.keyframes as Record<string, Keyframe[]>;
     if (op.t === undefined) delete kfs[op.property];
     else {
@@ -829,6 +835,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
   'animation.remove': (st, op) => {
     const f = getClip(st, op.clipId);
     if (!('animations' in f.clip)) fail('INVALID', `Clip ${op.clipId} cannot be animated.`);
+    assertUnlocked(f.track);
     f.clip.animations = op.preset ? f.clip.animations.filter((a) => a.preset !== op.preset) : [];
   },
 

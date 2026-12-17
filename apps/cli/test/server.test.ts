@@ -11,6 +11,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { closeRenderers, probe, ProjectStore } from '@lynkmotion/engine';
 import { childProcesses, chromiumUnder, faceVideo, longTalkVideo, running, tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
+import { clientsDir, writePresence } from '../src/clients.ts';
 import { frameAction } from '../src/actions.ts';
 import { defaultAgentConfig, fifo, startStudioServer } from '../src/server.ts';
 
@@ -830,6 +831,36 @@ describe('studio server', () => {
     } finally {
       ws.close();
       await srv.close();
+    }
+  });
+
+  it('sends the connected AI apps and their activity in the hello, and broadcasts both live', async () => {
+    const saved = process.env.LYNK_CONFIG_DIR;
+    process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+    const dir = tempDir();
+    const first = await ProjectStore.init(dir, { name: 'Feed' });
+    const entry = (id: string, status: 'start' | 'done') => ({ id, at: Date.now(), app: 'claude' as const, name: 'Claude', tool: 'get_context', status, label: { key: 'look' as const } });
+    first.recordActivity(entry('old', 'done'));
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const ws = new WebSocket(`${srv.url.replace('http', 'ws')}/ws`);
+      const hello = await nextMessage(ws, (m) => m.type === 'hello');
+      expect(hello.clients).toEqual([]);
+      expect(hello.activity).toMatchObject([{ id: 'old' }]);
+
+      // another process (the MCP server) writes a line: only the new one is broadcast
+      const got = nextMessage(ws, (m) => m.type === 'activity', 2000);
+      first.recordActivity(entry('new', 'start'));
+      expect((await got).entries).toMatchObject([{ id: 'new', status: 'start' }]);
+
+      const clients = nextMessage(ws, (m) => m.type === 'clients', 2000);
+      writePresence(clientsDir(), { app: 'chatgpt', name: 'chatgpt', label: 'ChatGPT', pid: process.pid, at: Date.now() });
+      expect((await clients).clients).toMatchObject([{ app: 'chatgpt', label: 'ChatGPT' }]);
+      ws.close();
+    } finally {
+      await srv.close();
+      await first.close();
+      if (saved === undefined) delete process.env.LYNK_CONFIG_DIR; else process.env.LYNK_CONFIG_DIR = saved;
     }
   });
 });

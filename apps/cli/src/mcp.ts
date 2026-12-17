@@ -12,11 +12,13 @@
 import { resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { closeRenderers } from '@lynkmotion/engine';
+import { randomBytes } from 'node:crypto';
+import { closeRenderers, type ProjectStore } from '@lynkmotion/engine';
+import { activityLabel } from './activity-label.ts';
 import { classifyClient, cleanName, clientsDir, removePresence, writePresence } from './clients.ts';
 import { Workspace } from './actions.ts';
 import { currentProjectFile, projectName, readCurrentProject, readRecentProjects, settingsFile } from './current.ts';
-import { INSTRUCTIONS, runTool, TOOLS, type ToolContext, type ToolResult } from './tools.ts';
+import { INSTRUCTIONS, runTool, TOOLS, type ToolContext, type ToolDef, type ToolResult } from './tools.ts';
 import { VERSION } from './version.ts';
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
@@ -47,6 +49,42 @@ export function projectChoice(open: string | null, recent: string[]): string {
   ].join('\n');
 }
 
+/**
+ * runTool, with a 'start' line in the project's activity log before and a 'done' or 'error' line after, so
+ * the studio can say what the AI app is doing. No line without a project (nothing to show it in), and none
+ * for report_progress (the plan has its own place). A log that cannot be written never fails the call.
+ */
+async function runLogged(t: ToolDef, ctx: ToolContext, args: unknown, defaultDir: string | undefined): Promise<ToolResult> {
+  if (t.name === 'report_progress') return runTool(t, ctx, args, true);
+  let store: ProjectStore | undefined;
+  try {
+    const dir = (args as { project?: string } | undefined)?.project || defaultDir;
+    if (dir) store = await ctx.open(dir);
+  } catch {
+    // the tool itself reports a project that cannot be opened
+  }
+  if (!store) return runTool(t, ctx, args, true);
+  const id = randomBytes(4).toString('hex');
+  const base = {
+    id,
+    app: ctx.client?.app ?? 'other',
+    name: ctx.client?.label ?? 'AI-app',
+    tool: t.name,
+    label: activityLabel(t.name, args, store),
+  } as const;
+  const record = (status: 'start' | 'done' | 'error') => {
+    try {
+      store.recordActivity({ ...base, at: Date.now(), status });
+    } catch {
+      // see above
+    }
+  };
+  record('start');
+  const r = await runTool(t, ctx, args, true);
+  record(r.isError ? 'error' : 'done');
+  return r;
+}
+
 export function createMcpServer(opts: { project?: string } = {}) {
   const ws = new Workspace(opts.project ? resolve(opts.project) : undefined);
   // the folder `lynk mcp` was started with, or the project the agent created: chosen, so no need to ask
@@ -71,7 +109,7 @@ export function createMcpServer(opts: { project?: string } = {}) {
         if (t.name === 'get_context') return toMcp({ text: projectChoice(open, readRecentProjects(settingsFile())) });
         return toMcp({ text: askWhichProject(open), isError: true });
       }
-      return toMcp(await runTool(t, ctx, a, true));
+      return toMcp(await runLogged(t, ctx, a, defaultDir));
     });
   }
 

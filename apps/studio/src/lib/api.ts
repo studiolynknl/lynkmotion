@@ -11,6 +11,28 @@ export interface ExportJob {
   error?: string;
 }
 
+/** An AI app connected over MCP (the server's ClientPresence). */
+export interface ClientPresence { app: 'claude' | 'chatgpt' | 'other'; name: string; label: string; pid: number; at: number }
+
+/** What an AI app's call was about (the engine's ActivityLabel): the chat panel turns it into a sentence. */
+export interface ActivityLabel {
+  key: 'look' | 'ops' | 'import' | 'transcribe' | 'frame' | 'sheet' | 'export' | 'cutout' | 'create' | 'other';
+  media?: string;
+  count?: number;
+  at?: number;
+}
+
+/** One line of the project's activity log (the engine's ActivityEntry); a call has a 'start' and a 'done' or 'error' line with one id. */
+export interface ActivityEntry {
+  id: string;
+  at: number;
+  app: 'claude' | 'chatgpt' | 'other';
+  name: string;
+  tool: string;
+  status: 'start' | 'done' | 'error';
+  label: ActivityLabel;
+}
+
 export interface StudioState {
   project: Project;
   transcripts: Record<string, Transcript>;
@@ -22,6 +44,10 @@ export interface StudioState {
   jobs: ExportJob[];
   progress?: Progress | null;
   progressAt?: number | null;
+  /** The AI apps connected over MCP, newest first. */
+  clients?: ClientPresence[];
+  /** The last lines of the project's activity log. */
+  activity?: ActivityEntry[];
   /** Versions (mtimes) of the project's scene files in use: a new one reloads that scene. */
   sceneVersions?: Record<string, number>;
   /** A reply of the in-app assistant is running. */
@@ -95,6 +121,10 @@ export type ServerEvent =
   | { type: 'analysis'; mediaId: string; status: 'running' | 'done' | 'faces' | 'error'; analysis?: Analysis; error?: string }
   | ({ type: 'export' } & ExportJob)
   | { type: 'progress'; progress: Progress | null; at: number }
+  /** Lines the AI apps added to the activity log. */
+  | { type: 'activity'; entries: ActivityEntry[] }
+  /** The AI apps connected over MCP now. */
+  | { type: 'clients'; clients: ClientPresence[] }
   | { type: 'chat'; event: ChatEvent };
 
 async function post<T>(path: string, body?: unknown): Promise<T> {

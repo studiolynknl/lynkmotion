@@ -8,6 +8,7 @@ import {
   AnalysisSchema, applyOps, createProject, newId, ProgressError, ProgressSchema, ProjectSchema, TranscriptSchema,
   type Analysis, type ApplyResult, type Faces, type MediaAsset, type Op, type OpInput, type Progress, type Project, type Transcript,
 } from '@lynkmotion/core';
+import { appendActivity, readActivity, type ActivityEntry } from './activity.ts';
 import { analyzeMedia } from './analysis.ts';
 import { closeRenderSession } from './browser.ts';
 import { detectFaces, facesWaitMs, proxyReadsDone } from './faces.ts';
@@ -201,6 +202,8 @@ export class ProjectStore extends EventEmitter {
   private undoAt = -1;
   private watcher: FSWatcher | null = null;
   private cacheWatcher: FSWatcher | null = null;
+  /** The newest activity entry seen, so 'activity' carries only what is new. */
+  private lastActivity: ActivityEntry | null = null;
   private transcriptsWatcher: FSWatcher | null = null;
   private transcriptTimers = new Map<string, NodeJS.Timeout>();
   /** Transient agent progress. Lives in memory and in .cache/progress.json (so other processes see it), never in project.json. */
@@ -1138,6 +1141,30 @@ export class ProjectStore extends EventEmitter {
     this.emit('progress', { progress: next, at: at ?? Date.now() });
   }
 
+  /** Add a line to the activity log; every store watching the folder (the studio's too) then emits 'activity'. */
+  recordActivity(e: ActivityEntry): void {
+    appendActivity(this.paths.activity, e);
+  }
+
+  /**
+   * Emit the activity lines written since the last look. The log is read whole and its tail compared
+   * with the last entry seen (id and status), so a rewrite that dropped old lines does not repeat any.
+   */
+  private syncActivity() {
+    if (this.closed) return;
+    const all = readActivity(this.paths.activity, 400);
+    const last = this.lastActivity;
+    let from = 0;
+    if (last) {
+      const i = all.findLastIndex((e) => e.id === last.id && e.status === last.status && e.at === last.at);
+      from = i >= 0 ? i + 1 : all.findIndex((e) => e.at > last.at);
+      if (from < 0) from = all.length;
+    }
+    const fresh = all.slice(from);
+    if (all.length) this.lastActivity = all[all.length - 1];
+    if (fresh.length) this.emit('activity', fresh);
+  }
+
   /** Watch project.json for edits made by other processes (CLI, agents, text editors). */
   watch() {
     if (this.watcher) return;
@@ -1156,8 +1183,12 @@ export class ProjectStore extends EventEmitter {
     // Progress is not in project.json; agents in other processes write .cache/progress.json.
     mkdirSync(this.paths.cache, { recursive: true });
     this.syncProgress();
+    // what is in the log now is old news: only lines written from here on are emitted
+    const seen = readActivity(this.paths.activity, 1);
+    this.lastActivity = seen[0] ?? null;
     this.cacheWatcher = watch(this.paths.cache, { persistent: false }, (_ev, file) => {
       if (file === 'progress.json') this.syncProgress();
+      else if (file === 'activity.jsonl') this.syncActivity();
     });
     // Transcripts are not in project.json either: another process (`lynk transcribe`, MCP) writes them here.
     mkdirSync(this.paths.transcripts, { recursive: true });

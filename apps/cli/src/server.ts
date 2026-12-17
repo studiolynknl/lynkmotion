@@ -5,7 +5,7 @@
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createWriteStream, watch, type FSWatcher } from 'node:fs';
+import { createWriteStream, mkdirSync, watch, type FSWatcher } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -13,7 +13,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { MediaAsset } from '@lynkmotion/core';
 import {
-  ProjectStore, readBody, RenderRoutes, safeJoin, sendFile, sendJson, studioDist,
+  ProjectStore, readActivity, readBody, RenderRoutes, safeJoin, sendFile, sendJson, studioDist,
   type ChangeEvent, type ExportOptions, type ExportResult,
 } from '@lynkmotion/engine';
 import {
@@ -22,6 +22,7 @@ import {
 } from './actions.ts';
 import { createChat } from './assistant/chat-store.ts';
 import { isLang } from './assistant/prompt.ts';
+import { clientsDir, readPresence } from './clients.ts';
 import { clearCurrentProject, writeCurrentProject } from './current.ts';
 import { createProvider } from './assistant/providers.ts';
 import {
@@ -303,6 +304,9 @@ export async function startStudioServer(opts: {
       jobs: [...jobs.values()],
       progress: store.progress,
       progressAt: store.progressAt,
+      // the AI apps connected over MCP and what they did lately
+      clients: readPresence(presenceDir),
+      activity: readActivity(store.paths.activity, 50),
       // a reply of the in-app assistant runs: the studio shows the working stage (also after a reload)
       chatRunning: chat.running(),
       ui,
@@ -323,6 +327,32 @@ export async function startStudioServer(opts: {
   store.on('analysis', onAnalysis);
   const onProgress = (ev: { progress: unknown; at: number }) => broadcast({ type: 'progress', progress: ev.progress, at: ev.at });
   store.on('progress', onProgress);
+  const onActivity = (entries: unknown) => broadcast({ type: 'activity', entries });
+  store.on('activity', onActivity);
+
+  // Who is connected: each `lynk mcp` process keeps a file in the user config folder. Re-read on any change
+  // there (debounced: a write is a temp file and a rename), and when a process that crashed would be seen as alive.
+  const presenceDir = clientsDir();
+  let clientsJson = JSON.stringify(readPresence(presenceDir));
+  const sendClients = () => {
+    const clients = readPresence(presenceDir);
+    const json = JSON.stringify(clients);
+    if (json === clientsJson) return;
+    clientsJson = json;
+    broadcast({ type: 'clients', clients });
+  };
+  let clientsTimer: NodeJS.Timeout | undefined;
+  let clientsWatcher: FSWatcher | null = null;
+  try {
+    mkdirSync(presenceDir, { recursive: true });
+    clientsWatcher = watch(presenceDir, { persistent: false }, () => {
+      clearTimeout(clientsTimer);
+      clientsTimer = setTimeout(sendClients, 100);
+    });
+    clientsWatcher.on('error', () => { clientsWatcher?.close(); clientsWatcher = null; });
+  } catch {
+    // a config folder that cannot be watched only means the studio does not show who is connected
+  }
 
   // The in-app assistant's conversation for this project; its replies run here, never in the page.
   const chat = createChat({
@@ -604,6 +634,9 @@ export async function startStudioServer(opts: {
       store.off('change', onChange);
       store.off('analysis', onAnalysis);
       store.off('progress', onProgress);
+      store.off('activity', onActivity);
+      clearTimeout(clientsTimer);
+      clientsWatcher?.close();
       // The project first, before anything that takes time: Ctrl+C stops FFmpeg too, and an analysis
       // whose FFmpeg exits before the project counts as closed reads as failed, not interrupted, and is
       // not run again at the next open. Its render pages, faces page and export browsers close with it.

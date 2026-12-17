@@ -8,6 +8,7 @@ import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
 import { longTranscriptProject, tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { contextAction } from '../src/actions.ts';
 import { currentProjectFile, writeCurrentProject, clearCurrentProject } from '../src/current.ts';
+import { readActivity } from '@lynkmotion/engine';
 import { readPresence, clientsDir } from '../src/clients.ts';
 import { createMcpServer } from '../src/mcp.ts';
 import { assistantTools } from '../src/tools.ts';
@@ -190,6 +191,44 @@ describe('MCP server', () => {
     const eta = await client.callTool({ name: 'report_progress', arguments: { current: 0, etaSeconds: 86_401 } });
     expect(eta.isError).toBe(true);
     await server.close();
+  });
+
+  describe('activity', () => {
+    const saved = process.env.LYNK_CONFIG_DIR;
+    afterEach(() => { if (saved === undefined) delete process.env.LYNK_CONFIG_DIR; else process.env.LYNK_CONFIG_DIR = saved; });
+
+    it('logs a start and a done line per call, and an error line for a failed one', async () => {
+      process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+      const dir = join(tempDir(), 'p');
+      const store = await ProjectStore.init(dir, { name: 'p', width: 540, height: 960 });
+      const server = createMcpServer({ project: dir });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: 'chatgpt', version: '1' });
+      await Promise.all([server.connect(a), client.connect(b)]);
+      await vi.waitFor(() => expect(readPresence(clientsDir())).toHaveLength(1));
+
+      const ops = [1, 2, 3].map((n) => ({ op: 'project.update', name: `N${n}` }));
+      const ok = await client.callTool({ name: 'apply_ops', arguments: { ops } });
+      expect(ok.isError).toBeFalsy();
+      const log = readActivity(store.paths.activity);
+      expect(log.map((e) => e.status)).toEqual(['start', 'done']);
+      expect(log[0].id).toBe(log[1].id);
+      expect(log[0]).toMatchObject({ app: 'chatgpt', name: 'ChatGPT', tool: 'apply_ops', label: { key: 'ops', count: 3 } });
+
+      const bad = await client.callTool({ name: 'apply_ops', arguments: { ops: [{ op: 'clip.remove', id: 'c_missing' }] } });
+      expect(bad.isError).toBe(true);
+      const all = readActivity(store.paths.activity);
+      expect(all.slice(2).map((e) => e.status)).toEqual(['start', 'error']);
+      expect(all[2].id).toBe(all[3].id);
+      expect(all[2].id).not.toBe(log[0].id);
+
+      // the plan has its own place: report_progress writes nothing here
+      await client.callTool({ name: 'report_progress', arguments: { steps: ['Cut'], current: 0 } });
+      expect(readActivity(store.paths.activity)).toHaveLength(4);
+      await client.close();
+      await server.close();
+      await store.close();
+    });
   });
 
   describe('presence', () => {

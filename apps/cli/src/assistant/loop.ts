@@ -9,18 +9,22 @@ import type { ChangeEvent, ProjectStore } from '@lynkmotion/engine';
 import type { RenderHost } from '../actions.ts';
 import { ASSISTANT_IMAGE_WIDTH, assistantTools, runTool, type ToolContext, type ToolDef } from '../tools.ts';
 import { boundHistory, capResult, fitMessages, replaceOlderReads, RESULT_CHARS } from './budget.ts';
-import { KEY_STATUSES, ProviderError, type ProviderErrorCode } from './keys.ts';
+import { KEY_STATUSES, ProviderError, type ErrorDetails, type ProviderErrorCode } from './keys.ts';
+import { redact } from './redact.ts';
 import { systemPrompt, type Lang } from './prompt.ts';
 import type { ChatMessage, Provider, ToolOutcome, TurnResult } from './providers.ts';
 
 /** The most tool rounds of one reply; after that the reply ends with code 'limit' and she can ask to go on. */
 export const MAX_TOOL_ROUNDS = 30;
 
-/** Why a reply ended early: the key's status, the limits (rounds or tokens), a refusal, or another refusal of the request. */
-export type ChatErrorCode = ProviderErrorCode | 'limit' | 'refusal';
+/** The same failing tool call this many times in a row ends the reply with code 'stuck'. */
+export const STUCK_REPEATS = 3;
+
+/** Why a reply ended early: the key's status, the limits (rounds or tokens), a refusal, a model stuck on one failing call, or another refusal of the request. */
+export type ChatErrorCode = ProviderErrorCode | 'limit' | 'refusal' | 'stuck';
 
 /** Every ChatErrorCode. The studio keeps the same list (CHAT_ERRORS in apps/studio/src/lib/api.ts); a test holds them in step. */
-export const CHAT_ERROR_CODES: readonly ChatErrorCode[] = [...KEY_STATUSES.filter((s) => s !== 'ok'), 'failed', 'limit', 'refusal'];
+export const CHAT_ERROR_CODES: readonly ChatErrorCode[] = [...KEY_STATUSES.filter((s) => s !== 'ok'), 'failed', 'limit', 'refusal', 'stuck'];
 
 export type ChatEvent =
   | { type: 'text'; delta: string }
@@ -33,7 +37,8 @@ export type ChatEvent =
    * while it ran, so undoing it would undo their edit too.
    */
   | { type: 'done'; replyId: string; revisionBefore: number; revisionAfter: number; changed: boolean; stopped?: true; mixed?: true }
-  | { type: 'error'; code: ChatErrorCode };
+  /** `details`: only for `failed`, redacted; it reaches the page and nothing else (never the chat file). */
+  | { type: 'error'; code: ChatErrorCode; details?: ErrorDetails };
 
 export interface ReplyOptions {
   store: ProjectStore;
@@ -53,6 +58,16 @@ export interface ReplyOptions {
   heartbeatMs?: number;
   /** The reply's id, when the caller made it (the chat stores the reply under it). */
   replyId?: string;
+}
+
+/** A tool call as one string: its name and its input as JSON with the keys sorted at every depth. */
+function callKey(name: string, input: unknown): string {
+  const sorted = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(sorted);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, x]) => [k, sorted(x)]));
+    return v;
+  };
+  return `${name}\n${JSON.stringify(sorted(input)) ?? ''}`;
 }
 
 const STOPPED_NOTE = 'She stopped this reply before the tool ran.';
@@ -79,6 +94,10 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
   const edits = watchEdits(store);
 
   let error: ChatErrorCode | null = null;
+  let details: ErrorDetails | undefined;
+  // the failing call repeated now, and how many times in a row (a success or a different call resets it)
+  let lastFailed: string | null = null;
+  let repeats = 0;
   let stopped = false;
   let rounds = 0;
   try {
@@ -99,7 +118,14 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
         r = await provider.turn({ system, tools, messages, signal });
       } catch (e) {
         if (signal.aborted) stopped = true;
-        else error = e instanceof ProviderError ? e.code : 'failed';
+        else if (e instanceof ProviderError) {
+          error = e.code;
+          details = e.details;
+        } else {
+          error = 'failed';
+          // the loop's own failure: its message may carry a provider's text
+          details = { message: (provider.redact ?? ((t) => redact(t, undefined)))(e instanceof Error ? e.message : String(e)) };
+        }
         break;
       }
       messages.push({ role: 'assistant', text: r.text, calls: r.calls, raw: r.raw });
@@ -123,9 +149,21 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
         const out = t ? await runTool(t, ctx, c.input) : { text: `Error: there is no tool called ${c.name}.`, isError: true };
         results.push({ callId: c.id, ...capResult(out) });
         yield { type: 'tool', name: c.name, status: out.isError ? 'error' : 'done' };
+        if (out.isError) {
+          const k = callKey(c.name, c.input);
+          repeats = k === lastFailed ? repeats + 1 : 1;
+          lastFailed = k;
+        } else {
+          lastFailed = null;
+          repeats = 0;
+        }
         if (c.name === 'report_progress' && !out.isError) yield { type: 'progress' };
       }
       messages.push({ role: 'tool', results });
+      if (repeats >= STUCK_REPEATS) {
+        error = 'stuck';
+        break;
+      }
       // a later round that repeats a read (same tool, same arguments) replaces its older result, now stale
       replaceOlderReads(messages);
       if (signal.aborted) {
@@ -149,7 +187,7 @@ export async function* runReply(opts: ReplyOptions): AsyncIterable<ChatEvent> {
 
   const revisionAfter = store.project.revision;
   const mixed = edits.mixed();
-  if (error) yield { type: 'error', code: error };
+  if (error) yield { type: 'error', code: error, ...(error === 'failed' && details ? { details } : {}) };
   yield {
     type: 'done', replyId, revisionBefore, revisionAfter, changed: revisionAfter !== revisionBefore,
     ...(stopped ? { stopped: true as const } : {}), ...(mixed ? { mixed: true as const } : {}),

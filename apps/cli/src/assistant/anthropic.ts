@@ -6,7 +6,8 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { CHECK_TIMEOUT_MS, CLAUDE_EFFORT, CLAUDE_FALLBACK_BETA, CLAUDE_MODEL, ENDPOINTS, MAX_TOKENS } from './models.ts';
-import { PROVIDER_NAMES, ProviderError, type KeyStatus, type ProviderErrorCode } from './keys.ts';
+import { PROVIDER_NAMES, ProviderError, type ErrorDetails, type KeyStatus, type ProviderErrorCode } from './keys.ts';
+import { redact } from './redact.ts';
 import type { ChatMessage, Provider, ProviderOptions, StopReason, ToolCall, ToolOutcome, TurnRequest, TurnResult } from './providers.ts';
 import { abortReason, answeredCalls, inputSchema } from './wire.ts';
 
@@ -34,12 +35,24 @@ export function claudeError(e: unknown): ProviderErrorCode {
   const status = e.status ?? 0;
   // an error inside a stream has no status: its type says what it is
   if (NO_CREDIT.has(e.errorCode ?? '') || e instanceof Anthropic.PaymentRequiredError || e.type === 'billing_error') return 'no-credit';
-  if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError || e.type === 'authentication_error' || e.type === 'permission_error') return 'invalid';
+  // a 403 is the provider refusing this request (a VPN, a region), not her key: it stays hers
+  if (e instanceof Anthropic.PermissionDeniedError || status === 403 || e.type === 'permission_error') return 'blocked';
+  if (e instanceof Anthropic.AuthenticationError || e.type === 'authentication_error') return 'invalid';
   if (e instanceof Anthropic.RateLimitError || e.type === 'rate_limit_error') return 'rate-limited';
   // the provider's own trouble (a 529, a 5xx), not her connection
   if (status >= 500 || e.type === 'overloaded_error' || e.type === 'api_error') return 'overloaded';
   if (status === 408 || e.type === 'timeout_error') return 'offline';
   return 'failed';
+}
+
+/** What the page may show of a failed request: the status, the type and the message, redacted. */
+function claudeDetails(e: unknown, key: string | undefined): ErrorDetails {
+  const api = e instanceof Anthropic.APIError ? e : null;
+  return {
+    ...(api?.status ? { status: api.status } : {}),
+    ...(api?.type ? { type: redact(String(api.type), key) } : {}),
+    message: redact(e instanceof Error ? e.message : String(e), key),
+  };
 }
 
 /**
@@ -97,6 +110,7 @@ export function claudeProvider(opts: ProviderOptions): Provider {
   return {
     id: 'claude',
     name: PROVIDER_NAMES.claude,
+    redact: (text) => redact(text, opts.key),
 
     async turn(req: TurnRequest): Promise<TurnResult> {
       let message: Anthropic.Beta.Messages.BetaMessage;
@@ -123,7 +137,9 @@ export function claudeProvider(opts: ProviderOptions): Provider {
         message = await stream.finalMessage();
       } catch (e) {
         if (req.signal.aborted) throw abortReason(req.signal);
-        throw e instanceof ProviderError ? e : new ProviderError(claudeError(e));
+        if (e instanceof ProviderError) throw e;
+        const code = claudeError(e);
+        throw new ProviderError(code, code === 'failed' ? claudeDetails(e, opts.key) : undefined);
       }
 
       // the stop reason first: a reply cut off by the limit or a refusal runs no calls

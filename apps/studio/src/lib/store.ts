@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { audioEnvelopes, findClip, projectDuration, snapTime, type Analysis, type Clip, type Envelope, type Progress, type Project, type Transcript } from '@lynkmotion/core';
 import { assistant, type KeyStatus, type ProviderId } from './assistant.ts';
 import { deriveStage, type Stage } from './stage.ts';
-import { api, CHAT_ERRORS, connectEvents, type ActivityEntry, type ChatErrorCode, type ChatEvent, type ChatMessage, type ChatReply, type ChatSendResult, type ChatUndoResult, type ClientPresence, type ExportJob, type OpError, type ServerEvent } from './api.ts';
+import { api, CHAT_ERRORS, errorDetails, connectEvents, type ActivityEntry, type ChatErrorCode, type ChatEvent, type ChatMessage, type ChatReply, type ChatSendResult, type ChatUndoResult, type ClientPresence, type ExportJob, type OpError, type ServerEvent } from './api.ts';
 import { playhead } from './playhead.ts';
 
 export interface Activity { id: number; source: string; kind: string; revision: number; at: number }
@@ -380,7 +380,11 @@ function followReply(ev: ChatEvent) {
       next = { ...r, plan: true };
       break;
     case 'error':
-      next = { ...r, error: CHAT_ERRORS.includes(ev.code as ChatErrorCode) ? ev.code as ChatErrorCode : 'failed' };
+      {
+        const details = errorDetails(ev.details);
+        const { details: _old, ...rest } = r;
+        next = { ...rest, error: CHAT_ERRORS.includes(ev.code as ChatErrorCode) ? ev.code as ChatErrorCode : 'failed', ...(details ? { details } : {}) };
+      }
       break;
     case 'done': {
       const { pending: _p, ...rest } = r;

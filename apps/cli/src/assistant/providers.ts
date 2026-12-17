@@ -78,6 +78,11 @@ export interface Provider {
    * and with the signal's AbortError when it is aborted.
    */
   turn(req: TurnRequest): Promise<TurnResult>;
+  /**
+   * `text` without this provider's key and anything shaped like one (see redact.ts), for a log line or a
+   * message that carries a provider error. Optional: a scripted provider holds no key.
+   */
+  redact?(text: string): string;
   /** Whether the key works: one free request (the model's details), no tokens used. */
   check(): Promise<KeyStatus>;
 }

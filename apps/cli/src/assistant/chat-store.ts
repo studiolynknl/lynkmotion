@@ -15,6 +15,7 @@ import type { RenderHost } from '../actions.ts';
 import { isProviderId, type ProviderId } from './keys.ts';
 import { CHAT_ERROR_CODES, runReply, watchEdits, type ChatErrorCode, type ChatEvent } from './loop.ts';
 import type { Lang } from './prompt.ts';
+import { redact } from './redact.ts';
 import type { ChatMessage, Provider } from './providers.ts';
 
 export interface StoredUserMessage { role: 'user'; text: string; at: number }
@@ -208,7 +209,8 @@ export function createChat(opts: {
       }
     } catch (e) {
       // the loop itself failed (not the provider): the reply ends as failed
-      console.warn(`[lynk] the assistant's reply failed: ${(e as Error).message}`);
+      // the message can carry a provider's text, and so the key: through redact first
+      console.warn(`[lynk] the assistant's reply failed: ${(provider.redact ?? ((t: string) => redact(t, undefined)))((e as Error).message ?? String(e))}`);
       reply.error ??= 'failed';
       // the loop never reached its own end, where it stops the plan
       try {

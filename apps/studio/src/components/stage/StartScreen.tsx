@@ -137,7 +137,7 @@ export function StartScreen() {
   const [over, setOver] = useState(false);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
-  const [problem, setProblem] = useState<'busy' | 'tooLong' | 'failed' | 'rate-limited' | 'overloaded' | 'offline' | null>(null);
+  const [problem, setProblem] = useState<'busy' | 'tooLong' | 'failed' | 'rate-limited' | 'overloaded' | 'offline' | 'blocked' | null>(null);
   const [view, setView] = useAssistantView();
   const provider = view?.provider ?? 'claude';
   const name = s.settings.providers[provider].name;

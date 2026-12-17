@@ -4,7 +4,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import type { Progress } from '@lynkmotion/core';
 import { closeRenderers, ProjectStore, type ChangeEvent } from '@lynkmotion/engine';
@@ -409,6 +409,77 @@ describe('assistant loop', () => {
     expect(events.at(-2)).toEqual({ type: 'error', code: 'limit' });
     expect(events.at(-1)).toMatchObject({ type: 'done', changed: true });
     store.close();
+  });
+
+  describe('a reply that repeats a failing call', () => {
+    const bad = { ops: [{ op: 'clip.remove', clipId: 'bestaat_niet' }] };
+
+    it('stops with code stuck after exactly 3 runs of the same failing call, key order aside', async () => {
+      const store = await project();
+      // the same input, its keys in another order the second time: the same canonical call
+      const reordered = { ops: [{ clipId: 'bestaat_niet', op: 'clip.remove' }] };
+      const provider = scripted(() => tools(call('apply_ops', seq % 2 ? bad : reordered)));
+      const events = await collect(runReply({ store, provider, text: 'Probeer', signal: new AbortController().signal }));
+      expect(events.filter((e) => e.type === 'tool' && e.status === 'error')).toHaveLength(3);
+      expect(provider.requests).toHaveLength(3);
+      expect(events.at(-2)).toEqual({ type: 'error', code: 'stuck' });
+      store.close();
+    });
+
+    it('does not count a success, or a different failing call, in between', async () => {
+      const store = await project();
+      const good = { ops: [{ op: 'project.update', name: 'Goed' }] };
+      const other = { ops: [{ op: 'clip.remove', clipId: 'ander' }] };
+      const steps = [bad, bad, good, bad, bad, other, bad, bad, good];
+      const provider = scripted([...steps.map((input) => tools(call('apply_ops', input))), end('Klaar.')]);
+      const events = await collect(runReply({ store, provider, text: 'Probeer', signal: new AbortController().signal }));
+      expect(events.some((e) => e.type === 'error')).toBe(false);
+      expect(provider.requests).toHaveLength(10);
+      store.close();
+    });
+
+    it('sorts keys at every depth', async () => {
+      const store = await project();
+      const a = { ops: [{ op: 'clip.remove', clipId: 'x', extra: { b: 1, a: 2 } }] };
+      const b = { ops: [{ extra: { a: 2, b: 1 }, clipId: 'x', op: 'clip.remove' }] };
+      const provider = scripted([tools(call('apply_ops', a)), tools(call('apply_ops', b)), tools(call('apply_ops', a)), end('Nee.')]);
+      const events = await collect(runReply({ store, provider, text: 'Probeer', signal: new AbortController().signal }));
+      expect(events.at(-2)).toEqual({ type: 'error', code: 'stuck' });
+      store.close();
+    });
+  });
+
+  it('a failed request shows redacted details on the page, and neither the file nor the log has them', async () => {
+    const api = await startFakeApi();
+    const store = await project();
+    const key = 'sk-ant-api03-LEAKYKEY-0000-3f9a';
+    const logged: string[] = [];
+    const spies = (['log', 'error', 'warn', 'info', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation((...a: unknown[]) => void logged.push(a.map(String).join(' '))));
+    try {
+      api.queue(anthropicError(400, 'invalid_request_error', `bad input from ${key} via sk-ant-abc12345678`));
+      const events: ChatEvent[] = [];
+      const chat = createChat({
+        store, provider: () => createProvider('claude', { key, baseURL: api.url, maxRetries: 0 }), broadcast: (e) => events.push(e),
+      });
+      chat.send('Hoi');
+      await chat.idle();
+      const err = events.find((e) => e.type === 'error') as Extract<ChatEvent, { type: 'error' }>;
+      expect(err.code).toBe('failed');
+      expect(err.details).toMatchObject({ status: 400, type: 'invalid_request_error' });
+      for (const secret of [key, 'sk-ant-abc12345678']) {
+        expect(JSON.stringify(events)).not.toContain(secret);
+        expect(logged.join('\n')).not.toContain(secret);
+      }
+      const file = readFileSync(join(store.paths.cache, 'chat.json'), 'utf8');
+      expect(file).not.toContain('details');
+      expect(file).toContain('"error": "failed"');
+      expect(JSON.stringify(chat.messages())).not.toContain('details');
+      await chat.close();
+    } finally {
+      for (const sp of spies) sp.mockRestore();
+      await api.close();
+      store.close();
+    }
   });
 
   it('an invalid key mid-reply keeps the edits and reports invalid', async () => {

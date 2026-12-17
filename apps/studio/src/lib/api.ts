@@ -64,10 +64,25 @@ export interface StudioState {
   ui?: StudioUi;
 }
 
+/** What the server shows of a failed request (redacted there): the status and type when it has them, and the message. */
+export interface ErrorDetails { status?: number; type?: string; message: string }
+
+/** `details` of an error event, kept only when it has the shape; anything else is left out. */
+export function errorDetails(v: unknown): ErrorDetails | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const d = v as Record<string, unknown>;
+  if (typeof d.message !== 'string' || !d.message) return undefined;
+  return {
+    message: d.message,
+    ...(typeof d.status === 'number' ? { status: d.status } : {}),
+    ...(typeof d.type === 'string' && d.type ? { type: d.type } : {}),
+  };
+}
+
 /** Why a reply ended early (the server's ChatErrorCode): the key, the provider, a limit, a refusal, anything else. */
-export type ChatErrorCode = 'missing' | 'invalid' | 'no-credit' | 'rate-limited' | 'overloaded' | 'offline' | 'failed' | 'limit' | 'refusal';
+export type ChatErrorCode = 'missing' | 'invalid' | 'no-credit' | 'rate-limited' | 'overloaded' | 'offline' | 'blocked' | 'failed' | 'limit' | 'refusal' | 'stuck';
 /** Why a reply ended early; the CLI keeps the same list (CHAT_ERROR_CODES in apps/cli/src/assistant/loop.ts), a test holds them in step. */
-export const CHAT_ERRORS: readonly ChatErrorCode[] = ['missing', 'invalid', 'no-credit', 'rate-limited', 'overloaded', 'offline', 'failed', 'limit', 'refusal'];
+export const CHAT_ERRORS: readonly ChatErrorCode[] = ['missing', 'invalid', 'no-credit', 'rate-limited', 'overloaded', 'offline', 'blocked', 'failed', 'limit', 'refusal', 'stuck'];
 
 /**
  * One event of a reply of the in-app assistant (the server's ChatEvent). A reply runs until its `done`,
@@ -77,7 +92,7 @@ export type ChatEvent =
   | { type: 'text'; delta?: string }
   | { type: 'tool'; name?: string; status?: 'start' | 'done' | 'error' }
   | { type: 'progress' }
-  | { type: 'error'; code?: string }
+  | { type: 'error'; code?: string; details?: unknown }
   | { type: 'done'; replyId: string; revisionBefore?: number; revisionAfter?: number; changed?: boolean; stopped?: true; mixed?: true };
 
 export interface ChatUserMessage { role: 'user'; text: string; at: number }
@@ -94,6 +109,8 @@ export interface ChatReply {
   revisionAfter: number;
   changed: boolean;
   error?: ChatErrorCode;
+  /** Only while the reply that failed is live (never stored): what the provider said, already redacted by the server. */
+  details?: ErrorDetails;
   stopped?: boolean;
   /** Someone else edited while it ran: its undo would undo theirs too. */
   mixed?: boolean;

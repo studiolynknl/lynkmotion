@@ -43,7 +43,10 @@ function Reply({ reply, plan }: { reply: ChatReply; plan: Progress | null }) {
   );
 }
 
-/** Why the reply ended early, in her language; never the provider's own message. A key problem links to Settings. */
+/**
+ * Why the reply ended early, in her language. A failed one can show what the provider said behind a
+ * "Details" toggle: the server already redacted it, and only the live reply has it. A key problem links to Settings.
+ */
 function ReplyError({ reply, name }: { reply: ChatReply; name: string }) {
   const s = useStrings();
   const code = reply.error!;
@@ -52,13 +55,24 @@ function ReplyError({ reply, name }: { reply: ChatReply; name: string }) {
     dialog: 'settings', exportOpen: false,
     settingsReason: { kind: code === 'missing' ? 'needKey' : 'keyProblem', provider: reply.provider },
   });
+  const [open, setOpen] = useState(false);
+  const d = code === 'failed' ? reply.details : undefined;
+  const detailsId = `chat-details-${reply.replyId || 'live'}`;
   return (
     <div className="chat-error t-body-sm" data-testid="chat-error">
       <Icon name="alert" size={18} />
-      <p>
-        {s.chat.errors[code](name)}
-        {key && <> <button type="button" className="link-btn chat-error-link t-body-sm" onClick={openSettings}>{s.chat.openSettings}</button></>}
-      </p>
+      <div className="chat-error-body">
+        <p>
+          {s.chat.errors[code](name)}
+          {key && <> <button type="button" className="link-btn chat-error-link t-body-sm" onClick={openSettings}>{s.chat.openSettings}</button></>}
+          {d && <> <button type="button" className="link-btn chat-error-link t-body-sm" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls={detailsId} data-testid="chat-details-toggle">{s.chat.details}</button></>}
+        </p>
+        {d && open && (
+          <p className="chat-error-details t-caption" id={detailsId} data-testid="chat-details">
+            {[d.status, d.type].filter((x) => x !== undefined).join(' ')}{d.status !== undefined || d.type ? ': ' : ''}{d.message}
+          </p>
+        )}
+      </div>
     </div>
   );
 }

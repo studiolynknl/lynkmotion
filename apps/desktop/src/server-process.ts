@@ -8,6 +8,7 @@
 import { closeRenderers, ProjectStore } from '@lynkmotion/engine';
 import { startStudioServer, type StudioServer } from '@lynkmotion/cli/server';
 import { isProviderId, memoryKeyStore } from '@lynkmotion/cli/assistant/keys';
+import { redact } from '@lynkmotion/cli/assistant/redact';
 import { CONFIG_ENV, type FromServer, type ServerConfig, type ToServer } from './server-host.ts';
 
 /** Electron's parentPort in a utility process; Node's IPC channel under `fork`. */
@@ -20,8 +21,10 @@ const keys = memoryKeyStore();
 export const apiKeys = () => ({ claude: keys.key('claude'), chatgpt: keys.key('chatgpt') });
 
 // one failing request must not take the open project down (as when the server ran in main)
-process.on('uncaughtException', (e) => console.error(`uncaught: ${e.stack ?? e}`));
-process.on('unhandledRejection', (e) => console.error(`unhandled rejection: ${(e as Error)?.stack ?? e}`));
+// a stack can carry a provider's text, and so the key: logged through redact
+const safe = (v: unknown) => [keys.key('claude'), keys.key('chatgpt')].reduce<string>((t, k) => redact(t, k), String((v as Error)?.stack ?? v));
+process.on('uncaughtException', (e) => console.error(`uncaught: ${safe(e)}`));
+process.on('unhandledRejection', (e) => console.error(`unhandled rejection: ${safe(e)}`));
 
 let server: StudioServer | null = null;
 let stopping = false;
@@ -33,7 +36,7 @@ async function stop() {
     await server?.close();
     await closeRenderers();
   } catch (e) {
-    console.error(`stop: ${(e as Error).stack ?? e}`);
+    console.error(`stop: ${safe(e)}`);
   }
   process.exit(0);
 }

@@ -6,7 +6,8 @@
 import OpenAI from 'openai';
 import { toResponseInputItems } from 'openai/lib/responses/ResponseInputItems';
 import { CHATGPT_EFFORT, CHATGPT_MODEL, CHECK_TIMEOUT_MS, ENDPOINTS, MAX_TOKENS } from './models.ts';
-import { PROVIDER_NAMES, ProviderError, type KeyStatus, type ProviderErrorCode } from './keys.ts';
+import { PROVIDER_NAMES, ProviderError, type ErrorDetails, type KeyStatus, type ProviderErrorCode } from './keys.ts';
+import { redact } from './redact.ts';
 import type { ChatMessage, Provider, ProviderOptions, StopReason, ToolCall, ToolOutcome, TurnRequest, TurnResult } from './providers.ts';
 import { abortReason, answeredCalls, inputSchema } from './wire.ts';
 
@@ -25,12 +26,25 @@ export function chatgptError(e: unknown): ProviderErrorCode {
   if (!(e instanceof OpenAI.APIError)) return 'failed';
   const status = e.status ?? 0;
   if (NO_CREDIT.has(e.code ?? '') || e.type === 'insufficient_quota' || status === 402) return 'no-credit';
-  if (e instanceof OpenAI.AuthenticationError || e instanceof OpenAI.PermissionDeniedError) return 'invalid';
+  // a 403 is the provider refusing this request (a VPN, a region), not her key: it stays hers
+  if (e instanceof OpenAI.PermissionDeniedError || status === 403) return 'blocked';
+  if (e instanceof OpenAI.AuthenticationError) return 'invalid';
   if (e instanceof OpenAI.RateLimitError) return 'rate-limited';
   // the provider's own trouble (a 5xx), not her connection
   if (status >= 500) return 'overloaded';
   if (status === 408) return 'offline';
   return 'failed';
+}
+
+/** What the page may show of a failed request: the status, the type (or code) and the message, redacted. */
+function chatgptDetails(e: unknown, key: string | undefined): ErrorDetails {
+  const api = e instanceof OpenAI.APIError ? e : null;
+  const type = api?.type ?? api?.code;
+  return {
+    ...(api?.status ? { status: api.status } : {}),
+    ...(type ? { type: redact(String(type), key) } : {}),
+    message: redact(e instanceof Error ? e.message : String(e), key),
+  };
 }
 
 function toolOutput(r: ToolOutcome): InputItem {
@@ -92,6 +106,7 @@ export function chatgptProvider(opts: ProviderOptions): Provider {
   return {
     id: 'chatgpt',
     name: PROVIDER_NAMES.chatgpt,
+    redact: (text) => redact(text, opts.key),
 
     async turn(req: TurnRequest): Promise<TurnResult> {
       let res: OpenAI.Responses.Response;
@@ -108,9 +123,13 @@ export function chatgptProvider(opts: ProviderOptions): Provider {
         }, { signal: req.signal });
       } catch (e) {
         if (req.signal.aborted) throw abortReason(req.signal);
-        throw e instanceof ProviderError ? e : new ProviderError(chatgptError(e));
+        if (e instanceof ProviderError) throw e;
+        const code = chatgptError(e);
+        throw new ProviderError(code, code === 'failed' ? chatgptDetails(e, opts.key) : undefined);
       }
-      if (res.status === 'failed') throw new ProviderError('failed');
+      if (res.status === 'failed') {
+        throw new ProviderError('failed', { ...(res.error?.code ? { type: redact(res.error.code, opts.key) } : {}), message: redact(res.error?.message ?? 'The response failed.', opts.key) });
+      }
 
       // the stop first: a reply cut off by the limit or a refusal runs no calls
       const output = res.output;

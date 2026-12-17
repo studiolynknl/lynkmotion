@@ -23,14 +23,15 @@ export const PROVIDER_NAMES: Record<ProviderId, string> = { claude: 'Claude', ch
 export const isProviderId = (v: unknown): v is ProviderId => v === 'claude' || v === 'chatgpt';
 
 /** How a key does. The studio keeps the same list (apps/studio/src/lib/assistant.ts); a test holds them in step. */
-export const KEY_STATUSES = ['ok', 'missing', 'invalid', 'no-credit', 'rate-limited', 'overloaded', 'offline'] as const;
+export const KEY_STATUSES = ['ok', 'missing', 'invalid', 'no-credit', 'rate-limited', 'overloaded', 'offline', 'blocked'] as const;
 export type KeyStatus = typeof KEY_STATUSES[number];
 
 /**
  * A status that says nothing lasting about the key: no connection, a rate limit, or the provider
- * overloaded (a 529 or a 5xx). It is never kept; the next look asks the provider again.
+ * overloaded (a 529 or a 5xx), or the provider refusing this request (a 403: a VPN, a region). It is
+ * never kept, so it never replaces a status kept before; the next look asks the provider again.
  */
-export const passing = (status: KeyStatus) => status === 'offline' || status === 'rate-limited' || status === 'overloaded';
+export const passing = (status: KeyStatus) => status === 'offline' || status === 'rate-limited' || status === 'overloaded' || status === 'blocked';
 
 /**
  * Why a request to the provider failed. `failed`: the provider refused the request for another reason
@@ -38,13 +39,21 @@ export const passing = (status: KeyStatus) => status === 'offline' || status ===
  */
 export type ProviderErrorCode = Exclude<KeyStatus, 'ok'> | 'failed';
 
-/** A failed provider request, by its code only: the provider's own message never leaves the server. */
+/** What the page may show of a `failed` request: already redacted (see redact.ts), at most 300 characters of message. */
+export interface ErrorDetails { status?: number; type?: string; message: string }
+
+/**
+ * A failed provider request, by its code. Its own `message` is fixed text, never the provider's; only
+ * `details`, redacted and only for `failed`, carries something of it.
+ */
 export class ProviderError extends Error {
   readonly code: ProviderErrorCode;
-  constructor(code: ProviderErrorCode) {
+  readonly details?: ErrorDetails;
+  constructor(code: ProviderErrorCode, details?: ErrorDetails) {
     super(`The assistant's request failed: ${code}.`);
     this.name = 'ProviderError';
     this.code = code;
+    if (code === 'failed' && details) this.details = details;
   }
 }
 

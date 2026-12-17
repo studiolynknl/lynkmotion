@@ -11,8 +11,9 @@ import { z } from 'zod';
 import { ProjectStore } from '@lynkmotion/engine';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { createProvider, type ChatMessage, type Provider, type ToolDef } from '../src/assistant/providers.ts';
-import { fileKeyStore, KEY_STATUSES, keyHint, ProviderError, type ProviderId } from '../src/assistant/keys.ts';
+import { fileKeyStore, KEY_STATUSES, keyHint, passing, ProviderError, type ProviderId } from '../src/assistant/keys.ts';
 import { CHAT_ERROR_CODES } from '../src/assistant/loop.ts';
+import { redact } from '../src/assistant/redact.ts';
 import { CHAT_ERRORS } from '../../studio/src/lib/api.ts';
 import { KEY_STATUSES as STUDIO_STATUSES } from '../../studio/src/lib/assistant.ts';
 import { en } from '../../studio/src/strings/en.ts';
@@ -95,6 +96,60 @@ for (const id of ['claude', 'chatgpt'] as const) {
       }
       const offline = await make({ url: await closedPort() }).turn({ system: 'S', tools, messages: [{ role: 'user', text: 'Hoi' }], signal: signal() }).then(() => null, (e: unknown) => e);
       expect((offline as ProviderError).code).toBe('offline');
+    });
+
+    it('a 403 is blocked, not invalid: the key is kept and the status is not stored', async () => {
+      const api = await fake();
+      const forbidden: Reply = id === 'claude'
+        ? anthropicError(403, 'permission_error', 'Request not allowed')
+        : openaiError(403, 'invalid_request_error', 'Country, region, or territory not supported', 'unsupported_country_region_territory');
+      const p = make(api);
+      api.queue(forbidden);
+      expect(await p.check()).toBe('blocked');
+      api.queue(forbidden);
+      const err = await p.turn({ system: 'S', tools, messages: [{ role: 'user', text: 'Hoi' }], signal: signal() }).then(() => null, (e: unknown) => e);
+      expect((err as ProviderError).code).toBe('blocked');
+      // a refused sign-in stays invalid
+      api.queue(unauthorized[id](KEYS[id]));
+      expect(await p.check()).toBe('invalid');
+      expect(passing('blocked')).toBe(true);
+
+      const keys = fileKeyStore(tempDir(), {});
+      keys.setKey(id, KEYS[id]);
+      keys.setProvider(id);
+      const dir = tempDir();
+      (await ProjectStore.init(dir, { name: 'Geblokkeerd' })).close();
+      const srv = await startStudioServer({ dir, port: 0, assistant: { keys, endpoints: { [id]: api.url } } });
+      try {
+        const get = async (q = '') => (await (await fetch(`${srv.url}/api/assistant${q}`)).json()).status;
+        api.queue(unauthorized[id](KEYS[id]));
+        expect(await get()).toBe('invalid');
+        // a fresh look that is blocked does not overwrite the status kept before
+        api.queue(forbidden);
+        expect(await get('?fresh=1')).toBe('blocked');
+        expect(await get()).toBe('invalid');
+        expect(keys.key(id)).toBe(KEYS[id]);
+      } finally {
+        await srv.close();
+      }
+    });
+
+    it('a failed request carries redacted details: no key, no sk-… token', async () => {
+      const api = await fake();
+      const p = make(api);
+      const message = `bad request for ${KEYS[id]} and sk-ant-abc12345678, Authorization: Bearer abc.def-ghi`;
+      api.queue(id === 'claude' ? anthropicError(400, 'invalid_request_error', message) : openaiError(400, 'invalid_request_error', message, 'bad_thing'));
+      const err = await p.turn({ system: 'S', tools, messages: [{ role: 'user', text: 'Hoi' }], signal: signal() }).then(() => null, (e: unknown) => e) as ProviderError;
+      expect(err.code).toBe('failed');
+      expect(err.details).toMatchObject({ status: 400, type: 'invalid_request_error' });
+      const all = JSON.stringify(err.details) + err.message;
+      for (const secret of [KEYS[id], 'sk-ant-abc12345678', 'abc.def-ghi']) expect(all).not.toContain(secret);
+      expect(err.details!.message).toContain('•••');
+      expect(err.details!.message.length).toBeLessThanOrEqual(300);
+      // only a failed request has details
+      api.queue(rateLimited[id]);
+      const limited = await p.turn({ system: 'S', tools, messages: [{ role: 'user', text: 'Hoi' }], signal: signal() }).then(() => null, (e: unknown) => e) as ProviderError;
+      expect(limited.details).toBeUndefined();
     });
 
     it('an overloaded provider (529, 500, 502, 503) is overloaded, not offline, and is asked again next time', async () => {
@@ -550,7 +605,20 @@ describe('the error codes, in step in the three places that list them', () => {
       for (const status of KEY_STATUSES.filter((x) => x !== 'missing')) expect(typeof t.settings.keyStatus[status]).toBe('string');
     }
     expect(nl.chat.errors.overloaded('Claude')).toBe('Claude is even overbelast. Probeer het zo nog eens.');
+    expect(nl.chat.errors.blocked('Claude')).toBe('De aanbieder weigert dit verzoek, bijvoorbeeld door een VPN of een land waar de dienst niet beschikbaar is. Je sleutel is bewaard.');
+    expect(nl.chat.errors.stuck('Claude')).toBe('De AI bleef dezelfde stap proberen zonder resultaat en is gestopt.');
+    expect(nl.chat.details).toBe('Details');
+    expect(en.chat.details).toBe('Details');
     expect(en.chat.errors.overloaded('Claude')).toBe('Claude is overloaded right now. Try again in a moment.');
   });
 });
 
+describe('redact', () => {
+  it('hides the key, sk- tokens, bearer values and long tokens, and keeps at most 300 characters', () => {
+    const key = 'my-secret-key-value';
+    const out = redact(`k=${key} sk-ant-abc12345678 Bearer xyz.123 ${'A1b2'.repeat(10)} fine`, key);
+    expect(out).toBe('k=••• ••• ••• ••• fine');
+    expect(redact('woord '.repeat(100), undefined)).toHaveLength(300);
+    expect(redact('plain', undefined)).toBe('plain');
+  });
+});

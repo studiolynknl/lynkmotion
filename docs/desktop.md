@@ -229,3 +229,7 @@ Without signing secrets the workflow signs the Mac app ad hoc: it runs after the
 | `APPLE_TEAM_ID` | The team ID shown under Membership details at developer.apple.com |
 
 With the first two the app is signed with hardened runtime; with all five it is notarized as well, so it opens without any warning and installs its own updates. A Mac that has an ad hoc build installed does not update itself to a signed build: install the first signed version by hand.
+
+## Safety filters
+
+The providers' safety filters can refuse or flag transcripts on sensitive topics. When Claude or ChatGPT in the app declines such a video, the reply says so and your key is kept. The alternative is the MCP route: connect another AI app (Settings, AI-assistent) and let it edit the video from outside, under that app's own rules.

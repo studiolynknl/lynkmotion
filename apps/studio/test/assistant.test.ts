@@ -87,6 +87,7 @@ describe('Beginnen with a key that does not work now', () => {
       'rate-limited': { say: 'rate-limited' },
       overloaded: { say: 'overloaded' },
       offline: { say: 'offline' },
+      blocked: { say: 'blocked' },
     });
   });
 });

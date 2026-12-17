@@ -87,6 +87,17 @@ describe('store: the chat', () => {
     expect(r.pending).toBeUndefined();
   });
 
+  it('a failed reply keeps its redacted details for the Details toggle; an odd shape is dropped', async () => {
+    hello();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, replyId: 'r_8' }), { status: 202 })));
+    await useStudio.getState().sendChat('Hoi', 'nl');
+    onEvent({ type: 'chat', event: { type: 'error', code: 'failed', details: { status: 400, type: 'invalid_request_error', message: 'bad •••' } } });
+    expect((useStudio.getState().chat[1] as ChatReply).details).toEqual({ status: 400, type: 'invalid_request_error', message: 'bad •••' });
+    onEvent({ type: 'chat', event: { type: 'error', code: 'stuck', details: { message: 7 } } });
+    expect((useStudio.getState().chat[1] as ChatReply)).toMatchObject({ error: 'stuck' });
+    expect((useStudio.getState().chat[1] as ChatReply).details).toBeUndefined();
+  });
+
   it('a refused message leaves nothing in the chat', async () => {
     hello();
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: false, error: { code: 'BUSY' } }), { status: 409 })));

@@ -11,7 +11,8 @@
     "./current": "./src/current.ts",
     "./version": "./src/version.ts",
     "./assistant": "./src/assistant/providers.ts",
-    "./assistant/keys": "./src/assistant/keys.ts"
+    "./assistant/keys": "./src/assistant/keys.ts",
+    "./assistant/redact": "./src/assistant/redact.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",

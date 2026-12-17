@@ -2617,6 +2617,7 @@ describe('chat panel (e2e)', () => {
       ['rate-limited', anthropicError(429, 'rate_limit_error', 'Number of requests has exceeded your rate limit.'), 'De aanbieder krijgt nu te veel verzoeken. Wacht even en probeer het dan opnieuw.'],
       ['overloaded', anthropicError(500, 'api_error', 'Internal server error'), 'Claude is even overbelast. Probeer het zo nog eens.'],
       ['offline', anthropicError(408, 'timeout_error', 'Request timed out'), 'Geen verbinding met de aanbieder. Kijk of je internet werkt en probeer het opnieuw.'],
+      ['blocked', anthropicError(403, 'permission_error', 'Request not allowed'), 'De aanbieder weigert dit verzoek, bijvoorbeeld door een VPN of een land waar de dienst niet beschikbaar is. Je sleutel is bewaard.'],
       ['limit', said('msg_limit', 'Ik was bezig met', 'max_tokens'), 'Claude heeft de grens van één antwoord bereikt. Vraag Claude om verder te gaan.'],
       ['refusal', said('msg_refusal', '', 'refusal'), 'Claude wil hier niet aan meewerken. Probeer het anders te vragen.'],
       ['failed', anthropicError(400, 'invalid_request_error', 'model: claude-x not found'), 'Claude kon dit verzoek niet aannemen. Probeer het nog eens.'],
@@ -2642,6 +2643,12 @@ describe('chat panel (e2e)', () => {
       for (const raw of ['invalid x-api-key', 'credit balance', 'rate limit', 'Internal server error', 'timed out', 'not found', 'sk-ant']) expect(all).not.toContain(raw);
       // a wrong key links to Settings
       expect(await chat.locator('[data-testid=chat-reply]').nth(0).getByRole('button', { name: 'Naar Instellingen' }).count()).toBe(1);
+      // only the failed one has Details, closed until she opens them
+      expect(await chat.getByTestId('chat-details-toggle').count()).toBe(1);
+      expect(await chat.getByTestId('chat-details').count()).toBe(0);
+      await chat.getByTestId('chat-details-toggle').click();
+      expect(await chat.getByTestId('chat-details').textContent()).toContain('400 invalid_request_error: ');
+      expect(await chat.getByTestId('chat-details').textContent()).toContain('model: claude-x not found');
     } finally {
       await p.close();
       await cp.close();

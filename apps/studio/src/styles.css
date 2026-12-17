@@ -395,6 +395,8 @@ select option { background: var(--bg-200); color: var(--text); }
 .wave { position: absolute; left: 0; top: 50%; height: 20px; transform: translateY(-50%); }
 .clip.type-video .wave { top: auto; bottom: 0; height: 10px; transform: none; }
 .transition { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, var(--fill-strong), transparent); z-index: 1; }
+/* Scene cuts and beats: a faint 1 px line at the clip's top edge, never in the way of a click. */
+.mark-tick { position: absolute; top: 0; height: var(--space-2); width: 1px; background: var(--text); opacity: 0.25; z-index: 2; pointer-events: none; }
 .kf { position: absolute; bottom: 2px; color: var(--text); z-index: 2; pointer-events: none; }
 .clip .handle { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; z-index: 3; }
 .clip .handle.l { left: 0; }

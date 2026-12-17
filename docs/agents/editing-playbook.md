@@ -42,6 +42,8 @@ Use few words and large type: 70–110 px for titles on a 1080-wide canvas, 60�
 
 Keep music well under the voice: a volume around 0.1–0.2 on the music clip, with a short `fadeIn` and a longer `fadeOut`. Lock the music track before cutting silences so the music keeps playing under the cuts. The export normalises the final mix to −14 LUFS, so you do not need to boost anything.
 
+The context lists scene cuts under video clips and beats under music clips, in timeline seconds you can use directly. Cut on a scene cut or a beat and the edit feels intentional. Let the music dip under the voice with `clip.update` and `set: { "duckUnderSpeech": -12 }` (−6 is subtle, −18 is strong; it needs a transcript to hear the speech). `normalize: true` evens out a clip that is much louder or softer than the rest, and `denoise: true` removes steady background noise. When one of these is on, the context shows it under the clip, for example `duck −12 dB · even level`.
+
 ### Length and ending
 
 Say it and stop. Most talking-head clips work best between 15 and 60 seconds. End on the payoff or a single call to action (`callToAction` template) rather than a long outro. Check the platform's limit: `list_presets` describes each one.

@@ -122,6 +122,41 @@ function geometryDetails(project: Project, c: Clip): string {
 }
 
 
+/**
+ * Scene cuts or beats of a clip's media, on the timeline. Only marks strictly inside the visible source
+ * range count: one at `clip.in` is the clip's own start, which is already a cut.
+ */
+export function clipMarks(clip: Pick<Clip & { type: 'video' | 'audio' }, 'start' | 'in' | 'speed' | 'duration'>, analysis: Analysis | undefined, kind: 'scenes' | 'beats'): number[] {
+  const end = clip.in + clip.duration * clip.speed;
+  return (analysis?.[kind] ?? []).filter((t) => t > clip.in && t < end).map((t) => clip.start + (t - clip.in) / clip.speed);
+}
+
+const MAX_SCENES = 20;
+const MAX_BEATS = 64;
+
+/** `label: 1.20, 4.85, … (and 3 more)`, or nothing when there are no marks. */
+function marksLine(label: string, times: number[], max: number): string[] {
+  if (!times.length) return [];
+  const more = times.length > max ? `, … (and ${times.length - max} more)` : '';
+  return [`  - ${label}: ${times.slice(0, max).map(s2).join(', ')}${more}`];
+}
+
+/** The lines under a media clip: its scene cuts or beats, and the audio settings that are on. */
+function mediaClipLines(c: Clip, analysis: Record<string, Analysis>): string[] {
+  if (c.type !== 'video' && c.type !== 'audio') return [];
+  const a = analysis[c.mediaId];
+  const lines = c.type === 'video'
+    ? marksLine('scene cuts', clipMarks(c, a, 'scenes'), MAX_SCENES)
+    : marksLine(`beats${a?.bpm ? ` (${Math.round(a.bpm)} bpm)` : ''}`, clipMarks(c, a, 'beats'), MAX_BEATS);
+  const settings = [
+    (c.duckUnderSpeech ?? 0) < 0 && `duck −${Math.abs(c.duckUnderSpeech!)} dB`,
+    c.normalize && 'even level',
+    c.denoise && 'noise removal',
+  ].filter(Boolean);
+  if (settings.length) lines.push(`  - ${settings.join(' · ')}`);
+  return lines;
+}
+
 /** One line per scene segment: how many faces and where (source pixels). */
 function faceLines(a: Analysis): string[] {
   if (!a.faces) return [];
@@ -179,6 +214,7 @@ export function generateContext(
       const src = c.type === 'video' || c.type === 'audio' ? ` ← ${c.mediaId} ${s2(c.in)}–${s2(c.in + c.duration * c.speed)}` : 'mediaId' in c ? ` ← ${c.mediaId}` : '';
       const d = [clipDetails(c), geometryDetails(project, c)].filter(Boolean).join(' · ');
       L.push(`- ${c.id} ${c.type} ${s2(c.start)}–${s2(clipEnd(c))}${src}${d ? ` · ${d}` : ''}`);
+      L.push(...mediaClipLines(c, analysis));
     }
   });
 

@@ -1,8 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { clipEnd, findMedia, projectDuration, snapTime, toClock, toShortTime, toTimecode, type Clip, type Project, type Track } from '@lynkmotion/core';
+import { clipEnd, clipMarks, findMedia, projectDuration, snapTime, toClock, toShortTime, toTimecode, type Analysis, type Clip, type Project, type Track } from '@lynkmotion/core';
 import { api } from '../lib/api.ts';
 import { cssVar } from '../lib/cssVar.ts';
 import { playhead } from '../lib/playhead.ts';
+import { visibleTicks } from '../lib/ticks.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
 import { useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
@@ -112,13 +113,15 @@ function snapPoints(project: Project, exclude: string, time: number): number[] {
  * One clip on a lane. Memoized: it renders again only when its own props change (an edit, the zoom, its
  * selection or its own drag), never for the playhead.
  */
-const ClipView = memo(function ClipView({ project, track, clip, zoom, selected, drag, onPointerDown, ready }: {
+const ClipView = memo(function ClipView({ project, track, clip, zoom, selected, drag, onPointerDown, ready, analysis }: {
   project: Project; track: Track; clip: Clip; zoom: number; selected: boolean;
   /** The drag, only when it is this clip's. */
   drag: DragState | null;
   onPointerDown: (e: React.PointerEvent, kind: DragState['kind'], clip: Clip, track: Track) => void;
   /** Its media is analysed: the filmstrip and waveform can load. */
   ready: boolean;
+  /** The clip's media analysis: where its scene cuts (video) or beats (music) are. */
+  analysis?: Analysis;
 }) {
   const s = useStrings();
   let start = clip.start;
@@ -135,6 +138,10 @@ const ClipView = memo(function ClipView({ project, track, clip, zoom, selected, 
   const kfTimes = 'keyframes' in clip ? [...new Set(Object.values(clip.keyframes ?? {}).flatMap((k) => (k ?? []).map((x) => x.t)))] : [];
   const inPoint = 'in' in clip ? clip.in : 0;
   const speed = 'speed' in clip ? clip.speed : 1;
+  // Faint ticks at the top edge: scene cuts on video, beats on music; none when they would crowd each other.
+  const ticks = clip.type === 'video' || clip.type === 'audio'
+    ? visibleTicks(clipMarks(clip, analysis, clip.type === 'video' ? 'scenes' : 'beats'), zoom)
+    : [];
   return (
     <div
       className={`clip type-${clip.type} ${selected ? 'selected' : ''} ${hiddenHere ? 'ghost' : ''}`}
@@ -150,6 +157,7 @@ const ClipView = memo(function ClipView({ project, track, clip, zoom, selected, 
       {(clip.type === 'audio' || clip.type === 'video') && media && findMedia(project, media)?.probe.hasAudio && (
         <Waveform mediaId={media} inPoint={inPoint} speed={speed} duration={dur} width={width} ready={ready} />
       )}
+      {ticks.map((t) => <span key={t} className="mark-tick" style={{ left: (t - start) * zoom }} />)}
       {kfTimes.map((t) => <span key={t} className="kf" style={{ left: t * zoom - 4 }} title={s.timeline.keyframeAt(t.toFixed(2))}><Icon name="diamond" size={9} /></span>)}
       {!track.locked && <>
         <div className="handle l" onPointerDown={(e) => { e.stopPropagation(); onPointerDown(e, 'trim-l', clip, track); }} />
@@ -429,7 +437,7 @@ export function Timeline() {
                 onDrop={(e) => void onDropMedia(e, t)}>
                 {t.clips.map((c) => (
                   <ClipView key={c.id} project={project} track={t} clip={c} zoom={zoom} selected={selection.includes(c.id)} drag={drag?.clipId === c.id ? drag : null}
-                    onPointerDown={onClipPointerDown} ready={'mediaId' in c && !!analysis[c.mediaId]} />
+                    onPointerDown={onClipPointerDown} ready={'mediaId' in c && !!analysis[c.mediaId]} analysis={'mediaId' in c ? analysis[c.mediaId] : undefined} />
                 ))}
                 {drag?.kind === 'move' && drag.targetTrack === t.id && drag.trackId !== t.id && (() => {
                   const c = project.tracks.flatMap((x) => x.clips).find((x) => x.id === drag.clipId)!;

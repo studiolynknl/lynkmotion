@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coverage, generateContext, ProjectSchema, type Analysis, type Project } from '../src/index.ts';
+import { clipMarks, coverage, generateContext, ProjectSchema, type Analysis, type Project } from '../src/index.ts';
 
 function project(): Project {
   const v = (id: string, extra: Record<string, unknown>) => ({ id, type: 'video', mediaId: 'm_l', start: 0, duration: 4, ...extra });
@@ -101,5 +101,67 @@ describe('notes in the context', () => {
   });
   it('has no notes section without notes', () => {
     expect(withMarkers([{ id: 'mk_1', t: 1, label: 'beat' }])).not.toContain('Notes from the person');
+  });
+});
+
+describe('scene cuts, beats and audio settings in the context', () => {
+  const base = (clips: unknown[], extraTracks: unknown[] = []) => ProjectSchema.parse({
+    ...project(),
+    media: [
+      { id: 'm_l', kind: 'video', path: 'media/l.mp4', name: 'l.mp4', probe: { duration: 40, width: 1920, height: 1080, fps: 30, hasVideo: true } },
+      { id: 'm_a', kind: 'audio', path: 'media/a.mp3', name: 'a.mp3', probe: { duration: 60, hasAudio: true } },
+    ],
+    tracks: [{ id: 't_1', kind: 'visual', name: 'V', clips }, ...extraTracks],
+  });
+  const vid = (extra: Record<string, unknown> = {}) => ({ id: 'c_v', type: 'video', mediaId: 'm_l', start: 10, in: 2, speed: 2, duration: 5, ...extra });
+  const an = (extra: Record<string, unknown>): Analysis => ({ ...analysis(), mediaId: 'm_l', ...extra } as Analysis);
+  const ctx = (p: Project, a: Record<string, Analysis>) => generateContext(p, { analysis: a }, { catalogue: false });
+
+  it('maps scenes inside the source range to timeline time, leaving out the cut at clip.in', () => {
+    const out = ctx(base([vid()]), { m_l: an({ scenes: [2, 4, 8, 12, 30] }) });
+    expect(out).toContain('  - scene cuts: 11.00, 13.00');
+    expect(out).not.toContain('scene cuts: 10.00');
+    expect(out).not.toContain('13.00, 16');
+  });
+
+  it('lists at most 20 scene cuts and counts the rest', () => {
+    const scenes = Array.from({ length: 25 }, (_, i) => 2.1 + i * 0.3);
+    const out = ctx(base([vid({ duration: 20 })]), { m_l: an({ scenes }) });
+    const line = out.split('\n').find((l) => l.startsWith('  - scene cuts:'))!;
+    expect(line.split(',').length).toBe(21);
+    expect(line).toContain('… (and 5 more)');
+  });
+
+  it('lists beats with the bpm for an audio clip, at most 64', () => {
+    const beats = Array.from({ length: 100 }, (_, i) => i * 0.5);
+    const a = { ...an({ beats, bpm: 120, scenes: [] }), mediaId: 'm_a' } as Analysis;
+    const p = base([], [{ id: 't_2', kind: 'audio', name: 'M', clips: [{ id: 'c_a', type: 'audio', mediaId: 'm_a', start: 0, in: 0, duration: 40 }] }]);
+    const line = ctx(p, { m_a: a }).split('\n').find((l) => l.startsWith('  - beats'))!;
+    expect(line).toMatch(/^ {2}- beats \(120 bpm\): 0\.50, 1\.00, /);
+    expect(line).toContain('… (and 15 more)');
+  });
+
+  it('has no marks lines without marks', () => {
+    expect(ctx(base([vid()]), { m_l: an({ scenes: [] }) })).not.toContain('scene cuts:');
+  });
+
+  it('writes the audio settings only when one is on', () => {
+    const p = (extra: Record<string, unknown>) => ctx(base([vid(extra)]), {});
+    expect(p({})).not.toContain('noise removal');
+    expect(p({ duckUnderSpeech: null })).not.toContain('duck');
+    expect(p({ duckUnderSpeech: -12, normalize: true, denoise: true })).toContain('  - duck −12 dB · even level · noise removal');
+    expect(p({ normalize: true })).toContain('  - even level\n');
+  });
+});
+
+describe('clipMarks', () => {
+  const clip = { start: 10, in: 2, speed: 2, duration: 5 } as never;
+  const a = (o: Record<string, unknown>) => ({ scenes: [], ...o }) as unknown as Analysis;
+  it('keeps marks strictly inside the visible source range', () => {
+    expect(clipMarks(clip, a({ scenes: [2, 4, 8, 12] }), 'scenes')).toEqual([11, 13]);
+  });
+  it('is empty without analysis or beats', () => {
+    expect(clipMarks(clip, undefined, 'beats')).toEqual([]);
+    expect(clipMarks(clip, a({}), 'beats')).toEqual([]);
   });
 });

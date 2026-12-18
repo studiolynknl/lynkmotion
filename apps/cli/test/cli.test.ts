@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
+import { opsInputSource } from '../src/actions.ts';
 
 const BIN = resolve(import.meta.dirname, '..', 'bin', 'lynk.mjs');
 const pexec = promisify(execFile);
@@ -17,6 +18,16 @@ async function lynk(...args: string[]): Promise<{ code: number; stdout: string; 
     return { code: err.code, stdout: err.stdout, stderr: err.stderr };
   }
 }
+
+describe('lynk ops input', () => {
+  it('says usage instead of waiting on a terminal when no ops were given', () => {
+    expect(opsInputSource(undefined, undefined, true)).toBe('usage');
+    expect(opsInputSource(undefined, undefined, false)).toBe('stdin');
+    expect(opsInputSource('-', undefined, true)).toBe('stdin');
+    expect(opsInputSource('[]', undefined, true)).toBe('arg');
+    expect(opsInputSource(undefined, 'ops.json', true)).toBe('file');
+  });
+});
 
 describe('lynk CLI', () => {
   it('init → import → ops → context → undo → validate', async () => {

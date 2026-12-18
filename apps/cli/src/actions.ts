@@ -216,3 +216,14 @@ export function progressAction(
   }
   return store.setProgress({ steps, current: a.current, done: a.done ?? false, etaSeconds: a.etaSeconds }, source);
 }
+
+/**
+ * Where `lynk ops` reads its ops from. With no ops argument and no --file it reads stdin, which on a
+ * terminal would wait for typing that never ends: that case is "usage" instead.
+ */
+export function opsInputSource(opsArg: string | undefined, file: string | undefined, stdinIsTTY: boolean): 'file' | 'stdin' | 'arg' | 'usage' {
+  if (file) return 'file';
+  if (opsArg === '-') return 'stdin';
+  if (opsArg) return 'arg';
+  return stdinIsTTY ? 'usage' : 'stdin';
+}

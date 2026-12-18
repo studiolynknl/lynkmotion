@@ -5,7 +5,7 @@ import { Command, Option } from 'commander';
 import { parseTime, projectJsonSchema, referenceMarkdown, toTimecode } from '@lynkmotion/core';
 import { closeRenderers, ProjectStore, type ExportOptions, type QualityLevel } from '@lynkmotion/engine';
 import {
-  applyOpsAction, contextAction, cutoutAction, exportAction, formatOpError, frameAction, importAction,
+  applyOpsAction, contextAction, opsInputSource, cutoutAction, exportAction, formatOpError, frameAction, importAction,
   presetsAction, progressAction, providersAction, sheetAction, transcribeAction, validateAction, Workspace,
 } from './actions.ts';
 import { VERSION } from './version.ts';
@@ -130,7 +130,13 @@ program.command('ops')
   .option('--source <name>', 'who made the edit (shown in history)', 'cli')
   .option('--json', 'machine-readable output')
   .action(async (dir: string, opsArg: string | undefined, o) => {
-    const text = o.file ? await readFile(o.file, 'utf8') : opsArg === '-' || !opsArg ? await readStdin() : opsArg;
+    const from = opsInputSource(opsArg, o.file, !!process.stdin.isTTY);
+    if (from === 'usage') {
+      process.stderr.write(`Usage: lynk ops <dir> '<json array of ops>'\n       lynk ops <dir> --file ops.json\n       lynk ops <dir> - < ops.json\nNo ops given.\n`);
+      process.exitCode = 1;
+      return;
+    }
+    const text = from === 'file' ? await readFile(o.file, 'utf8') : from === 'stdin' ? await readStdin() : opsArg!;
     const store = await ws.open(dir);
     const r = await applyOpsAction(store, text, o.source);
     if (!r.ok) {

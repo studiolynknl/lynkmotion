@@ -135,3 +135,91 @@ export function clipGain(clip: MediaClip, env: Envelope | undefined, t: number):
   if (env) g *= 10 ** ((env.staticDb + dbAt(env.duck, t)) / 20);
   return Math.max(0, g);
 }
+
+/** A stretch of the timeline where nobody talks. `padStart`/`padEnd`: that edge borders sound inside a clip. */
+export interface SilentRange { start: number; end: number; padStart: boolean; padEnd: boolean }
+type SilenceData = { silences: Region[]; probe?: { hasAudio?: boolean } };
+
+const TINY = 1e-6;
+
+function mergeRegions(rs: Region[]): Region[] {
+  const out: Region[] = [];
+  for (const r of [...rs].sort((a, b) => a.start - b.start)) {
+    const last = out[out.length - 1];
+    if (last && r.start <= last.end + TINY) last.end = Math.max(last.end, r.end);
+    else out.push({ ...r });
+  }
+  return out;
+}
+
+/** `from` minus `cut`; both merged and sorted. */
+function subtractRegions(from: Region[], cut: Region[]): Region[] {
+  const out: Region[] = [];
+  for (const r of from) {
+    let s = r.start;
+    for (const c of cut) {
+      if (c.end <= s + TINY || c.start >= r.end - TINY) continue;
+      if (c.start > s + TINY) out.push({ start: s, end: c.start });
+      s = Math.max(s, c.end);
+    }
+    if (r.end - s > TINY) out.push({ start: s, end: r.end });
+  }
+  return out;
+}
+
+/**
+ * Where nobody talks ("niemand praat"): timeline ranges where every audible clip is silent.
+ * Audible: unmuted clip on an unmuted track, volume above 0, media with sound. Locked tracks
+ * (kept out of ripple edits, e.g. music locked before cutting) and music that ducks under speech
+ * do not count. A clip whose media has no analysis may be talking, so nothing under it is silent.
+ * `mediaIds` limits the ranges to silences of those media. Ranges shorter than `minDuration` are dropped.
+ */
+export function silentRanges(
+  project: Project,
+  analysis: Record<string, SilenceData | undefined>,
+  opts: { minDuration?: number; mediaIds?: string[] } = {},
+): SilentRange[] {
+  const locked = new Set(project.tracks.filter((t) => t.locked).flatMap((t) => t.clips.map((c) => c.id)));
+  const silent: Region[] = [];
+  const sound: Region[] = [];
+  const edges: number[] = [];
+  for (const c of audibleClips(project)) {
+    if (locked.has(c.id) || typeof c.duckUnderSpeech === 'number') continue;
+    const a = analysis[c.mediaId];
+    const media = project.media.find((m) => m.id === c.mediaId);
+    if (media?.probe.hasAudio === false || a?.probe?.hasAudio === false) continue;
+    const span = { start: c.start, end: clipEnd(c) };
+    if (!a) {
+      sound.push(span);
+      continue;
+    }
+    const srcEnd = c.in + c.duration * c.speed;
+    const own = mergeRegions(a.silences.flatMap((s) => {
+      const a0 = Math.max(s.start, c.in);
+      const b0 = Math.min(s.end, srcEnd);
+      return b0 - a0 > TINY ? [{ start: c.start + (a0 - c.in) / c.speed, end: c.start + (b0 - c.in) / c.speed }] : [];
+    }));
+    // a silence edge inside the clip borders its sound; edges at the clip's own ends do not
+    for (const r of own) for (const e of [r.start, r.end]) if (e > span.start + TINY && e < span.end - TINY) edges.push(e);
+    sound.push(...subtractRegions([span], own));
+    if (!opts.mediaIds || opts.mediaIds.includes(c.mediaId)) silent.push(...own);
+  }
+  const min = opts.minDuration ?? 0;
+  const bordersSound = (t: number) => edges.some((e) => Math.abs(e - t) <= TINY);
+  return subtractRegions(mergeRegions(silent), mergeRegions(sound))
+    .filter((r) => r.end - r.start >= min - TINY)
+    .map((r) => ({ ...r, padStart: bordersSound(r.start), padEnd: bordersSound(r.end) }));
+}
+
+/** Silent ranges (see silentRanges) for the context: rounded to milliseconds, no padding. */
+export function timelineSilences(
+  project: Project,
+  analysis: Record<string, SilenceData | undefined>,
+  minDuration = 0.4,
+): { start: number; end: number }[] {
+  return silentRanges(project, analysis, { minDuration }).map((r) => ({ start: round3(r.start), end: round3(r.end) }));
+}
+
+function round3(n: number) {
+  return Math.round(n * 1000) / 1000;
+}

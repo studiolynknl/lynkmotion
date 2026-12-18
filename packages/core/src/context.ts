@@ -2,7 +2,8 @@ import { ANIMATION_PRESETS, BUILTIN_SCENES, CAPTION_STYLE_PRESETS, FONT_FAMILIES
 import { clipEnd, projectDuration } from './project.ts';
 import { TEMPLATES } from './ops/templates.ts';
 import { toClock, toTimecode } from './time.ts';
-import { groupSentences, timelineSilences, timelineWords } from './transcript.ts';
+import { groupSentences, timelineWords } from './transcript.ts';
+import { timelineSilences } from './audio.ts';
 import type { Analysis, Clip, Project, Transcript } from './types.ts';
 import { clipBox, clipViewport, coverage } from './geometry.ts';
 import { faceSegments } from './faces.ts';

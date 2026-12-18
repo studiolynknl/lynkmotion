@@ -9,6 +9,7 @@ import { findUnknownKey, type UnknownKey } from '../schema/unknown-keys.ts';
 import { buildCaptionPages } from '../captions.ts';
 import { parseTime } from '../time.ts';
 import { timelineWords } from '../transcript.ts';
+import { silentRanges } from '../audio.ts';
 import type { Analysis, Clip, ImageClip, Keyframe, Project, Track, Transcript, VideoClip, VisualClip } from '../types.ts';
 import {
   carveRange, EPS, overlaps, shiftFrom, snap, snapClip, sortTrack, splitClip, splitTrackAt, trimLeft, trimRight,
@@ -670,35 +671,19 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
   },
 
   'timeline.removeSilences': (st, op) => {
-    const ranges: [number, number][] = [];
-    let analysed = 0;
-    for (const track of st.p.tracks) {
-      if (track.locked) continue;
-      for (const c of track.clips) {
-        if (c.type !== 'video' && c.type !== 'audio') continue;
-        if (op.mediaIds && !op.mediaIds.includes(c.mediaId)) continue;
-        const a = st.analysis[c.mediaId];
-        if (!a) continue;
-        analysed++;
-        const srcEnd = c.in + c.duration * c.speed;
-        for (const s of a.silences) {
-          if (s.end - s.start < op.minDuration) continue;
-          const a0 = Math.max(s.start, c.in);
-          const b0 = Math.min(s.end, srcEnd);
-          if (b0 - a0 <= EPS) continue;
-          // keep padding of air next to speech, but not at the clip boundaries
-          const ps = a0 > c.in + EPS ? op.padding : 0;
-          const pe = b0 < srcEnd - EPS ? op.padding : 0;
-          const ts = c.start + (a0 - c.in) / c.speed + ps;
-          const te = c.start + (b0 - c.in) / c.speed - pe;
-          if (te - ts > 1 / st.fps) ranges.push([snap(ts, st.fps), snap(te, st.fps)]);
-        }
-      }
-    }
+    const analysed = st.p.tracks.some((t) => !t.locked && t.clips.some((c) => (c.type === 'video' || c.type === 'audio')
+      && (!op.mediaIds || op.mediaIds.includes(c.mediaId)) && st.analysis[c.mediaId]));
     if (!analysed) fail('NOT_FOUND', 'No analysed media clips on the timeline.', 'Media is analysed on import (`lynk import`); re-run `lynk analyze <mediaId>` if analysis is missing.');
+    const ranges: [number, number][] = [];
+    for (const s of silentRanges(st.p, st.analysis, { minDuration: op.minDuration, mediaIds: op.mediaIds })) {
+      // keep padding of air next to speech, but not at the clip boundaries
+      const ts = s.start + (s.padStart ? op.padding : 0);
+      const te = s.end - (s.padEnd ? op.padding : 0);
+      if (te - ts > 1 / st.fps) ranges.push([snap(ts, st.fps), snap(te, st.fps)]);
+    }
     const merged = mergeRanges(ranges);
     for (let i = merged.length - 1; i >= 0; i--) removeRange(st, merged[i][0], merged[i][1], true, op.trackIds);
-    if (!merged.length) st.warnings.push('No silences long enough were found.');
+    if (!merged.length) st.warnings.push('No silences long enough were found where every audible clip is silent. Music that should not stop the cuts: set duckUnderSpeech on it or lock its track.');
   },
 
   'timeline.removeWords': (st, op) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyOps, parseTime, ProjectSchema, timelineWords, toTimecode, type Project } from '../src/index.ts';
+import { applyOps, parseTime, ProjectSchema, timelineSilences, timelineWords, toTimecode, type Project } from '../src/index.ts';
 import { fixtureProject, fixtureTranscript } from './fixtures.ts';
 
 function ok(project: Project, ops: unknown[], ctx = {}) {
@@ -195,5 +195,62 @@ describe('captions.generate on an explicit track (core-10)', () => {
   });
   it('does not warn on the default Captions track', () => {
     expect(ok(T(), [{ op: 'captions.generate' }], { transcripts: trs }).warnings).toEqual([]);
+  });
+});
+
+describe('timeline.removeSilences cuts only where nobody talks (core-2)', () => {
+  /** 20 s b-roll video (m_b) on V1 and a 20 s voice-over (m_vo) on A1; `extra` adds tracks. */
+  const P = (extra: unknown[] = []) => ProjectSchema.parse({
+    format: 'lynkmotion.project', version: 1, revision: 0, id: 'prj_s', name: 'S',
+    settings: { width: 1080, height: 1920, fps: 30 },
+    media: [
+      { id: 'm_b', kind: 'video', path: 'media/b.mp4', name: 'b.mp4', probe: { duration: 20, width: 1080, height: 1920, hasVideo: true, hasAudio: true } },
+      { id: 'm_vo', kind: 'audio', path: 'media/vo.wav', name: 'vo.wav', probe: { duration: 20, hasAudio: true } },
+      { id: 'm_music', kind: 'audio', path: 'media/music.mp3', name: 'music.mp3', probe: { duration: 60, hasAudio: true } },
+    ],
+    tracks: [
+      { id: 't_v', kind: 'visual', name: 'V1', clips: [{ id: 'c_b', type: 'video', mediaId: 'm_b', start: 0, duration: 20 }] },
+      { id: 't_a', kind: 'audio', name: 'A1', clips: [{ id: 'c_vo', type: 'audio', mediaId: 'm_vo', start: 0, duration: 20 }] },
+      ...extra,
+    ],
+  });
+  const an = (mediaId: string, silences: { start: number; end: number }[]) => ({
+    format: 'lynkmotion.analysis', version: 1, mediaId, probe: { duration: 60, hasVideo: false, hasAudio: true, rotation: 0 }, silences, scenes: [],
+  }) as any;
+  const total = (p: Project, trackId: string) => p.tracks.find((t) => t.id === trackId)!.clips.reduce((s, c) => s + c.duration, 0);
+
+  it('keeps an unanalysed voice-over under analysed silent b-roll', () => {
+    const analysis = { m_b: an('m_b', [{ start: 0, end: 20 }]) };
+    const r = ok(P(), [{ op: 'timeline.removeSilences' }], { analysis });
+    expect(total(r.project, 't_a')).toBeCloseTo(20, 5);
+    expect(total(r.project, 't_v')).toBeCloseTo(20, 5);
+    expect(timelineSilences(P(), analysis)).toEqual([]);
+  });
+
+  it('cuts only the overlap of two analysed clips\' silences', () => {
+    const analysis = { m_b: an('m_b', [{ start: 2, end: 8 }]), m_vo: an('m_vo', [{ start: 5, end: 12 }]) };
+    const r = ok(P(), [{ op: 'timeline.removeSilences', padding: 0 }], { analysis });
+    expect(total(r.project, 't_a')).toBeCloseTo(17, 5);
+    const vo = r.project.tracks.find((t) => t.id === 't_a')!.clips as any[];
+    expect(vo.map((c) => [c.start, c.in])).toEqual([[0, 0], [5, 8]]);
+    expect(timelineSilences(P(), analysis)).toEqual([{ start: 5, end: 8 }]);
+    // padding keeps air on the sides that border sound inside a clip
+    const padded = ok(P(), [{ op: 'timeline.removeSilences', padding: 0.1 }], { analysis });
+    expect(total(padded.project, 't_a')).toBeCloseTo(17.2, 5);
+  });
+
+  it('music that ducks under speech does not block cuts in the speech', () => {
+    const music = (duck: number | undefined) => ({ id: 't_m', kind: 'audio', name: 'Music', clips: [{ id: 'c_m', type: 'audio', mediaId: 'm_music', start: 0, duration: 20, duckUnderSpeech: duck }] });
+    const analysis = { m_b: an('m_b', [{ start: 0, end: 20 }]), m_vo: an('m_vo', [{ start: 4, end: 6 }]), m_music: an('m_music', []) };
+    const ducked = ok(P([music(-12)]), [{ op: 'timeline.removeSilences', padding: 0 }], { analysis });
+    expect(total(ducked.project, 't_a')).toBeCloseTo(18, 5);
+    // without ducking, the music is audible there and blocks the cut
+    const loud = ok(P([music(undefined)]), [{ op: 'timeline.removeSilences', padding: 0 }], { analysis });
+    expect(total(loud.project, 't_a')).toBeCloseTo(20, 5);
+    // a muted or locked music track does not block either
+    for (const t of [{ ...music(undefined), muted: true }, { ...music(undefined), locked: true }]) {
+      const r = ok(P([t]), [{ op: 'timeline.removeSilences', padding: 0 }], { analysis });
+      expect(total(r.project, 't_a')).toBeCloseTo(18, 5);
+    }
   });
 });

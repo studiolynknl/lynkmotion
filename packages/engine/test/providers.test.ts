@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ProjectStore, parseDeepgram, parseElevenLabs, parseOpenAI, parseSubtitles, parseTranscriptJson, parseWhisperCppJson,
   resolveProvider, resolveWhisperModel, toTranscript, transcribeMedia, whisperLocal, whisperLocalProvider, removeBgProvider,
+  cutoutLimits, cutoutMedia, transcribeLimits,
 } from '../src/index.ts';
 import { speechVideo, tempDir, testMedia } from './fixtures.ts';
 
@@ -187,3 +188,84 @@ describe('transcribeMedia', () => {
     for (let i = 1; i < t.words.length; i++) expect(t.words[i].start).toBeGreaterThanOrEqual(t.words[i - 1].start);
   });
 });
+
+describe('stopping transcription and cut-out', () => {
+  const saved = { bin: process.env.LYNK_WHISPER_BIN, model: process.env.LYNK_WHISPER_MODEL, key: process.env.REMOVEBG_API_KEY };
+  const defaults = { transcribe: { ...transcribeLimits }, cutout: { ...cutoutLimits } };
+  afterEach(() => {
+    for (const [name, v] of [['LYNK_WHISPER_BIN', saved.bin], ['LYNK_WHISPER_MODEL', saved.model], ['REMOVEBG_API_KEY', saved.key]] as const) {
+      if (v === undefined) delete process.env[name]; else process.env[name] = v;
+    }
+    Object.assign(transcribeLimits, defaults.transcribe);
+    Object.assign(cutoutLimits, defaults.cutout);
+    vi.unstubAllGlobals();
+  });
+
+  /** A whisper-cli that notes its pid and then runs for a minute. */
+  function slowWhisper(dir: string) {
+    const pidFile = join(dir, 'whisper.pid');
+    const bin = join(dir, 'whisper-cli');
+    writeFileSync(bin, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 60\n`);
+    chmodSync(bin, 0o755);
+    const model = join(dir, 'ggml-test.bin');
+    writeFileSync(model, '');
+    process.env.LYNK_WHISPER_BIN = bin;
+    process.env.LYNK_WHISPER_MODEL = model;
+    return pidFile;
+  }
+
+  /** `p` settled, or 'still running' after `ms`. */
+  const settledWithin = (p: Promise<unknown>, ms: number) => Promise.race([p.then(() => 'resolved', (e: Error) => e.message), new Promise((r) => setTimeout(() => r('still running'), ms))]);
+
+  it.runIf(process.platform === 'linux')('closing the project stops a running local transcription', async () => {
+    const dir = tempDir();
+    const pidFile = slowWhisper(dir);
+    const s = await ProjectStore.init(join(dir, 'p'), {});
+    const a = await s.importMedia(testMedia().talk, { analyze: false });
+    const running = transcribeMedia(s, a.id, { provider: 'whisper' });
+    await expect.poll(() => existsSync(pidFile), { timeout: 10_000 }).toBe(true);
+    const pid = Number(readFileSync(pidFile, 'utf8'));
+    await s.close();
+    expect(await settledWithin(running, 5_000)).toMatch(/closed/);
+    expect(alive(pid)).toBe(false);
+    expect(s.transcripts[a.id]).toBeUndefined();
+  });
+
+  it.runIf(process.platform === 'linux')('stops a transcription that runs past its time limit', async () => {
+    const dir = tempDir();
+    const pidFile = slowWhisper(dir);
+    Object.assign(transcribeLimits, { baseMs: 1_000, perSecondMs: 0 });
+    const s = await ProjectStore.init(join(dir, 'p'), {});
+    const a = await s.importMedia(testMedia().talk, { analyze: false });
+    expect(await settledWithin(transcribeMedia(s, a.id, { provider: 'whisper' }), 10_000)).toMatch(/did not finish within 1 s/);
+    expect(alive(Number(readFileSync(pidFile, 'utf8')))).toBe(false);
+    await s.close();
+  });
+
+  it('closing the project or a time limit stops a cut-out', async () => {
+    process.env.REMOVEBG_API_KEY = 'test-key';
+    // remove.bg never answers
+    vi.stubGlobal('fetch', (_url: string, init: RequestInit) => new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal!.reason))));
+    const s = await ProjectStore.init(tempDir(), {});
+    const logo = await s.importMedia(testMedia().logo, { analyze: false });
+    const cutting = cutoutMedia(s, logo.id, 'removebg');
+    await new Promise((r) => setTimeout(r, 200));
+    await s.close();
+    expect(await settledWithin(cutting, 5_000)).toMatch(/closed/);
+
+    cutoutLimits.ms = 500;
+    const s2 = await ProjectStore.init(tempDir(), {});
+    const logo2 = await s2.importMedia(testMedia().logo, { analyze: false });
+    expect(await settledWithin(cutoutMedia(s2, logo2.id, 'removebg'), 5_000)).toMatch(/did not finish within/);
+    await s2.close();
+  });
+});
+
+/** Whether process `pid` still runs (a zombie has ended). */
+function alive(pid: number): boolean {
+  try {
+    return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]?.[0] !== 'Z';
+  } catch {
+    return false;
+  }
+}

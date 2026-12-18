@@ -267,6 +267,8 @@ export class ProjectStore extends EventEmitter {
   get background() { return this.backgroundWork; }
   /** Aborted by close(): stops the analyses running in this store, FFmpeg processes and all. */
   private readonly closing = new AbortController();
+  /** Aborted when the project closes: work for it that runs for minutes (transcription, cut-out) stops then. */
+  get closeSignal(): AbortSignal { return this.closing.signal; }
   /** Analyses running now; close() waits for them (and so for their FFmpeg processes) to end. */
   private readonly runningAnalyses = new Set<Promise<unknown>>();
   /**

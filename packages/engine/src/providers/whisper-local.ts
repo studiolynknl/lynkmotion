@@ -25,7 +25,7 @@ const MODEL_NAME = /^(tiny|base|small|medium|large)[a-z0-9._-]*$/;
  * A whisper.cpp model as a file path. A path to an existing file is returned as is; a model name
  * (`base`, `base.en`, `small`, `large-v3-turbo`, …) is downloaded once into `dir` as ggml-<name>.bin.
  */
-export async function resolveWhisperModel(model: string, opts: { dir?: string; fetch?: typeof fetch } = {}): Promise<string> {
+export async function resolveWhisperModel(model: string, opts: { dir?: string; fetch?: typeof fetch; signal?: AbortSignal } = {}): Promise<string> {
   if (existsSync(model)) return model;
   if (!MODEL_NAME.test(model) || model.includes('..')) {
     throw new Error(`Unknown whisper model "${model}". Use a ggml model file or a name such as base, base.en, small or large-v3-turbo.`);
@@ -36,9 +36,9 @@ export async function resolveWhisperModel(model: string, opts: { dir?: string; f
   await mkdir(opts.dir, { recursive: true });
   const part = `${file}.${process.pid}.part`;
   try {
-    const res = await (opts.fetch ?? fetch)(`${MODEL_URL}ggml-${model}.bin`);
+    const res = await (opts.fetch ?? fetch)(`${MODEL_URL}ggml-${model}.bin`, { signal: opts.signal });
     if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-    await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), createWriteStream(part));
+    await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), createWriteStream(part), { signal: opts.signal });
     await rename(part, file);
   } catch (e) {
     await rm(part, { force: true });
@@ -75,9 +75,10 @@ export function whisperLocal(opts: { script?: string; python?: string } = {}): T
       const model = o.model ?? process.env.LYNK_WHISPER_MODEL ?? (o.language === 'en' ? 'base.en' : 'base');
       const bin = process.env.LYNK_WHISPER_BIN;
       if (bin) {
-        const modelFile = await resolveWhisperModel(model, { dir: process.env.LYNK_WHISPER_MODELS });
+        const modelFile = await resolveWhisperModel(model, { dir: process.env.LYNK_WHISPER_MODELS, signal: o.signal });
         const outBase = `${file}.whisper`;
-        const r = await run(bin, ['-m', modelFile, '-f', file, '-oj', '-of', outBase, '-ml', '1', '-sow', '-l', o.language ?? 'auto', '-np']);
+        // the signal (project closed, or the time limit) kills whisper-cli
+        const r = await run(bin, ['-m', modelFile, '-f', file, '-oj', '-of', outBase, '-ml', '1', '-sow', '-l', o.language ?? 'auto', '-np'], { signal: o.signal });
         if (r.code !== 0 || !existsSync(`${outBase}.json`)) throw new Error(`whisper-cli failed: ${r.stderr.trim().split('\n').pop()}`);
         const json = JSON.parse(await readFile(`${outBase}.json`, 'utf8'));
         await rm(`${outBase}.json`, { force: true });

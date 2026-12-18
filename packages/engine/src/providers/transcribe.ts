@@ -7,7 +7,7 @@ import { deepgramProvider } from './deepgram.ts';
 import { elevenlabsProvider } from './elevenlabs.ts';
 import { openaiProvider } from './openai.ts';
 import { parseSubtitles, parseTranscriptJson } from './subtitles.ts';
-import type { RawTranscript, TranscriptionProvider } from './types.ts';
+import { withTimeLimit, type RawTranscript, type TranscriptionProvider } from './types.ts';
 import { whisperLocalProvider } from './whisper-local.ts';
 
 export const TRANSCRIPTION_PROVIDERS: Record<string, TranscriptionProvider> = {
@@ -46,13 +46,25 @@ export function toTranscript(mediaId: string, raw: RawTranscript, provider: stri
 }
 
 /** Extract mono 16 kHz audio suited for speech APIs. */
-export async function extractSpeechAudio(input: string, outDir: string, format: 'wav' | 'mp3'): Promise<string> {
+export async function extractSpeechAudio(input: string, outDir: string, format: 'wav' | 'mp3', signal?: AbortSignal): Promise<string> {
   await mkdir(outDir, { recursive: true });
   const out = join(outDir, `speech-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.${format}`);
   const codec = format === 'wav' ? ['-c:a', 'pcm_s16le'] : ['-c:a', 'libmp3lame', '-b:a', '64k'];
-  await ffmpeg(['-y', '-i', input, '-vn', '-ac', '1', '-ar', '16000', ...codec, out]);
+  try {
+    await ffmpeg(['-y', '-i', input, '-vn', '-ac', '1', '-ar', '16000', ...codec, out], { signal });
+  } catch (e) {
+    await rm(out, { force: true });
+    throw e;
+  }
   return out;
 }
+
+/**
+ * How long a transcription may run before it is stopped: an hour (a model download included), plus
+ * 4 s per second of audio, about 4 times local whisper's large model on a slow CPU. Closing the
+ * project stops it sooner. Tests lower them.
+ */
+export const transcribeLimits = { baseMs: 60 * 60_000, perSecondMs: 4_000 };
 
 export interface TranscribeMediaOptions {
   provider?: string; language?: string; model?: string; from?: string;
@@ -79,12 +91,16 @@ export async function transcribeMedia(store: ProjectStore, mediaId: string, opts
   } else {
     if (!asset.probe.hasAudio) throw new Error(`Media ${mediaId} has no audio to transcribe.`);
     const provider = await resolveProvider(opts.provider);
-    const audio = await extractSpeechAudio(store.mediaPath(asset), store.paths.tmp, provider.name === 'whisper' ? 'wav' : 'mp3');
-    try {
-      raw = await provider.transcribe(audio, { language: opts.language, model: opts.model });
-    } finally {
-      await rm(audio, { force: true });
-    }
+    const limit = transcribeLimits.baseMs + (asset.probe.duration ?? 0) * transcribeLimits.perSecondMs;
+    // closing the project stops it (the API call, or whisper-cli and its CPU), and so does the time limit
+    raw = await withTimeLimit(store.closeSignal, limit, 'Transcription', async (signal) => {
+      const audio = await extractSpeechAudio(store.mediaPath(asset), store.paths.tmp, provider.name === 'whisper' ? 'wav' : 'mp3', signal);
+      try {
+        return await provider.transcribe(audio, { language: opts.language, model: opts.model, signal });
+      } finally {
+        await rm(audio, { force: true });
+      }
+    });
     providerName = provider.name;
   }
   if (opts.language) raw.language = opts.language;

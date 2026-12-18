@@ -5,7 +5,7 @@ import { dirname, extname, join } from 'node:path';
 import { frameAt, projectDuration, type Project } from '@lynkmotion/core';
 import type { Page } from 'playwright-core';
 import { cleanEvalError, closeRenderPage, renderPages, withRenderSession } from '../browser.ts';
-import { encoderFor, ffmpeg, FFMPEG, parseFfmpegTime, type H264Encoder } from '../ffmpeg.ts';
+import { encoderFor, ffmpeg, ffmpegAac, FFMPEG, parseFfmpegTime, type H264Encoder } from '../ffmpeg.ts';
 import { renameRetry } from '../fs-retry.ts';
 import type { RenderRoutes } from '../http/render-routes.ts';
 import type { ProjectStore } from '../store.ts';
@@ -315,7 +315,7 @@ export async function exportProject(
     }
     const list = join(tmp, 'frames.txt');
     await writeFile(list, chunks.map((c) => `file '${c.file.replace(/'/g, "'\\''")}'`).join('\n') + '\n');
-    const videoIn = ['-f', 'concat', '-safe', '0', '-i', list];
+    let videoIn = ['-f', 'concat', '-safe', '0', '-i', list];
 
     // 3. final encode (two-pass) or mux
     const audioIn = hasAudio ? ['-i', wav] : ['-f', 'lavfi', '-t', exactDuration.toFixed(6), '-i', 'anullsrc=r=48000:cl=stereo'];
@@ -326,26 +326,30 @@ export async function exportProject(
     };
     onProgress({ stage: 'encode', progress: 0 });
     // a cancel stops FFmpeg (its spawn gets the signal) and the export rejects with the signal's reason
-    const encodeRun = async (args: string[], onStderr: (chunk: string) => void) => {
+    const encodeRun = async (run: (args: string[], o: { onStderr?: (chunk: string) => void; signal?: AbortSignal }) => Promise<unknown>, args: string[], onStderr?: (chunk: string) => void) => {
       try {
-        await ffmpeg(args, { onStderr, signal: opts.signal });
+        await run(args, { onStderr, signal: opts.signal });
       } catch (e) {
         opts.signal?.throwIfAborted();
         throw e;
       }
     };
     if (twoPass) {
+      // the video only: the sound is encoded in the mux below, where the video is copied, so the process
+      // that encodes AAC always moves on while it works (see aacStallLimit)
       const common = ['-vf', BT709_FRAMES, ...videoEncoderArgs(s, 'libx264')];
       const log = join(tmp, 'x264pass');
-      await encodeRun(['-y', ...videoIn, ...common, '-b:v', `${s.targetVideoKbps}k`, '-pass', '1', '-passlogfile', log, '-an', '-f', 'null', '-'], onEnc(1, 2));
-      await encodeRun(['-y', ...videoIn, ...audioIn, '-map', '0:v:0', '-map', '1:a:0', ...common,
+      const video = join(tmp, 'video.mp4');
+      await encodeRun(ffmpeg, ['-y', ...videoIn, ...common, '-b:v', `${s.targetVideoKbps}k`, '-pass', '1', '-passlogfile', log, '-an', '-f', 'null', '-'], onEnc(1, 2));
+      await encodeRun(ffmpeg, ['-y', ...videoIn, ...common,
         '-b:v', `${s.targetVideoKbps}k`, '-maxrate', `${Math.round(s.targetVideoKbps! * 1.5)}k`, '-bufsize', `${s.targetVideoKbps! * 2}k`, '-pass', '2', '-passlogfile', log,
-        ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', partial], onEnc(2, 2));
-    } else {
-      // the chunks were encoded with the same settings: join them as they are
-      await encodeRun(['-y', ...videoIn, ...audioIn, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy',
-        ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', partial], onEnc(1, 1));
+        '-an', '-t', exactDuration.toFixed(6), video], onEnc(2, 2));
+      videoIn = ['-i', video];
     }
+    // the video as it is (the chunks, encoded with the same settings, or the second pass) and the sound
+    // encoded: FFmpeg 9.1's AAC encoder can stall, and ffmpegAac sees to it that the export ends all the same
+    await encodeRun(ffmpegAac, ['-y', ...videoIn, ...audioIn, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy',
+      ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', partial], twoPass ? undefined : onEnc(1, 1));
     opts.signal?.throwIfAborted();
     await renameRetry(partial, out);
     finished = true;

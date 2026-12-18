@@ -55,12 +55,21 @@ export async function waveformPeaks(file: string, perSecond = 100): Promise<numb
   return peaksOf(r.stdout, sampleRate, perSecond);
 }
 
+/**
+ * The proxy's sound uses the fast AAC coder: FFmpeg 9.1's default coder can stall forever on some
+ * audio, and the guard the export and noise removal have (ffmpegAac) cannot see it in the video pass,
+ * whose filmstrip output starts only at the end of the video, so FFmpeg reports no progress before
+ * then. The fast coder did not stall on any audio that stalled the others, and the proxy only plays in
+ * the studio's preview: the export reads the original media.
+ */
+const PROXY_AAC = ['-c:a', 'aac', '-aac_coder', 'fast', '-b:a', '128k'];
+
 export async function makeProxy(file: string, out: string) {
   await mkdir(dirname(out), { recursive: true });
   await ffmpeg(['-y', '-i', file, '-map', '0:v:0', '-map', '0:a:0?',
     '-vf', 'scale=w=960:h=960:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-g', '15', '-keyint_min', '15', '-sc_threshold', '0',
-    '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-movflags', '+faststart', out]);
+    ...PROXY_AAC, '-ar', '48000', '-movflags', '+faststart', out]);
 }
 
 export interface FilmstripMeta { interval: number; count: number; tileWidth: number; tileHeight: number }
@@ -204,7 +213,7 @@ async function videoPass(asset: MediaAsset, absPath: string, paths: CachePaths, 
   await ffmpegLines(['-nostats', '-y', '-i', absPath, '-filter_complex', graph.join(';'),
     '-map', '[proxyv]', '-map', '0:a:0?',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-g', '15', '-keyint_min', '15', '-sc_threshold', '0',
-    '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-movflags', '+faststart', paths.proxy,
+    ...PROXY_AAC, '-ar', '48000', '-movflags', '+faststart', paths.proxy,
     '-map', '[stripv]', '-frames:v', '1', '-q:v', '5', paths.filmstrip,
   ], (line) => { if (line.includes('pts_time:')) log.push(line); }, signal);
   let { heartbeat, scenes } = parseSceneLog(log);

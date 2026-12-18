@@ -1,9 +1,9 @@
 /** "Ruis weg": the cleaned audio file of a media, its store job and what a missing file does. */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { denoiseAudio, ProjectStore } from '../src/index.ts';
+import { aacStallLimit, denoiseAudio, type FfmpegRunner, ProjectStore } from '../src/index.ts';
 import { removeTempDirs, tempDir } from './fixtures.ts';
 
 afterAll(removeTempDirs);
@@ -32,6 +32,34 @@ describe('denoiseAudio', () => {
     expect(existsSync(out)).toBe(true);
     expect(readdirSync(join(dir, 'out'))).toEqual(['clean.m4a']);
     expect(noiseFloor(src) - noiseFloor(out)).toBeGreaterThanOrEqual(6);
+  });
+});
+
+describe('denoiseAudio with an AAC encoder that stalls', () => {
+  it('stops an encode whose output stands still and encodes again with the fast coder', async () => {
+    // FFmpeg 9.1's AAC encoder can loop forever on a frame, reporting the same progress all the while
+    const runs: string[][] = [];
+    const run: FfmpegRunner = (args, opts = {}) => new Promise((resolve, reject) => {
+      runs.push(args);
+      const out = args.at(-1)!;
+      if (runs.length === 2) {
+        writeFileSync(out, 'cleaned');
+        return resolve(undefined);
+      }
+      const timer = setInterval(() => opts.onStdout?.(Buffer.from('frame=0\ntotal_size=48\nout_time_us=234667\nprogress=continue\n')), 2);
+      opts.signal?.addEventListener('abort', () => { clearInterval(timer); reject(opts.signal!.reason); }, { once: true });
+    });
+    const limit = aacStallLimit.reports;
+    aacStallLimit.reports = 4;
+    try {
+      const out = join(tempDir(), 'clean.m4a');
+      await denoiseAudio('voice.wav', out, undefined, run);
+      expect(runs).toHaveLength(2);
+      expect(runs[1].join(' ')).toContain('-c:a aac -aac_coder fast -b:a 192k');
+      expect(readFileSync(out, 'utf8')).toBe('cleaned');
+    } finally {
+      aacStallLimit.reports = limit;
+    }
   });
 });
 

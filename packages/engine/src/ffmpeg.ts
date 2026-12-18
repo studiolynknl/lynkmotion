@@ -6,11 +6,11 @@ export const FFPROBE = process.env.LYNK_FFPROBE || 'ffprobe';
 export interface RunResult { code: number; stdout: Buffer; stderr: string }
 
 /**
- * Run a binary, collecting stdout (binary) and stderr (text). Rejects on spawn failure, and when
- * `signal` aborts: the process is killed and the promise rejects once it has exited, so a caller that
- * awaits it knows the process is gone.
+ * Run a binary, collecting stdout (binary) and stderr (text), and passing each on as it comes to
+ * `onStdout` and `onStderr`. Rejects on spawn failure, and when `signal` aborts: the process is
+ * killed and the promise rejects once it has exited, so a caller that awaits it knows the process is gone.
  */
-export function run(bin: string, args: string[], opts: { input?: Buffer; onStderr?: (chunk: string) => void; signal?: AbortSignal } = {}): Promise<RunResult> {
+export function run(bin: string, args: string[], opts: { input?: Buffer; onStdout?: (chunk: Buffer) => void; onStderr?: (chunk: string) => void; signal?: AbortSignal } = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     if (opts.signal?.aborted) return reject(abortError(opts.signal));
     const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -22,7 +22,10 @@ export function run(bin: string, args: string[], opts: { input?: Buffer; onStder
     opts.signal?.addEventListener('abort', onAbort, { once: true });
     const out: Buffer[] = [];
     let err = '';
-    child.stdout.on('data', (d: Buffer) => out.push(d));
+    child.stdout.on('data', (d: Buffer) => {
+      out.push(d);
+      opts.onStdout?.(d);
+    });
     child.stderr.on('data', (d: Buffer) => {
       const s = d.toString();
       err += s;
@@ -112,5 +115,87 @@ export async function encoderFor(platform: NodeJS.Platform = process.platform, e
     return /^\s*V\S*\s+h264_videotoolbox\s/m.test(await encoders()) ? 'h264_videotoolbox' : 'libx264';
   } catch {
     return 'libx264';
+  }
+}
+
+/** An FFmpeg run: `ffmpeg`, or a test's own to see what a failing or stalling FFmpeg does. */
+export type FfmpegRunner = (args: string[], opts?: { signal?: AbortSignal; onStdout?: (chunk: Buffer) => void; onStderr?: (chunk: string) => void }) => Promise<unknown>;
+
+/**
+ * How many progress reports in a row an AAC encode may send without its output moving on: 120, a
+ * minute at FFmpeg's one report per half second. FFmpeg 9.1's AAC encoder can loop forever on a
+ * single frame: it encodes a frame that is over the size limit again with less quality, and once the
+ * quality is at its floor it does so forever, while FFmpeg keeps reporting the same output. A working
+ * encode moves on in every report: the processes this watches encode only sound, with any video
+ * copied, so even a slow machine writes something every fraction of a second. A minute also covers a
+ * busy machine or a network drive that hangs a while, and costs a stalled export only that minute.
+ * Counted in reports rather than seconds, so a computer that sleeps, or a pause without reports (the
+ * index written at the end), does not count. Tests lower it.
+ */
+export const aacStallLimit = { reports: 120 };
+
+/** An AAC encode stopped because its output stopped moving. */
+class AacStall extends Error {}
+
+/**
+ * Run an FFmpeg command that encodes AAC (`-c:a aac`), and make sure it ends: an encode whose output
+ * stops moving for `aacStallLimit` is killed and run once more with the fast coder, which did not
+ * stall on any audio that stalled the default coder. The first run keeps the default, the better
+ * coder. A cancel through `signal` stops it as `ffmpeg` does, without a second run. FFmpeg writes its
+ * progress to stdout, so the command must write its output to a file.
+ */
+export async function ffmpegAac(args: string[], opts: { signal?: AbortSignal; onStderr?: (chunk: string) => void } = {}, runner: FfmpegRunner = ffmpeg): Promise<void> {
+  try {
+    return await untilStalled(args, opts, runner);
+  } catch (e) {
+    if (!(e instanceof AacStall)) throw e;
+  }
+  const seconds = Math.round(aacStallLimit.reports / 2);
+  console.warn(`[lynk] FFmpeg's AAC encoder made no progress for ${seconds} s; encoding again with -aac_coder fast`);
+  const fast = args.flatMap((a, i) => (a === 'aac' && args[i - 1] === '-c:a' ? [a, '-aac_coder', 'fast'] : [a]));
+  try {
+    return await untilStalled(fast, opts, runner);
+  } catch (e) {
+    if (!(e instanceof AacStall)) throw e;
+    throw new Error(`FFmpeg's AAC encoder made no progress for ${seconds} s, also with -aac_coder fast. Try another FFmpeg build (LYNK_FFMPEG).`);
+  }
+}
+
+/** One run of `ffmpegAac`: rejects with AacStall when the output stands still for `aacStallLimit` reports. */
+async function untilStalled(args: string[], opts: { signal?: AbortSignal; onStderr?: (chunk: string) => void }, runner: FfmpegRunner): Promise<void> {
+  const stop = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, stop.signal]) : stop.signal;
+  // a report is a block of key=value lines that ends with progress=continue (or =end, the last)
+  let rest = '';
+  let report: Record<string, string> = {};
+  let last = '';
+  let same = 0;
+  const onStdout = (chunk: Buffer) => {
+    const lines = (rest + chunk.toString()).split(/\r?\n/);
+    rest = lines.pop() ?? '';
+    for (const line of lines) {
+      const at = line.indexOf('=');
+      if (at < 0) continue;
+      const key = line.slice(0, at);
+      if (key !== 'progress') {
+        report[key] = line.slice(at + 1);
+        continue;
+      }
+      // the output moves on when frames, bytes or time do: a mux waiting on its video still grows
+      const now = `${report.frame} ${report.total_size} ${report.out_time_us}`;
+      report = {};
+      if (now !== last) {
+        last = now;
+        same = 0;
+      } else if (line === 'progress=continue' && ++same >= aacStallLimit.reports && !stop.signal.aborted) {
+        stop.abort(new AacStall('stalled'));
+      }
+    }
+  };
+  try {
+    await runner(['-progress', 'pipe:1', ...args], { signal, onStdout, onStderr: opts.onStderr });
+  } catch (e) {
+    if (stop.signal.aborted && !opts.signal?.aborted) throw new AacStall('stalled');
+    throw e;
   }
 }

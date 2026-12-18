@@ -3,10 +3,10 @@ import { readdirSync, readFileSync, statSync, writeFileSync, mkdirSync, rmSync }
 import { isAbsolute, join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  audibleClips, closeRenderers, decoderStats, encoderFor, exportProject, ffmpegWithGraphFile, getBrowser, getRenderSession, mixAudio, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderLimits, renderStill, resolveExportSettings, videoEncoderArgs, volumeExpr,
+  aacStallLimit, audibleClips, closeRenderers, decoderStats, encoderFor, exportProject, ffmpegWithGraphFile, getBrowser, getRenderSession, mixAudio, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderLimits, renderStill, resolveExportSettings, videoEncoderArgs, volumeExpr,
 } from '../src/index.ts';
 import { audioEnvelopes, dbAt, duckBreakpoints } from '@lynkmotion/core';
-import { chromiumUnder, codedFrame, frameCodedVideo, rotatedVfrVideo, running, tempDir, testMedia } from './fixtures.ts';
+import { chromiumUnder, clickTrack, codedFrame, frameCodedVideo, rotatedVfrVideo, running, tempDir, testMedia } from './fixtures.ts';
 
 function ffprobe(file: string) {
   return JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]).toString()) as {
@@ -520,6 +520,43 @@ describe('render sources', () => {
   });
 });
 
+
+describe('export with an AAC encoder that stalls', () => {
+  it('encodes the sound again with the fast coder, and finishes', async () => {
+    // FFmpeg 9.1's AAC encoder can loop forever on one frame while FFmpeg keeps reporting progress that
+    // does not move. The first sound encode of this export is such an FFmpeg; the second is the real one.
+    const { spawn: realSpawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    const stuck = "setInterval(() => process.stdout.write('frame=0\\ntotal_size=48\\nout_time_us=234667\\nprogress=continue\\n'), 20)";
+    const encodes: string[][] = [];
+    vi.mocked(spawn).mockImplementation(((cmd: string, args: string[], opts: object) => {
+      if (args.includes('aac')) {
+        encodes.push(args);
+        if (encodes.length === 1) return realSpawn(process.execPath, ['-e', stuck], opts);
+      }
+      return realSpawn(cmd, args, opts);
+    }) as typeof spawn);
+    const limit = aacStallLimit.reports;
+    aacStallLimit.reports = 4;
+    try {
+      const dir = tempDir();
+      const clicks = join(dir, 'clicks.wav');
+      writeFileSync(clicks, clickTrack(48000, 12, 0.25, 0.5));
+      const s = await ProjectStore.init(join(dir, 'p'), { width: 160, height: 120 });
+      const m = await s.importMedia(clicks, { analyze: false });
+      await s.apply([{ op: 'clip.add', trackId: s.project.tracks[2].id, clip: { type: 'audio', mediaId: m.id, start: 0, duration: 12 } }], { source: 'test' });
+      const r = await exportProject(s, { preset: 'custom', workers: 1 });
+      expect(encodes).toHaveLength(2);
+      expect(encodes[1].join(' ')).toContain('-c:a aac -aac_coder fast');
+      const audio = ffprobe(r.file).streams.find((x) => x.codec_type === 'audio');
+      expect(audio?.codec_name).toBe('aac');
+      expect(Number(ffprobe(r.file).format.duration)).toBeCloseTo(12, 1);
+      await s.close();
+    } finally {
+      aacStallLimit.reports = limit;
+      vi.mocked(spawn).mockImplementation(realSpawn);
+    }
+  });
+});
 
 describe('export with noise removal', () => {
   async function denoiseProject(runner?: (args: string[]) => Promise<unknown>) {

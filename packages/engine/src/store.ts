@@ -14,8 +14,8 @@ import { analyzeMedia, beatsOf } from './analysis.ts';
 import { closeRenderSession } from './browser.ts';
 import { detectFaces, facesWaitMs, proxyReadsDone } from './faces.ts';
 import { probe } from './probe.ts';
-import { ffmpeg } from './ffmpeg.ts';
-import { denoiseAudio, type FfmpegRunner } from './denoise.ts';
+import { ffmpeg, type FfmpegRunner } from './ffmpeg.ts';
+import { denoiseAudio } from './denoise.ts';
 import { mediaAbsPath, projectPaths, type ProjectPaths } from './paths.ts';
 import type { RenderRoutes } from './http/render-routes.ts';
 

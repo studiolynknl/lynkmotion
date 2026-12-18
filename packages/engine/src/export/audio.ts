@@ -46,10 +46,11 @@ const ENVELOPE_FRAME = 480;
 
 /**
  * `terms` summed as a balanced tree, `(a+b)+(c+d)`. FFmpeg's expression parser (libavutil/eval.c) has two
- * limits. Every version refuses more than 100 nested brackets and function arguments (its stack guard).
- * FFmpeg 9.1 also refuses a parse tree deeper than 100 levels (MAX_DEPTH), where each operator and function
- * call adds a level and `a+b+c` chains to the left; a flat sum of 100 terms would be too deep. The tree adds
- * about log2(terms) to both: a filter of 200 breakpoints is 15 levels deep, with 12 nested brackets.
+ * limits. Every version refuses 100 or more nested brackets and function arguments, as the whole expression
+ * takes one of its 100 levels (its stack guard). FFmpeg 9.1 also refuses a parse tree deeper than 100
+ * levels (MAX_DEPTH), where each operator and function call adds a level and `a+b+c` chains to the left;
+ * a flat sum of 100 terms would be too deep. The tree adds about log2(terms) to both: a filter of 200
+ * breakpoints is 15 levels deep, with 12 nested brackets.
  */
 function balancedSum(terms: string[]): string {
   if (terms.length === 1) return terms[0];

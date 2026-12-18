@@ -38,8 +38,22 @@ export function audibleClips(project: Project, store: Pick<ProjectStore, 'mediaP
   return out;
 }
 
-/** Breakpoints per volume filter: the expression nests one `if` per segment, keeps each expression short. */
+/** Breakpoints per volume filter: keeps each expression short. */
 const BREAKPOINTS_PER_FILTER = 200;
+
+/**
+ * `terms` summed as a balanced tree, `(a+b)+(c+d)`. FFmpeg's expression parser (libavutil/eval.c) has two
+ * limits. Every version refuses more than 100 nested brackets and function arguments (its stack guard).
+ * FFmpeg 9.1 also refuses a parse tree deeper than 100 levels (MAX_DEPTH), where each operator and function
+ * call adds a level and `a+b+c` chains to the left; a flat sum of 100 terms would be too deep. The tree keeps
+ * both at about log2(terms): for 200 terms, 8 levels of sums and 8 of brackets.
+ */
+function balancedSum(terms: string[]): string {
+  if (terms.length === 1) return terms[0];
+  const half = Math.ceil(terms.length / 2);
+  const side = (xs: string[]) => (xs.length === 1 ? xs[0] : `(${balancedSum(xs)})`);
+  return `${side(terms.slice(0, half))}+${side(terms.slice(half))}`;
+}
 
 /**
  * FFmpeg volume filter(s) for a clip's envelope, in the clip's own time: `t` = 0 is timeline time
@@ -58,8 +72,8 @@ export function volumeExpr(staticDb: number, bp: Breakpoints, clipStart: number)
     for (let i = 0; i < pts.length - 1; i += BREAKPOINTS_PER_FILTER - 1) windows.push(pts.slice(i, i + BREAKPOINTS_PER_FILTER));
     if (!windows.length) windows.push(pts);
     windows.forEach((w, k) => {
-      // dB at t as a flat sum of one term per segment (each is 0 outside its [a,b)), plus the end values
-      // before the first and after the last point. Flat, because FFmpeg's parser caps nesting at about 50 levels.
+      // dB at t as a sum of one term per segment (each is 0 outside its [a,b)), plus the end values
+      // before the first and after the last point. A sum, not nested ifs, and balanced: see balancedSum.
       const terms: string[] = [];
       if (k === 0) terms.push(`lt(t,${n(w[0].t)})*${n(w[0].db)}`);
       for (let i = 0; i < w.length - 1; i++) {
@@ -67,7 +81,7 @@ export function volumeExpr(staticDb: number, bp: Breakpoints, clipStart: number)
         terms.push(`gte(t,${n(a.t)})*lt(t,${n(b.t)})*(${n(a.db)}+${n(b.db - a.db)}*(t-${n(a.t)})/${n(b.t - a.t)})`);
       }
       if (k === windows.length - 1) terms.push(`gte(t,${n(w[w.length - 1].t)})*${n(w[w.length - 1].db)}`);
-      const expr = terms.join('+');
+      const expr = balancedSum(terms);
       const from = k === 0 ? '' : `gte(t,${n(w[0].t)})`;
       const to = k === windows.length - 1 ? '' : `lt(t,${n(w[w.length - 1].t)})`;
       const enable = from && to ? `${from}*${to}` : from || to;

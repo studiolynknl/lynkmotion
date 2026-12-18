@@ -618,7 +618,91 @@ function rmsPer100ms(file: string, filter = 'anull'): number[] {
   return [...r.matchAll(/RMS_level=(-?[\d.]+|-inf)/g)].map((m) => (m[1] === '-inf' ? -120 : Number(m[1])));
 }
 
+/**
+ * How deep FFmpeg's expression parser (libavutil/eval.c) builds the tree for `expr`, and how deeply its
+ * parse_expr calls nest. eval.c's rules: a number or constant is depth 0; `+ - * / ^` make a node one deeper
+ * than its deeper operand, chained left to right (`a+b+c` is `(a+b)+c`); a function call is one deeper than
+ * its deepest argument; brackets add no depth. FFmpeg 9.1 refuses a node deeper than 100 (MAX_DEPTH). Every
+ * bracket and every function argument is one more nested parse_expr, and every version refuses more
+ * than 100 of those, the whole expression included (stack_index starts at 100).
+ */
+function exprDepth(expr: string): { depth: number; nesting: number } {
+  let i = 0;
+  let nesting = 0;
+  let level = 0;
+  const fail = (what: string) => { throw new Error(`${what} at ${i} in ${expr.slice(0, 80)}…`); };
+  const parseExpr = (): number => {
+    nesting = Math.max(nesting, ++level);
+    let d = sub();
+    while (expr[i] === ';') { i++; d = Math.max(d, sub()) + 1; }
+    level--;
+    return d;
+  };
+  const sub = (): number => {
+    let d = term();
+    while (expr[i] === '+' || expr[i] === '-') d = Math.max(d, term()) + 1; // the sign is read by the next factor
+    return d;
+  };
+  const term = (): number => {
+    let d = factor();
+    while (expr[i] === '*' || expr[i] === '/') { i++; d = Math.max(d, factor()) + 1; }
+    return d;
+  };
+  const factor = (): number => {
+    let d = signed();
+    while (expr[i] === '^') { i++; d = Math.max(d, signed()) + 1; }
+    return d;
+  };
+  const signed = (): number => {
+    if (expr[i] === '+' || expr[i] === '-') i++;
+    return primary();
+  };
+  const primary = (): number => {
+    const num = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?/i.exec(expr.slice(i)); // strtod takes a sign too: `+-12`
+    if (num) { i += num[0].length; return 0; }
+    const name = /^[a-z_]\w*/i.exec(expr.slice(i))?.[0] ?? '';
+    i += name.length;
+    if (expr[i] !== '(') { if (!name) fail('unexpected character'); return 0; }
+    i++;
+    if (!name) { // a bracket: no depth of its own
+      const d = parseExpr();
+      if (expr[i++] !== ')') fail("missing ')'");
+      return d;
+    }
+    let d = parseExpr() + 1;
+    while (expr[i] === ',') { i++; d = Math.max(d, parseExpr() + 1); }
+    if (expr[i++] !== ')') fail("missing ')'");
+    return d;
+  };
+  const d = parseExpr();
+  if (i !== expr.length) fail('trailing text');
+  return { depth: d, nesting };
+}
+
 describe('export audio gains', () => {
+  it('measures expression depth the way FFmpeg 9.1 does', () => {
+    expect(exprDepth('1')).toEqual({ depth: 0, nesting: 1 });
+    expect(exprDepth('a+b+c+d')).toEqual({ depth: 3, nesting: 1 });
+    expect(exprDepth('(a+b)+(c+d)')).toEqual({ depth: 2, nesting: 2 });
+    expect(exprDepth('pow(10,(t-1)/20)')).toEqual({ depth: 3, nesting: 3 });
+    expect(exprDepth('-t*2^-3')).toEqual({ depth: 2, nesting: 1 });
+    expect(exprDepth('t+-12*2')).toEqual({ depth: 2, nesting: 1 });
+  });
+
+  it('keeps every expression of a long envelope far below the depth FFmpeg 9.1 accepts', () => {
+    // 100 regions: 400 breakpoints, cut into filters of up to 200
+    const regions = Array.from({ length: 100 }, (_, i) => ({ start: 2 + i * 1.5, end: 2.3 + i * 1.5 }));
+    const bp = duckBreakpoints(regions, -12, { start: 0, end: 160 });
+    expect(bp.length).toBe(400);
+    const exprs = [...volumeExpr(-3, bp, 0).matchAll(/(?:volume|enable)='([^']*)'/g)].map((m) => m[1]);
+    expect(exprs.length).toBeGreaterThan(2);
+    for (const e of exprs) {
+      const { depth, nesting } = exprDepth(e);
+      expect(depth, e.slice(0, 60)).toBeLessThanOrEqual(60);
+      expect(nesting, e.slice(0, 60)).toBeLessThanOrEqual(30);
+    }
+  });
+
   async function mixed(opts: { duck?: number; normalize?: boolean }) {
     const dir = tempDir();
     const tone = join(dir, 'tone.wav');

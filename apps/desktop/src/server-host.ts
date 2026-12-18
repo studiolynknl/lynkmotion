@@ -3,7 +3,9 @@
  * process, see server-process.ts) so analysis, export and file work never hold up the window.
  * No Electron import: main passes `utilityProcess.fork`, tests pass a stand-in.
  */
+import { execFile } from 'node:child_process';
 import { isAbsolute, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import type { ProviderId } from '@lynkmotion/cli/assistant/keys';
 import type { AgentConfig } from './agent.ts';
 
@@ -96,6 +98,39 @@ export interface StartOptions {
   log?: (line: string) => void;
   startTimeoutMs?: number;
   stopTimeoutMs?: number;
+  /** Kill a process and the tools it started (main passes killProcessTree); without it only the server process is killed. */
+  killTree?: (pid: number) => Promise<void>;
+}
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Kill a process and every process it started, so no FFmpeg, whisper or Chromium is left behind (on
+ * Windows a leftover ffmpeg.exe can block the next update). Windows: `taskkill /T /F`. Elsewhere the
+ * server shares the app's process group, so its descendants are found by parent pid with `ps` and
+ * killed with it.
+ */
+export async function killProcessTree(pid: number, o: { platform?: NodeJS.Platform; exec?: (cmd: string, args: string[]) => Promise<string>; kill?: (pid: number) => void } = {}): Promise<void> {
+  const exec = o.exec ?? (async (cmd: string, args: string[]) => (await execFileAsync(cmd, args, { windowsHide: true })).stdout);
+  if ((o.platform ?? process.platform) === 'win32') {
+    await exec('taskkill', ['/T', '/F', '/PID', String(pid)]);
+    return;
+  }
+  const children = new Map<number, number[]>();
+  for (const line of (await exec('ps', ['-A', '-o', 'pid=,ppid='])).split('\n')) {
+    const [p, pp] = line.trim().split(/\s+/).map(Number);
+    if (Number.isInteger(p) && Number.isInteger(pp)) children.set(pp, [...(children.get(pp) ?? []), p]);
+  }
+  const tree = [pid];
+  for (let i = 0; i < tree.length; i++) tree.push(...(children.get(tree[i]) ?? []));
+  const kill = o.kill ?? ((p: number) => process.kill(p, 'SIGKILL'));
+  for (const p of tree) {
+    try {
+      kill(p);
+    } catch {
+      // already gone
+    }
+  }
 }
 
 export const START_TIMEOUT_MS = 120_000;
@@ -161,7 +196,13 @@ export function startServerProcess(dir: string, opts: StartOptions): Promise<Ser
         // the channel is gone: the process is on its way out
       }
       if (await waitExit(opts.stopTimeoutMs ?? STOP_TIMEOUT_MS)) return;
-      child.kill();
+      // the tools it started go too: a tree that is not killed outlives it
+      try {
+        if (!opts.killTree || child.pid === undefined) throw new Error('no tree kill');
+        await opts.killTree(child.pid);
+      } catch {
+        child.kill();
+      }
       await waitExit(STOP_TIMEOUT_MS);
     })();
     return stopping;

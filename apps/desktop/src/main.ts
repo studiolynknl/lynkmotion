@@ -21,7 +21,7 @@ import { windowOptions } from './window.ts';
 import { TEST_FLAG } from './bridge.ts';
 import { desktopStrings, projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
-import { importPaths, startServerProcess, type ServerProcess } from './server-host.ts';
+import { importPaths, killProcessTree, startServerProcess, type ServerProcess } from './server-host.ts';
 import { assistantSettings, checkKey, mayUseAssistant } from './keys.ts';
 import { isProviderId, type ProviderId } from '@lynkmotion/cli/assistant/keys';
 import { KEY_PAGES } from '../../studio/src/lib/assistant.ts';
@@ -171,6 +171,8 @@ async function startServer(dir: string, create?: { name: string }): Promise<Serv
     currentProjectFile: join(userData, 'current-project.json'),
     create,
     log: (line) => log(`server: ${line}`),
+    // a server that does not stop in time is killed with the tools it started
+    killTree: (pid) => killProcessTree(pid),
   });
   s.on('exit', (code) => void serverExited(s, code));
   // the assistant's keys and provider, decrypted, in the server process's memory only

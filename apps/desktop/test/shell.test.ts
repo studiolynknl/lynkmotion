@@ -1,11 +1,12 @@
-import { fork } from 'node:child_process';
+import { execFile, fork, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ProjectStore } from '@lynkmotion/engine';
 import { chromiumUnder, faceVideo, running, tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
-import { importPaths, startServerProcess, type Fork } from '../src/server-host.ts';
+import { importPaths, killProcessTree, startServerProcess, type Fork } from '../src/server-host.ts';
 import { addRecent, existingProjects, loadSettings, removeRecent, setAnnounced, setAutoUpdate, setCompatibleDisplay, setSettingsLog, setStudioPrefs } from '../src/settings.ts';
 import { installedAt, lynkCommand, resolveResources, testHook, toolEnv, userDataDir } from '../src/paths.ts';
 import { editMenu, platformMenu } from '../src/menu.ts';
@@ -13,6 +14,8 @@ import { loadAutoUpdater, startUpdates, type UpdateEvent } from '../src/updates.
 import { createLog } from '../src/log.ts';
 import { openAiApp, type OpenDeps } from '../src/ai-apps.ts';
 import { startFakeApi } from '../../cli/test/fake-providers.ts';
+
+const execFileAsync = promisify(execFile);
 
 // the server processes started here write in the user config folder (who is connected): a folder of this file's own
 process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
@@ -920,6 +923,44 @@ describe('studio server process', () => {
     const lost = server.importFiles(['/d.mp4']);
     child.emit('exit', 1);
     await expect(lost).rejects.toThrow(/stopped/i);
+  });
+
+  it('kills the whole tree when the server process does not stop in time, not only the server process', async () => {
+    const child = fakeChild();
+    const trees: number[] = [];
+    const started = startServerProcess(tempDir(), {
+      fork: () => child, entry: 'x', env: {}, agentConfig, currentProjectFile: 'c.json', stopTimeoutMs: 50,
+      killTree: async (pid) => { trees.push(pid); setImmediate(() => child.emit('exit', 9)); },
+    });
+    child.emit('message', { type: 'ready', url: 'http://127.0.0.1:1', name: 'P' });
+    await (await started).stop();
+    expect(trees).toEqual([4242]);
+    expect(child.killed).toBe(0);
+    // when the tree cannot be killed, the server process itself still is
+    const other = fakeChild();
+    const s2 = startServerProcess(tempDir(), {
+      fork: () => other, entry: 'x', env: {}, agentConfig, currentProjectFile: 'c.json', stopTimeoutMs: 50,
+      killTree: async () => { throw new Error('ps not found'); },
+    });
+    other.emit('message', { type: 'ready', url: 'http://127.0.0.1:1', name: 'P' });
+    await (await s2).stop();
+    expect(other.killed).toBe(1);
+  });
+
+  it.runIf(process.platform !== 'win32')('killProcessTree ends a process and the tools it started', async () => {
+    // a stand-in server that starts a tool (sleep) and ignores the polite signal
+    const server = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); require('node:child_process').spawn('sleep', ['60'], { stdio: 'ignore' }); setInterval(() => {}, 1000);"], { stdio: 'ignore' });
+    const tool = async () => (await execFileAsync('ps', ['-A', '-o', 'pid=,ppid=', '-o', 'comm='])).stdout.split('\n').map((l) => l.trim().split(/\s+/)).find(([, ppid, comm]) => Number(ppid) === server.pid && comm === 'sleep');
+    await expect.poll(tool, { timeout: 5_000 }).toBeTruthy();
+    const toolPid = Number((await tool())![0]);
+    await killProcessTree(server.pid!);
+    await expect.poll(() => running(server.pid!) || running(toolPid), { timeout: 5_000 }).toBe(false);
+  });
+
+  it('killProcessTree uses taskkill /T on Windows', async () => {
+    const calls: [string, string[]][] = [];
+    await killProcessTree(4242, { platform: 'win32', exec: async (cmd, args) => { calls.push([cmd, args]); return ''; } });
+    expect(calls).toEqual([['taskkill', ['/T', '/F', '/PID', '4242']]]);
   });
 
   it('asks the server process to stop, and kills it when it does not exit in time', async () => {

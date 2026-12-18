@@ -3,7 +3,8 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { dirname, extname, join } from 'node:path';
 import { frameAt, projectDuration, type Project } from '@lynkmotion/core';
-import { cleanEvalError, renderPages, withRenderSession } from '../browser.ts';
+import type { Page } from 'playwright-core';
+import { cleanEvalError, closeRenderPage, renderPages, withRenderSession } from '../browser.ts';
 import { encoderFor, ffmpeg, FFMPEG, parseFfmpegTime, type H264Encoder } from '../ffmpeg.ts';
 import { renameRetry } from '../fs-retry.ts';
 import type { RenderRoutes } from '../http/render-routes.ts';
@@ -135,6 +136,16 @@ class FrameEncoder {
 interface Chunk { first: number; count: number; file: string; job: string }
 
 /**
+ * How long a render page may go without answering before it is closed (and the render fails), so a
+ * stuck page never holds the project's render queue. An export frame takes well under a second here
+ * and a few seconds on a slow machine with 4K sources; the first frame of a chunk also loads the
+ * project's fonts, images and decoders. A still is one such frame, a contact sheet one per cell.
+ * After a cancel or a failure a page stops at its next frame; one still rendering after `stopGraceMs`
+ * is stuck. Tests lower them.
+ */
+export const renderLimits = { frameMs: 60_000, firstFrameMs: 180_000, stopGraceMs: 10_000, stillMs: 120_000, sheetBaseMs: 120_000, sheetPerFrameMs: 10_000 };
+
+/**
  * Render frames [chunk.first, +count) of every chunk in its own render page, in parallel, and
  * stream each chunk's frames in order into its own encoder. On any failure every encoder is
  * killed and every page has stopped before this throws; a failed encoder throws EncoderFailure.
@@ -148,15 +159,29 @@ async function renderChunks(
     signal?.throwIfAborted();
     const pages = await renderPages(session, chunks.length);
     const encoders = chunks.map((c) => new FrameEncoder(encoderArgs(c), label));
+    const rendering = new Set<Page>(pages);
+    // close the pages still rendering: their evaluate rejects, and the next render opens new ones
+    const closeStuck = () => { for (const p of rendering) void closeRenderPage(p); };
     let firstError: unknown = null;
+    let grace: NodeJS.Timeout | undefined;
     const stop = (e: unknown) => {
       if (firstError) return;
       firstError = e;
       for (const enc of encoders) enc.kill();
+      grace = setTimeout(closeStuck, renderLimits.stopGraceMs);
     };
     // cancelled: the encoders stop, and the pages stop at their next frame (its write is refused)
     const onAbort = () => stop(signal!.reason);
     signal?.addEventListener('abort', onAbort, { once: true });
+    // a page that sends no frame for a minute is stuck (the first frame gets longer, see renderLimits)
+    let lastFrame = Date.now();
+    let frames = 0;
+    const watchdog = setInterval(() => {
+      const limit = frames ? renderLimits.frameMs : renderLimits.firstFrameMs;
+      if (!rendering.size || Date.now() - lastFrame < limit) return;
+      stop(new Error(`The render stopped: no new frame for ${Math.round(limit / 1000)} s.`));
+      closeStuck();
+    }, Math.min(5_000, renderLimits.frameMs / 4));
     try {
       await Promise.allSettled(chunks.map(async (c, k) => {
         const enc = encoders[k];
@@ -164,6 +189,8 @@ async function renderChunks(
         session.routes.jobs.set(c.job, {
           project,
           write: async (n, data) => {
+            lastFrame = Date.now();
+            frames++;
             signal?.throwIfAborted();
             if (n !== next) throw new Error(`frame ${n} out of order (expected ${next})`);
             if (data.length !== s.width * s.height * 1.5) throw new Error(`frame ${n} has ${data.length} bytes`);
@@ -176,7 +203,7 @@ async function renderChunks(
           await pages[k].evaluate(
             ([j, w, h, fps, t0, first, count]) => (window as unknown as { lynk: { exportFrames: (...a: unknown[]) => Promise<number> } }).lynk.exportFrames(j, w, h, fps, t0, first, count),
             [c.job, s.width, s.height, s.fps, start, c.first, c.count] as const,
-          );
+          ).finally(() => rendering.delete(pages[k]));
           await enc.finish();
         } catch (e) {
           stop(enc.failed && !enc.killed ? enc.failed : cleanEvalError(e));
@@ -186,6 +213,8 @@ async function renderChunks(
       // wait until the encoders have exited: Windows cannot delete files they still hold open
       await Promise.allSettled(encoders.map((enc) => enc.done));
     } finally {
+      clearInterval(watchdog);
+      clearTimeout(grace);
       signal?.removeEventListener('abort', onAbort);
       for (const c of chunks) session.routes.jobs.delete(c.job);
       session.routes.frames.closeAll();
@@ -350,6 +379,25 @@ function dataUrlToBuffer(url: string): Buffer {
   return Buffer.from(url.slice(url.indexOf(',') + 1), 'base64');
 }
 
+/**
+ * `evaluate` on the session's first page, or an error after `ms`: the page is then closed, so the
+ * project's next render opens a new one instead of waiting behind a stuck page.
+ */
+async function within<T>(page: Page, ms: number, what: string, evaluate: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      void closeRenderPage(page);
+      reject(new Error(`The ${what} did not render within ${Math.round(ms / 1000)} s.`));
+    }, ms);
+  });
+  try {
+    return await Promise.race([evaluate, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Render one frame as PNG (what an agent "sees"). */
 export async function renderStill(store: ProjectStore, t: number, opts: { width?: number } = {}, existing?: { routes: RenderRoutes; baseUrl: string }): Promise<Buffer> {
   const width = Math.round(opts.width ?? Math.min(720, store.project.settings.width));
@@ -357,7 +405,8 @@ export async function renderStill(store: ProjectStore, t: number, opts: { width?
   const tt = frameAt(t, fps) / fps;
   return withRenderSession(store, async (s) => {
     try {
-      const url = await s.page.evaluate(([time, w]) => (window as unknown as { lynk: { still: (t: number, w: number) => Promise<string> } }).lynk.still(time, w), [tt, width] as const);
+      const url = await within(s.page, renderLimits.stillMs, 'frame',
+        s.page.evaluate(([time, w]) => (window as unknown as { lynk: { still: (t: number, w: number) => Promise<string> } }).lynk.still(time, w), [tt, width] as const));
       return dataUrlToBuffer(url);
     } catch (e) {
       throw cleanEvalError(e);
@@ -375,7 +424,8 @@ export async function renderContactSheet(store: ProjectStore, times?: number[], 
   const cellWidth = opts.cellWidth ?? (store.project.settings.height > store.project.settings.width ? 180 : 320);
   return withRenderSession(store, async (s) => {
     try {
-      const url = await s.page.evaluate(([t, w, c]) => (window as unknown as { lynk: { sheet: (t: number[], w: number, c: number) => Promise<string> } }).lynk.sheet(t, w, c), [ts, cellWidth, columns] as const);
+      const url = await within(s.page, renderLimits.sheetBaseMs + ts.length * renderLimits.sheetPerFrameMs, 'contact sheet',
+        s.page.evaluate(([t, w, c]) => (window as unknown as { lynk: { sheet: (t: number[], w: number, c: number) => Promise<string> } }).lynk.sheet(t, w, c), [ts, cellWidth, columns] as const));
       return dataUrlToBuffer(url);
     } catch (e) {
       throw cleanEvalError(e);

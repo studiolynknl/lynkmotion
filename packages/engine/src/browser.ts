@@ -133,8 +133,8 @@ export function whileConnected<T>(browser: Browser, work: Promise<T>): Promise<T
   return Promise.race([work, lost]).finally(() => browser.off('disconnected', gone));
 }
 
-/** Render pages whose renderer crashed (closed soon after). */
-const crashedPages = new WeakSet<Page>();
+/** Render pages whose renderer crashed, or that stopped answering: being closed, and never used again. */
+const deadPages = new WeakSet<Page>();
 
 async function openRenderPage(baseUrl: string, index = 0): Promise<Page> {
   let browser: Browser;
@@ -153,7 +153,7 @@ async function openRenderPage(baseUrl: string, index = 0): Promise<Page> {
   const page = await whileConnected(browser, context.newPage());
   // a page whose renderer crashed answers nothing more: the next render opens a new one
   page.once('crash', () => {
-    crashedPages.add(page);
+    deadPages.add(page);
     void context.close().catch(() => undefined);
   });
   await whileConnected(browser, page.goto(`${baseUrl}/render.html`));
@@ -173,7 +173,7 @@ export function renderPages(s: RenderSession, n: number): Promise<Page[]> {
 
 async function openPages(s: RenderSession, n: number): Promise<Page[]> {
   for (let k = 0; k < n; k++) {
-    if (k < s.pages.length && !s.pages[k].isClosed() && !crashedPages.has(s.pages[k])) continue;
+    if (k < s.pages.length && !s.pages[k].isClosed() && !deadPages.has(s.pages[k])) continue;
     if (s.closed) throw projectClosed();
     let page: Page;
     try {
@@ -360,6 +360,16 @@ export async function closeRenderers() {
   for (const store of new Set([...sessions.keys(), ...extraPages.keys()])) await endSession(store);
   await closeBrowsers();
   await Promise.all(closingBrowsers);
+}
+
+/**
+ * Close a render page that stopped answering, so a call pending on it rejects and the next render opens
+ * a new one: with its context, unless another page (the faces page) shares that context.
+ */
+export async function closeRenderPage(page: Page) {
+  deadPages.add(page);
+  const context = page.context();
+  await (context.pages().length > 1 ? page.close() : context.close()).catch(() => undefined);
 }
 
 /** Throw the page-side error message instead of Playwright's wrapper text. */

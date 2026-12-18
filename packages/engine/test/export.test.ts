@@ -1,9 +1,9 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { readdirSync, readFileSync, statSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  audibleClips, closeRenderers, decoderStats, encoderFor, exportProject, ffmpegWithGraphFile, getBrowser, getRenderSession, mixAudio, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderStill, resolveExportSettings, videoEncoderArgs, volumeExpr,
+  audibleClips, closeRenderers, decoderStats, encoderFor, exportProject, ffmpegWithGraphFile, getBrowser, getRenderSession, mixAudio, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderLimits, renderStill, resolveExportSettings, videoEncoderArgs, volumeExpr,
 } from '../src/index.ts';
 import { audioEnvelopes, dbAt, duckBreakpoints } from '@lynkmotion/core';
 import { chromiumUnder, codedFrame, frameCodedVideo, rotatedVfrVideo, running, tempDir, testMedia } from './fixtures.ts';
@@ -729,4 +729,62 @@ describe('render browser', () => {
     expect((await exportProject(s, { preset: 'custom', workers: 2 })).size).toBeGreaterThan(0);
     await s.close();
   });
+});
+
+describe('stuck render page', () => {
+  const defaults = { ...renderLimits };
+  afterEach(() => { Object.assign(renderLimits, defaults); });
+
+  /** A project whose only clip is a scene that never returns: its render page is stuck in every render. */
+  async function stuckProject() {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Stuck', width: 160, height: 120 });
+    mkdirSync(join(dir, 'scenes'), { recursive: true });
+    const scene = join(dir, 'scenes/stuck.js');
+    writeFileSync(scene, 'export default function () { for (;;) {} }');
+    expect((await s.apply([{ op: 'clip.add', trackId: s.project.tracks[0].id, clip: { type: 'three', scene: 'scenes/stuck.js', start: 0, duration: 1 } }])).ok).toBe(true);
+    // the scene fixed: the project's next render must not wait behind the stuck page
+    const fix = async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      writeFileSync(scene, `export default function ({ THREE }) { const scene = new THREE.Scene(); scene.background = new THREE.Color('#ff0000');
+        return { scene, camera: new THREE.PerspectiveCamera(), update() {} }; }`);
+    };
+    return { s, fix };
+  }
+
+  /** `p`, or 'still running' after `ms`. */
+  const settledWithin = (p: Promise<unknown>, ms: number) => Promise.race([p.then(() => 'resolved', (e: Error) => e.message), new Promise((r) => setTimeout(() => r('still running'), ms))]);
+
+  it('a cancelled export ends when its page is stuck, and the next render runs', async () => {
+    renderLimits.stopGraceMs = 1_000;
+    const { s, fix } = await stuckProject();
+    const ac = new AbortController();
+    const exporting = exportProject(s, { preset: 'custom', workers: 1, signal: ac.signal }, (p) => {
+      if (p.stage === 'audio' && p.progress === 1) setTimeout(() => ac.abort(new Error('Export cancelled.')), 1_000);
+    });
+    expect(await settledWithin(exporting, 15_000)).toMatch(/cancelled/);
+    await fix();
+    expect((await settledWithin(renderStill(s, 0.5), 15_000))).toBe('resolved');
+    await s.close();
+  }, 60_000);
+
+  it('an export whose page sends no frame for the time limit fails, and the next render runs', async () => {
+    Object.assign(renderLimits, { frameMs: 2_000, firstFrameMs: 2_000 });
+    const { s, fix } = await stuckProject();
+    expect(await settledWithin(exportProject(s, { preset: 'custom', workers: 2 }), 15_000)).toMatch(/no new frame for 2 s/);
+    await fix();
+    expect(await settledWithin(exportProject(s, { preset: 'custom', workers: 2 }), 30_000)).toBe('resolved');
+    await s.close();
+  }, 60_000);
+
+  it('a still or contact sheet that does not render in time fails, and the next render runs', async () => {
+    Object.assign(renderLimits, { stillMs: 2_000, sheetBaseMs: 1_000, sheetPerFrameMs: 500 });
+    const { s, fix } = await stuckProject();
+    expect(await settledWithin(renderStill(s, 0.5), 15_000)).toMatch(/did not render within 2 s/);
+    expect(await settledWithin(renderContactSheet(s, [0.2, 0.7]), 15_000)).toMatch(/did not render within 2 s/);
+    await fix();
+    expect(await settledWithin(renderStill(s, 0.5), 15_000)).toBe('resolved');
+    expect(await settledWithin(renderContactSheet(s, [0.2, 0.7]), 15_000)).toBe('resolved');
+    await s.close();
+  }, 60_000);
 });

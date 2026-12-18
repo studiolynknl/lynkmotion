@@ -5,7 +5,7 @@
 Send a JSON array of ops (`lynk ops <project> ops.json`, MCP `apply_ops`). `POST /api/ops` takes `{ "source": "<who>", "ops": [...] }`, where source is "studio" for the editor or the name of the tool that edits (for example "cli"). A batch is atomic and is one undo step. Times accept seconds (1.5), "1.5s", "00:00:01:15" or "m:ss.s".
 
 ## `project.update`
-Rename the project or change canvas size, fps or background colour.
+Rename the project or change canvas size, fps or background colour. A new fps snaps clip starts and lengths to its frame grid. A new size rescales nothing: a warning names the clips with pixel positions, sizes or viewports to check.
 
 | field | type | default | description |
 |---|---|---|---|

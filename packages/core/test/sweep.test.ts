@@ -254,3 +254,40 @@ describe('timeline.removeSilences cuts only where nobody talks (core-2)', () => 
     }
   });
 });
+
+describe('project.update with a new fps or size (core-11)', () => {
+  const onGrid = (p: Project) => p.tracks.flatMap((t) => t.clips).every((c) => {
+    const f = (v: number) => Math.abs(v * p.settings.fps - Math.round(v * p.settings.fps)) < 1e-6;
+    return f(c.start) && f(c.duration);
+  });
+
+  it('snaps clip starts and durations to the new frame grid', () => {
+    const p = ok(fixtureProject(), [{ op: 'clip.add', trackId: 't_over', clip: { id: 'c_x', type: 'text', text: 'x', start: 3.1, duration: 0.5 } }]).project;
+    const r = ok(p, [{ op: 'project.update', settings: { fps: 25 } }]);
+    expect(onGrid(r.project)).toBe(true);
+    const x = r.project.tracks.flatMap((t) => t.clips).find((c) => c.id === 'c_x')!;
+    expect(x.start).toBeCloseTo(3.12, 6);
+    expect(x.start + x.duration).toBeCloseTo(3.6, 6);
+  });
+
+  it('warns about clips with pixel positions or sizes on a new size, and rescales nothing', () => {
+    const p = ok(fixtureProject(), [
+      { op: 'clip.update', id: 'c_t', set: { transform: { x: 900 } } },
+      { op: 'clip.add', trackId: 't_over', clip: { id: 'c_s', type: 'shape', shape: 'rect', start: 4, duration: 1 } },
+    ]).project;
+    const r = ok(p, [{ op: 'project.update', settings: { width: 1080, height: 1080 } }]);
+    const w = r.warnings.join(' ');
+    expect(w).toContain('c_t');
+    expect(w).toContain('c_s');
+    expect(w).not.toContain('c_a');
+    const t = r.project.tracks.flatMap((x) => x.clips).find((c) => c.id === 'c_t') as any;
+    expect(t.transform.x).toBe(900);
+  });
+
+  it('does not warn when the size and fps stay the same', () => {
+    const p = ok(fixtureProject(), [{ op: 'clip.update', id: 'c_t', set: { transform: { x: 900 } } }]).project;
+    const r = ok(p, [{ op: 'project.update', name: 'Same', settings: { width: 1080, height: 1920, fps: 30 } }]);
+    expect(r.warnings).toEqual([]);
+    expect(r.project.tracks).toEqual(p.tracks);
+  });
+});

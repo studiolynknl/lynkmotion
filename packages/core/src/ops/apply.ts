@@ -304,6 +304,17 @@ function twoFaces(st: State, clip: VideoClip | ImageClip): [Point, Point] | unde
   return [pts[0], pts[1]];
 }
 
+/** A visual clip with a position, size or viewport in project pixels: it does not follow a new canvas size. */
+function usesPixels(c: Clip): boolean {
+  if (c.type === 'audio') return false;
+  if (c.transform.x !== undefined || c.transform.y !== undefined || c.viewport) return true;
+  if (c.keyframes.x?.length || c.keyframes.y?.length) return true;
+  if (c.type === 'shape') return true;
+  if ((c.type === 'video' || c.type === 'image') && c.fit === 'none') return true;
+  if ((c.type === 'text' || c.type === 'captions') && (c.style.fontSize !== undefined || c.style.maxWidth !== undefined)) return true;
+  return false;
+}
+
 type Handler<K extends OpName> = (st: State, op: OpOf<K>) => void;
 
 const HANDLERS: { [K in OpName]: Handler<K> } = {
@@ -316,7 +327,16 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
         const issue = formatZodIssues(r.error)[0];
         fail('INVALID', `Invalid settings: ${issue.path}: ${issue.message}`, 'Width and height are whole pixels from 16 to 7680; fps is above 0 and at most 120.', `settings.${issue.path}`);
       }
+      const before = st.p.settings;
       st.p.settings = r.data;
+      if (r.data.fps !== before.fps) for (const t of st.p.tracks) for (const c of t.clips) snapClip(c, r.data.fps);
+      if (r.data.width !== before.width || r.data.height !== before.height) {
+        const ids = st.p.tracks.flatMap((t) => t.clips).filter(usesPixels).map((c) => c.id);
+        if (ids.length) {
+          const list = ids.length > 30 ? `${ids.slice(0, 30).join(', ')} and ${ids.length - 30} more` : ids.join(', ');
+          st.warnings.push(`The canvas changed from ${before.width}×${before.height} to ${r.data.width}×${r.data.height}; nothing was rescaled. These clips use pixel positions, sizes or viewports that may no longer fit: ${list}. Check them and adjust with clip.place or layout.apply.`);
+        }
+      }
     }
   },
 

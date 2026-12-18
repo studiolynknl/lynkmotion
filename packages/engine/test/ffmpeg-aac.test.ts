@@ -83,6 +83,14 @@ describe('ffmpegAac', () => {
     expect(runs[1].signal?.aborted).toBe(true);
   });
 
+  it('refuses a command that does not encode with -c:a aac, so the retry can never miss the fast coder', async () => {
+    for (const args of [['-y', '-i', 'in.wav', '-acodec', 'aac', 'out.m4a'], ['-y', '-i', 'in.wav', '-c:a', 'libfdk_aac', 'out.m4a'], ['-y', '-i', 'in.wav', 'out.m4a']]) {
+      const { runner, runs } = fakeFfmpeg([[...moving(3)], [...moving(10), 'end']]);
+      await expect(ffmpegAac(args, {}, runner)).rejects.toThrow(/-c:a aac/);
+      expect(runs).toHaveLength(0);
+    }
+  });
+
   it('keeps an encode whose frames or size move on while its time stands still', async () => {
     // a mux waiting on a slow video stream: the time stays, the frames and the file grow
     const slow = Array.from({ length: 20 }, (_, k) => ({ frame: k, size: 48 + k * 1000, us: 21_333 }));

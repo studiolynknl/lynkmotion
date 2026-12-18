@@ -145,6 +145,9 @@ class AacStall extends Error {}
  * progress to stdout, so the command must write its output to a file.
  */
 export async function ffmpegAac(args: string[], opts: { signal?: AbortSignal; onStderr?: (chunk: string) => void } = {}, runner: FfmpegRunner = ffmpeg): Promise<void> {
+  // the retry puts the fast coder after `-c:a aac`; a command that names the encoder another way would be
+  // run again unchanged, and stall again, so it is refused before anything runs
+  if (!args.some((a, i) => a === 'aac' && args[i - 1] === '-c:a')) throw new Error(`ffmpegAac needs the audio encoder given as -c:a aac: ${args.join(' ')}`);
   try {
     return await untilStalled(args, opts, runner);
   } catch (e) {

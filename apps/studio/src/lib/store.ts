@@ -74,7 +74,8 @@ interface Studio {
   keyStatus: KeyStatus | null;
   /** Edits that arrived from somewhere else (agents via MCP/CLI, other windows). */
   activity: Activity[];
-  error: (OpError & { at: number }) | { message: string; at: number; code?: string; hint?: string } | null;
+  /** What the toast shows: a refused edit, or a notice; `title` replaces the "edit rejected" heading. */
+  error: (OpError & { at: number }) | { message: string; at: number; code?: string; hint?: string; title?: string } | null;
   busy: string | null;
 
   /** The agent's announced plan (null = none) and when it last changed (0/null = unknown). */
@@ -123,7 +124,7 @@ interface Studio {
   select(ids: string[]): void;
   setZoom(z: number): void;
   set(partial: Partial<Studio>): void;
-  apply(ops: unknown[]): Promise<{ ok: boolean; created?: string[] }>;
+  apply(ops: unknown[]): Promise<{ ok: boolean; created?: string[]; warnings?: string[] }>;
   undo(): Promise<void>;
   redo(): Promise<void>;
   run(label: string, fn: () => Promise<unknown>): Promise<void>;
@@ -278,7 +279,7 @@ export const useStudio = create<Studio>((set, get) => ({
       // the reply has the revision only; the project comes in the broadcast (callers select what they created)
       await untilRevision(r.revision);
       set({ error: null });
-      return { ok: true, created: r.created };
+      return { ok: true, created: r.created, warnings: r.warnings };
     } catch (e) {
       set({ error: { message: (e as Error).message, at: Date.now() } });
       return { ok: false };

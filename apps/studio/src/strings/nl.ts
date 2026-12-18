@@ -129,7 +129,7 @@ export const nl: Strings = {
     delete: 'Verwijderen', noteForAi: 'Notitie voor de AI', zoom: 'Tijdlijn zoomen', label: 'Tijdlijn',
     tracks: { text: 'Tekst', captions: 'Ondertitels', video: 'Video', music: 'Muziek' },
     addVideoTrack: 'Videospoor', addAudioTrack: 'Geluidsspoor', keyframeAt: (t: string) => `Keyframe op ${t}s`,
-    removeSilences: 'Stiltes weghalen', addTrack: 'Spoor toevoegen', mute: 'Dempen', hide: 'Verbergen', lock: 'Vergrendelen', empty: 'Sleep media hierheen of kies “Op de tijdlijn zetten”.',
+    removeSilences: 'Stiltes weghalen', silencesKept: 'Niet alle stiltes zijn weggehaald', addTrack: 'Spoor toevoegen', mute: 'Dempen', hide: 'Verbergen', lock: 'Vergrendelen', empty: 'Sleep media hierheen of kies “Op de tijdlijn zetten”.',
   },
   export: {
     title: 'Exporteren', quality: 'Kwaliteit', targetSize: 'Gewenste grootte (MB, niet verplicht)', start: 'Exporteren',

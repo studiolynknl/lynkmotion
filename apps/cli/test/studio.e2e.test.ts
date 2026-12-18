@@ -1393,6 +1393,49 @@ async function emptyProject(name: string): Promise<{ dir: string; srv: Server }>
 
 const stageOf = (p: Page) => p.evaluate(() => document.querySelector('.app')?.getAttribute('data-stage') ?? null);
 
+describe('Stiltes weghalen (e2e)', () => {
+  let sd: { srv: Server; page: Page };
+
+  beforeAll(async () => {
+    const d = tempDir('lynk-e2e-silences-');
+    const m = testMedia();
+    const store = await ProjectStore.init(d, { name: 'Stiltes' });
+    // the talking head is silent at 2-3 s and 4.5-5 s; b-roll with sound covers the first silence
+    const talk = await store.importMedia(m.talk, { id: 'm_talk' });
+    await store.saveTranscript(talk.id, {
+      format: 'lynkmotion.transcript', version: 1, mediaId: talk.id, provider: 'fixture',
+      words: [{ id: 'w0', text: 'Hallo', start: 0.2, end: 0.6 }, { id: 'w1', text: 'daar', start: 3.2, end: 3.6 }],
+    });
+    const broll = await store.importMedia(m.rotated, { id: 'm_broll' });
+    const [main, overlay] = store.project.tracks;
+    const r = await store.apply([
+      { op: 'clip.add', trackId: main.id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } },
+      { op: 'clip.add', trackId: overlay.id, clip: { id: 'c_broll', type: 'video', mediaId: broll.id, start: 1.5 } },
+    ]);
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    store.close();
+    const srv = await startStudioServer({ dir: d, port: 0 });
+    const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(srv.url);
+    await page.waitForSelector('[data-testid=clip-c_broll]');
+    sd = { srv, page };
+  });
+
+  afterAll(async () => {
+    await sd?.page.close();
+    await sd?.srv.close();
+  });
+
+  it('shows which clip kept a silence from being cut', async () => {
+    await sd.page.click('[data-testid=remove-silences]');
+    const toast = sd.page.locator('[data-testid=error-toast]');
+    await toast.waitFor();
+    const text = await toast.innerText();
+    expect(text).toContain('Niet alle stiltes zijn weggehaald');
+    expect(text).toContain('c_broll (has sound there)');
+  });
+});
+
 /**
  * Sample the journey every animation frame until the editor shows: the stages seen, the computed transform
  * of the animated panels and the progress card, the stage's transform, and the web animations that ran.

@@ -340,6 +340,11 @@ export function Timeline() {
     if (res.ok && res.created?.[0]) useStudio.getState().select([res.created[0]]);
   };
 
+  // the op's warnings say which clips kept silences from being cut: she sees them, not an unexplained partial cut
+  const removeSilences = async () => {
+    const r = await apply([{ op: 'timeline.removeSilences', minDuration: 0.5, padding: 0.12 }]);
+    if (r.ok && r.warnings?.length) useStudio.setState({ error: { title: s.timeline.silencesKept, message: r.warnings.join(' '), at: Date.now() } });
+  };
   const splitAtPlayhead = () => {
     const t = playhead.get();
     const ids = selection.length ? selection : project.tracks.flatMap((tr) => tr.clips.filter((c) => c.start < t && clipEnd(c) > t).map((c) => c.id));
@@ -370,7 +375,7 @@ export function Timeline() {
           <button type="button" className="icon-btn" aria-pressed={snapping} onClick={() => useStudio.setState({ snapping: !snapping })} title={s.timeline.snap} aria-label={s.timeline.snap}><Icon name="magnet" size={20} /></button>
           <button type="button" className="icon-btn" aria-pressed={ripple} onClick={() => useStudio.setState({ ripple: !ripple })} title={s.timeline.rippleHint} aria-label={s.timeline.ripple}><Icon name="ripple" size={20} /></button>
           <span className="tl-sep" aria-hidden />
-          <button type="button" className="btn ghost small" onClick={() => void apply([{ op: 'timeline.removeSilences', minDuration: 0.5, padding: 0.12 }])} disabled={!Object.values(analysis).some((a) => a.silences.length)} data-testid="remove-silences"
+          <button type="button" className="btn ghost small" onClick={() => void removeSilences()} disabled={!Object.values(analysis).some((a) => a.silences.length)} data-testid="remove-silences"
             aria-label={s.timeline.removeSilences} title={s.timeline.removeSilences}>
             <Icon name="wand" size={16} /><span className="btn-label">{s.timeline.removeSilences}</span>
           </button>

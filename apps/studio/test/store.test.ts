@@ -203,7 +203,7 @@ describe('store: edits arrive once', () => {
       // the reply came first: the edit is not done until its project has arrived
       expect(settled).toBe(false);
       change('studio', 2);
-      expect(await applied).toEqual({ ok: true, created: ['c_new'] });
+      expect(await applied).toEqual({ ok: true, created: ['c_new'], warnings: [] });
       // the same revision again (a second broadcast) changes nothing
       change('studio', 2);
       change('studio', 1);
@@ -229,7 +229,7 @@ describe('store: edits arrive once', () => {
     try {
       const applied = useStudio.getState().apply([{ op: 'clip.add' }]);
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(await applied).toEqual({ ok: true, created: [] });
+      expect(await applied).toEqual({ ok: true, created: [], warnings: [] });
       expect(fetch.mock.calls.map((c) => c[0])).toEqual(['/api/ops', '/api/project']);
       expect(useStudio.getState().project?.revision).toBe(2);
       expect(useStudio.getState().project?.tracks[0].clips).toHaveLength(2);
@@ -253,7 +253,7 @@ describe('store: edits arrive once', () => {
       // well before the broadcast wait would run out
       await vi.advanceTimersByTimeAsync(50);
       expect(settled).toBe(true);
-      expect(await applied).toEqual({ ok: true, created: ['c1'] });
+      expect(await applied).toEqual({ ok: true, created: ['c1'], warnings: [] });
       expect(fetch.mock.calls.map((c) => c[0])).toEqual(['/api/ops', '/api/project']);
       expect(useStudio.getState().project?.revision).toBe(2);
     } finally {

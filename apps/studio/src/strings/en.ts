@@ -131,7 +131,7 @@ export const en = {
     delete: 'Delete', noteForAi: 'Note for the AI', zoom: 'Zoom timeline', label: 'Timeline',
     tracks: { text: 'Text', captions: 'Captions', video: 'Video', music: 'Music' },
     addVideoTrack: 'Video track', addAudioTrack: 'Audio track', keyframeAt: (t: string) => `Keyframe at ${t}s`,
-    removeSilences: 'Remove silences', addTrack: 'Add track', mute: 'Mute', hide: 'Hide', lock: 'Lock', empty: 'Drag media here or use “Add to timeline”.',
+    removeSilences: 'Remove silences', silencesKept: 'Not every silence was removed', addTrack: 'Add track', mute: 'Mute', hide: 'Hide', lock: 'Lock', empty: 'Drag media here or use “Add to timeline”.',
   },
   export: {
     title: 'Export video', quality: 'Quality', targetSize: 'Target size (MB, optional)', start: 'Export',

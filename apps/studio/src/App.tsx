@@ -40,7 +40,7 @@ function ErrorToast() {
   if (!error) return null;
   return (
     <div className="toast error" role="alert" data-testid="error-toast">
-      <div><strong>{'code' in error && error.code ? `${s.errors.op}: ${error.code}` : s.errors.op}</strong></div>
+      <div><strong>{'title' in error && error.title ? error.title : 'code' in error && error.code ? `${s.errors.op}: ${error.code}` : s.errors.op}</strong></div>
       <div>{error.message}</div>
       {'hint' in error && error.hint && <div className="hint">{error.hint}</div>}
       <button className="icon-btn" onClick={() => useStudio.setState({ error: null })} aria-label={s.common.dismiss}><Icon name="close" size={18} /></button>

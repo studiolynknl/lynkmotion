@@ -456,11 +456,16 @@ export function resetJourney() {
 function acceptProject(project: Project) {
   const cur = useStudio.getState().project;
   if (cur && project.revision <= cur.revision) return;
-  const selection = useStudio.getState().selection.filter((id) => findClip(project, id));
-  useStudio.setState({ project, selection });
-  const dur = projectDuration(project);
-  if (useStudio.getState().time > dur) useStudio.setState({ time: dur });
+  useStudio.setState({ project, ...fitTo(project) });
   settleRevisions();
+}
+
+/** The selection and playhead kept inside a project that just arrived: clips it lost are unselected, a time past its end is clamped. */
+function fitTo(project: Project): { selection?: string[]; time?: number } {
+  const { selection, time } = useStudio.getState();
+  const kept = selection.filter((id) => findClip(project, id));
+  const dur = projectDuration(project);
+  return { ...(kept.length !== selection.length ? { selection: kept } : {}), ...(time > dur ? { time: dur } : {}) };
 }
 
 /** How long an edit waits for its project in the broadcast before it fetches it (the socket may be reconnecting). */
@@ -517,6 +522,8 @@ export function onEvent(e: ServerEvent) {
         canUndo: e.canUndo, canRedo: e.canRedo, fonts: e.fonts, jobs: Object.fromEntries(e.jobs.map((j) => [j.id, j])),
         ...sceneVersionsUpdate(e.sceneVersions),
         aiApps: e.clients ?? [], aiActivity: (e.activity ?? []).slice(-AI_ACTIVITY_KEPT),
+        // after a reconnect the project may have lost clips she had selected, or got shorter
+        ...fitTo(e.project),
       });
       if (e.testHooks) exposeTestHooks();
       settleRevisions();

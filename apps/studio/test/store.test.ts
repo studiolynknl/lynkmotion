@@ -150,6 +150,18 @@ const change = (source: string, revision: number) =>
   onEvent({ type: 'change', kind: 'ops', source, revision, project: { ...project(1), revision }, transcripts: {}, canUndo: true, canRedo: false } as never);
 const job = (id: string, status: 'running' | 'done' | 'error') => ({ id, status, stage: status === 'running' ? 'render' : 'done', progress: status === 'running' ? 0.4 : 1 });
 
+describe('store: hello after a reconnect', () => {
+  it('drops selected clips the project no longer has and keeps the time inside it', () => {
+    const timed = (ids: string[]) => ({ revision: 3, tracks: [{ id: 't', clips: ids.map((id, i) => ({ id, start: i * 2, duration: 2 })) }] }) as unknown as Project;
+    onEvent({ type: 'hello', project: timed(['a', 'b', 'c']), transcripts: {}, analysis: {}, analyzing: [], canUndo: false, canRedo: false, fonts: [], jobs: [] } as never);
+    useStudio.setState({ selection: ['a', 'c'], time: 5 });
+    // while the socket was away an agent deleted c: the project is now 4 s long
+    onEvent({ type: 'hello', project: timed(['a', 'b']), transcripts: {}, analysis: {}, analyzing: [], canUndo: false, canRedo: false, fonts: [], jobs: [] } as never);
+    expect(useStudio.getState().selection).toEqual(['a']);
+    expect(useStudio.getState().time).toBe(4);
+  });
+});
+
 describe('store: export jobs', () => {
   beforeEach(() => useStudio.setState({ exportJob: null, exportOpen: false, activity: [], jobs: {} }));
 

@@ -1,9 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync, statSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
-  audibleClips, closeRenderers, decoderStats, encoderFor, exportProject, mixAudio, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderStill, resolveExportSettings, videoEncoderArgs, volumeExpr,
+  audibleClips, closeRenderers, decoderStats, encoderFor, exportProject, ffmpegWithGraphFile, mixAudio, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderStill, resolveExportSettings, videoEncoderArgs, volumeExpr,
 } from '../src/index.ts';
 import { audioEnvelopes, dbAt, duckBreakpoints } from '@lynkmotion/core';
 import { codedFrame, frameCodedVideo, rotatedVfrVideo, tempDir, testMedia } from './fixtures.ts';
@@ -46,6 +46,12 @@ function sourceFrame(clip: { start: number; in: number; speed?: number }, f: num
 }
 
 afterAll(async () => { await closeRenderers(); });
+
+// every process the export starts, as it is started (to read FFmpeg's command lines)
+vi.mock('node:child_process', async (importOriginal) => {
+  const m = await importOriginal<typeof import('node:child_process')>();
+  return { ...m, spawn: vi.fn(m.spawn) };
+});
 
 describe('export settings', () => {
   it('scales the bitrate cap by pixels and fps', () => {
@@ -578,5 +584,60 @@ describe('export audio gains', () => {
     for (const t of [1.05, 2.15, 101.25, 150.55, 226.05]) {
       expect(Math.abs(levels[Math.floor(t * 10)] - levels[5] - dbAt(bp, t)), `t=${t}`).toBeLessThan(0.5);
     }
+  });
+});
+
+describe('export audio mix command line', () => {
+  it('exports a ducked project with 150 speech regions, and the mix command line stays short', async () => {
+    // Windows caps a command line at 32,767 characters; 150 regions made a 30,000-character volume expression
+    const dir = tempDir();
+    const tone = join(dir, 'tone.wav');
+    const quiet = join(dir, 'quiet.wav');
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=48000:duration=90', '-af', 'volume=-20dB', '-ac', '2', tone]);
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', '90', quiet]);
+    const s = await ProjectStore.init(dir, { name: 'Long talk', width: 160, height: 120, fps: 5 });
+    const music = await s.importMedia(tone, { analyze: false });
+    const speech = await s.importMedia(quiet, { analyze: false });
+    expect((await s.apply([{ op: 'track.add', kind: 'audio', name: 'Voice' }])).ok).toBe(true);
+    const voice = s.project.tracks[s.project.tracks.length - 1].id;
+    const r = await s.apply([
+      { op: 'clip.add', trackId: s.project.tracks[2].id, clip: { type: 'audio', mediaId: music.id, start: 0, duration: 90, duckUnderSpeech: -12 } },
+      { op: 'clip.add', trackId: voice, clip: { type: 'audio', mediaId: speech.id, start: 0, duration: 90 } },
+    ]);
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    // a word every 0.55 s: the gaps (0.45 s) are just long enough to keep 150 separate regions
+    const words = Array.from({ length: 150 }, (_, i) => ({ id: `w${i}`, text: 'ja', start: 0.2 + i * 0.55, end: 0.3 + i * 0.55 }));
+    s.transcripts[speech.id] = { format: 'lynkmotion.transcript', version: 1, mediaId: speech.id, provider: 'test', words };
+    expect(audioEnvelopes(s.project, { transcripts: s.transcripts, analysis: s.analysis }).get(s.project.tracks[2].clips[0].id)!.duck.length).toBe(600);
+    const before = vi.mocked(spawn).mock.calls.length;
+    const out = await exportProject(s, { preset: 'custom', workers: 1, normalize: false });
+    const mix = vi.mocked(spawn).mock.calls.slice(before).find(([, args]) => args?.includes('pcm_s16le'));
+    expect(mix).toBeDefined();
+    expect([mix![0], ...mix![1]!].join(' ').length).toBeLessThan(4_000);
+    // the music is ducked by 12 dB while a word is held (39.8-39.9 s is one) and back up after the last (82.8 s)
+    const levels = rmsPer100ms(out.file);
+    expect(Math.abs(levels[398] - levels[880] + 12)).toBeLessThan(1);
+    await s.close();
+  }, 120_000);
+
+  it('reads the graph file with -/filter_complex, or -filter_complex_script on an FFmpeg older than 7', async () => {
+    const ok = { code: 0, stdout: Buffer.alloc(0), stderr: '' };
+    // FFmpeg 7 and later (the bundled one has no -filter_complex_script)
+    const modern = vi.fn(async (_args: string[]) => ok);
+    await ffmpegWithGraphFile(['-i', 'a.wav'], 'g.txt', ['out.wav'], {}, modern);
+    await ffmpegWithGraphFile(['-i', 'a.wav'], 'g.txt', ['out.wav'], {}, modern);
+    expect(modern.mock.calls.map(([a]) => a)).toEqual([['-i', 'a.wav', '-/filter_complex', 'g.txt', 'out.wav'], ['-i', 'a.wav', '-/filter_complex', 'g.txt', 'out.wav']]);
+    // FFmpeg 6: refuses -/filter_complex, once
+    const old = vi.fn(async (args: string[]) => {
+      if (args.includes('-/filter_complex')) throw new Error("ffmpeg failed (exit 8): Unrecognized option '/filter_complex'.\nError splitting the argument list: Option not found");
+      return ok;
+    });
+    await ffmpegWithGraphFile(['-i', 'a.wav'], 'g.txt', ['out.wav'], {}, old);
+    await ffmpegWithGraphFile(['-i', 'a.wav'], 'g.txt', ['out.wav'], {}, old);
+    expect(old.mock.calls.map(([a]) => a[2])).toEqual(['-/filter_complex', '-filter_complex_script', '-filter_complex_script']);
+    // any other failure is the mix's own
+    const broken = vi.fn(async (_args: string[]) => { throw new Error('ffmpeg failed (exit 1): No such file'); });
+    await expect(ffmpegWithGraphFile([], 'g.txt', [], {}, broken)).rejects.toThrow(/No such file/);
+    expect(broken).toHaveBeenCalledTimes(1);
   });
 });

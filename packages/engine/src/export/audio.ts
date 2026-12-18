@@ -1,6 +1,7 @@
 import { audioEnvelopes, type AudioData, type Breakpoints, type Envelope, type Project } from '@lynkmotion/core';
 import { existsSync } from 'node:fs';
-import { ffmpeg } from '../ffmpeg.ts';
+import { rm, writeFile } from 'node:fs/promises';
+import { ffmpeg, ffmpegWithGraphFile } from '../ffmpeg.ts';
 import type { ProjectStore } from '../store.ts';
 
 interface AudibleClip { file: string; inPoint: number; srcDur: number; start: number; timelineStart: number; envelope?: Envelope; duration: number; speed: number; volume: number; fadeIn: number; fadeOut: number }
@@ -107,8 +108,14 @@ export async function mixAudio(project: Project, store: Pick<ProjectStore, 'medi
     chains.push(`[${i}:a]${f.join(',')}[a${i}]`);
   });
   const mix = `${clips.map((_, i) => `[a${i}]`).join('')}amix=inputs=${clips.length}:normalize=0:dropout_transition=0,apad=whole_dur=${duration.toFixed(6)},atrim=0:${duration.toFixed(6)}[out]`;
-  args.push('-filter_complex', [...chains, mix].join(';'), '-map', '[out]', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', out);
-  await ffmpeg(args);
+  // the graph goes in a file next to `out`: with many clips or duck points it outgrows a command line
+  const graph = `${out}.graph.txt`;
+  await writeFile(graph, [...chains, mix].join(';\n'));
+  try {
+    await ffmpegWithGraphFile(args, graph, ['-map', '[out]', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', out]);
+  } finally {
+    await rm(graph, { force: true });
+  }
   return true;
 }
 

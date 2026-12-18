@@ -58,6 +58,29 @@ export async function ffmpeg(args: string[], opts: Parameters<typeof run>[2] = {
   return r;
 }
 
+/** The option that reads a filter graph from a file, per FFmpeg runner: see ffmpegWithGraphFile. */
+const graphFileOption = new WeakMap<typeof ffmpeg, string>();
+
+/**
+ * Run FFmpeg with the filter graph in `graphFile`, so a long graph (an audio mix with hundreds of duck
+ * points) stays off the command line, which Windows caps at 32,767 characters. FFmpeg 7 and later read
+ * it with `-/filter_complex` (the bundled FFmpeg has no `-filter_complex_script` any more); older ones
+ * only know `-filter_complex_script`. The first run finds out which, once per process.
+ */
+export async function ffmpegWithGraphFile(before: string[], graphFile: string, after: string[], opts: Parameters<typeof run>[2] = {}, runner: typeof ffmpeg = ffmpeg): Promise<RunResult> {
+  const known = graphFileOption.get(runner);
+  if (known) return runner([...before, known, graphFile, ...after], opts);
+  try {
+    const r = await runner([...before, '-/filter_complex', graphFile, ...after], opts);
+    graphFileOption.set(runner, '-/filter_complex');
+    return r;
+  } catch (e) {
+    if (!/Unrecognized option '\/filter_complex'/.test((e as Error).message)) throw e;
+    graphFileOption.set(runner, '-filter_complex_script');
+    return runner([...before, '-filter_complex_script', graphFile, ...after], opts);
+  }
+}
+
 /** Parse "HH:MM:SS.xx" from ffmpeg progress lines. */
 export function parseFfmpegTime(line: string): number | undefined {
   const m = /time=(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(line);

@@ -127,8 +127,9 @@ describe('when a store opened for background work starts noise removal', () => {
     await s.apply([clipWith(s, m.id)]);
     await s.close();
     const again = await ProjectStore.open(dir, { background: true });
-    await expect.poll(() => existsSync(again.paths.denoised(m.id))).toBe(true);
-    expect(again.denoised.has(m.id)).toBe(true);
+    // the store's state, not the file: the file is written a moment before the store marks it ready
+    await expect.poll(() => again.denoised.has(m.id)).toBe(true);
+    expect(existsSync(again.paths.denoised(m.id))).toBe(true);
     await again.close();
   });
 

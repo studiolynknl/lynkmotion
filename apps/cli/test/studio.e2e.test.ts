@@ -1560,6 +1560,8 @@ describe('journey: waiting, working and handover (e2e)', () => {
     await composer.press('Shift+Enter');
     expect(await composer.inputValue()).toBe('Reel van 30 seconden. Knip de stiltes weg\n');
     await composer.fill('');
+    // the field first (a failure then shows what is left in it), then the button that follows it
+    await expect.poll(() => composer.inputValue(), { timeout: 5000 }).toBe('');
     await expect.poll(() => begin.isDisabled(), { timeout: 5000 }).toBe(true);
     expect(await pj.getByRole('button', { name: 'Zelf beginnen' }).isVisible()).toBe(true);
     // the old screen's connect button is gone: other AI apps are in Settings, AI-assistent

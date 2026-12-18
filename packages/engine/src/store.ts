@@ -103,7 +103,12 @@ async function writeAtomic(path: string, data: string): Promise<FileSig> {
   } finally {
     await h.close();
   }
-  await renameRetry(tmp, path);
+  try {
+    await renameRetry(tmp, path);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw e;
+  }
   return sig;
 }
 
@@ -540,6 +545,27 @@ export class ProjectStore extends EventEmitter {
     this.mark('transcripts');
   }
 
+  /**
+   * Make `project` and `transcripts` the state and save them. When the save fails (a full disk, a file
+   * locked on Windows) the state goes back to what it was, so the next edit does not save this one with
+   * it; the error is thrown. project.json may have been written before the failure: its signature is
+   * forgotten, so the next edit reads whatever is on disk.
+   */
+  private async commit(project: Project, transcripts: Record<string, Transcript>, changedTranscripts: string[], source: string) {
+    const prev = { project: this.project, transcripts: this.transcripts, sig: this.projectSig, revision: this.lastWrittenRevision };
+    this.project = project;
+    this.transcripts = transcripts;
+    try {
+      await this.persist(changedTranscripts, source);
+    } catch (e) {
+      this.project = prev.project;
+      this.transcripts = prev.transcripts;
+      this.lastWrittenRevision = prev.revision;
+      if (!sameSig(this.projectSig, prev.sig)) this.projectSig = null;
+      throw e;
+    }
+  }
+
   /** Apply an atomic batch of ops, persist it and record it for undo. */
   apply(ops: readonly (Op | OpInput)[], meta: { source: string } = { source: 'api' }): Promise<ApplyResult> {
     // faces still being found are awaited before the queue and the lock, so other edits go on meanwhile
@@ -556,9 +582,7 @@ export class ProjectStore extends EventEmitter {
       if (!r.ok) return r;
       const before = this.snapshot(r.changedTranscripts);
       this.mark('ops');
-      this.project = r.project;
-      this.transcripts = r.transcripts;
-      await this.persist(r.changedTranscripts, meta.source);
+      await this.commit(r.project, r.transcripts, r.changedTranscripts, meta.source);
       this.undoStack.push({ id: newStepId(), snap: before });
       this.redoStack = [];
       await this.saveUndoState();
@@ -589,16 +613,14 @@ export class ProjectStore extends EventEmitter {
       // The step's own transcripts, as they are now: what the opposite stack needs to go back.
       const ids = Object.keys(snap.transcripts);
       const now = this.snapshot(ids);
-      this.project = { ...snap.project, revision: this.project.revision + 1 };
       const transcripts = { ...this.transcripts };
       for (const id of ids) {
         const t = snap.transcripts[id];
         if (t) transcripts[id] = t;
         else delete transcripts[id];
       }
-      this.transcripts = transcripts;
       this.mark('ops');
-      await this.persist(ids, source);
+      await this.commit({ ...snap.project, revision: this.project.revision + 1 }, transcripts, ids, source);
       from.pop();
       to.push({ id: newStepId(), snap: now });
       await this.saveUndoState();
@@ -632,15 +654,13 @@ export class ProjectStore extends EventEmitter {
       }
       const ids = Object.keys(transcriptsThen);
       const now = this.snapshot(ids);
-      this.project = { ...structuredClone(steps[0].snap.project), revision: this.project.revision + 1 };
       const transcripts = { ...this.transcripts };
       for (const id of ids) {
         const t = transcriptsThen[id];
         if (t) transcripts[id] = t;
         else delete transcripts[id];
       }
-      this.transcripts = transcripts;
-      await this.persist(ids, source);
+      await this.commit({ ...structuredClone(steps[0].snap.project), revision: this.project.revision + 1 }, transcripts, ids, source);
       this.undoStack.splice(first);
       this.redoStack.push({ id: newStepId(), snap: now });
       await this.saveUndoState();

@@ -624,6 +624,36 @@ describe('the window keeps its own pages', () => {
       await app.close();
     }
   });
+
+  it('goes back to the start screen when a project from the menu cannot be opened, instead of a dead studio', async () => {
+    const good = await emptyProject('Werkt');
+    const broken = join(tempDir(), 'Kapot');
+    mkdirSync(broken);
+    writeFileSync(join(broken, 'project.json'), JSON.stringify({ name: 'Kapot' }));
+    const userData = withRecent([good]);
+    const { app, page } = await launch(userData, {}, 'nl');
+    try {
+      await openRecent(page, userData, 'Werkt');
+      await app.evaluate(({ dialog }, dir) => {
+        const g = globalThis as unknown as { shownErrors: string[] };
+        g.shownErrors = [];
+        dialog.showMessageBox = (async (...args: unknown[]) => { g.shownErrors.push((args.at(-1) as { message: string }).message); return { response: 0, checkboxChecked: false }; }) as typeof dialog.showMessageBox;
+        // File › Open project… picks the broken project
+        process.env.LYNK_DESKTOP_TEST_PICK = dir;
+      }, broken);
+      await app.evaluate(({ Menu }) => {
+        const file = Menu.getApplicationMenu()!.items.find((i) => i.label === 'File')!;
+        (file.submenu!.items.find((i) => i.label === 'Open project…')!.click as () => void)();
+      });
+      await expect.poll(() => app.evaluate(() => (globalThis as unknown as { shownErrors: string[] }).shownErrors)).toEqual([expect.stringMatching(/project\.json is invalid/)]);
+      await page.waitForSelector('[data-testid=welcome]', { timeout: 30_000 });
+      expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).toBe('Lynk Motion');
+      // the start screen works: the good project opens again
+      await openRecent(page, userData, 'Werkt');
+    } finally {
+      await app.close();
+    }
+  }, 120_000);
 });
 
 describe('studio server process', () => {

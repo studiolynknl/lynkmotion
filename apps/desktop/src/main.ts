@@ -199,7 +199,16 @@ async function openProject(dir: string, create?: { name: string }) {
   }
   await stopServer();
   const t0 = Date.now();
-  server = await startServer(dir, create);
+  try {
+    server = await startServer(dir, create);
+  } catch (e) {
+    // the open project is closed by now: a studio still on screen has no server behind it, so back to the
+    // start screen (the welcome screen itself stays, to show the error); the caller shows why
+    if (win && !ownPage(win.webContents.getURL(), { welcome: WELCOME })) {
+      await showWelcome().catch((err: Error) => log(`after a failed open: ${err.stack ?? err}`));
+    }
+    throw e;
+  }
   log(`opened ${dir}: the server process (pid ${server.pid}) was ready after ${Date.now() - t0} ms`);
   addRecent(userData, dir);
   win?.setTitle(`${server.name} · Lynk Motion`);

@@ -1553,13 +1553,14 @@ describe('journey: waiting, working and handover (e2e)', () => {
     expect(await composer.evaluate((el) => el === document.activeElement)).toBe(true);
     await chips.nth(1).click();
     expect(await composer.inputValue()).toBe('Reel van 30 seconden. Knip de stiltes weg');
-    expect(await begin.isDisabled()).toBe(false);
+    // the button follows the text on React's next render: wait for it
+    await expect.poll(() => begin.isDisabled(), { timeout: 5000 }).toBe(false);
     expect(await stageOf(pj)).toBe('waiting');
     // Shift+Enter is a new line, not a send
     await composer.press('Shift+Enter');
     expect(await composer.inputValue()).toBe('Reel van 30 seconden. Knip de stiltes weg\n');
     await composer.fill('');
-    expect(await begin.isDisabled()).toBe(true);
+    await expect.poll(() => begin.isDisabled(), { timeout: 5000 }).toBe(true);
     expect(await pj.getByRole('button', { name: 'Zelf beginnen' }).isVisible()).toBe(true);
     // the old screen's connect button is gone: other AI apps are in Settings, AI-assistent
     expect(await pj.getByRole('button', { name: 'Claude koppelen' }).count()).toBe(0);

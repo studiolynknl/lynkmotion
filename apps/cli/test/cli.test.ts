@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
@@ -42,6 +44,50 @@ describe('a short command', () => {
     expect(store.background).toBe(false);
     expect(store.denoisingIds).toEqual([]);
     await ws.close();
+  });
+});
+
+describe('a workspace (lynk mcp) looking for what other processes wrote', () => {
+  it('does so in turn with its edits, so an edit never builds on a transcript it is replacing', async () => {
+    const dir = tempDir();
+    const words = (second: string) => ({
+      format: 'lynkmotion.transcript' as const, version: 1 as const, mediaId: 'm_talk', provider: 'test', language: 'nl',
+      words: [{ id: 'w1', text: 'hallo', start: 0, end: 0.3 }, { id: 'w2', text: second, start: 0.4, end: 0.7 }],
+    });
+    const studio = await ProjectStore.init(dir, { name: 'Woorden' });
+    await studio.saveTranscript('m_talk', words('wereld'));
+    const ws = new Workspace(dir);
+    const mcp = await ws.open();
+    // the studio saves a newer transcript; the MCP's next look reads it slowly
+    await studio.saveTranscript('m_talk', words('iedereen'));
+    const file = mcp.paths.transcript('m_talk');
+    const { readFile } = fsp;
+    let reading!: () => void;
+    const started = new Promise<void>((r) => { reading = r; });
+    fsp.readFile = (async (path: string, ...rest: unknown[]) => {
+      const text = await (readFile as (...x: unknown[]) => Promise<unknown>)(path, ...rest);
+      if (String(path) === file) {
+        reading();
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      return text;
+    }) as typeof fsp.readFile;
+    syncBuiltinESMExports();
+    try {
+      const looking = ws.open();
+      await started;
+      // another tool call edits the transcript meanwhile
+      const edit = mcp.apply([{ op: 'transcript.editWord', mediaId: 'm_talk', wordId: 'w1', text: 'dag' }], { source: 'mcp' });
+      await Promise.all([looking, edit]);
+    } finally {
+      fsp.readFile = readFile;
+      syncBuiltinESMExports();
+    }
+    const disk = JSON.parse(readFileSync(file, 'utf8')) as { words: { text: string }[] };
+    expect(disk.words.map((w) => w.text)).toEqual(['dag', 'iedereen']);
+    expect(mcp.transcripts.m_talk.words.map((w) => w.text)).toEqual(['dag', 'iedereen']);
+    await ws.close();
+    await studio.close();
   });
 });
 

@@ -481,7 +481,16 @@ export class ProjectStore extends EventEmitter {
     }
   }
 
-  /** Re-read files if another process changed project.json. Returns true when something changed. */
+  /**
+   * reloadFromDisk in turn with this store's edits, undos and transcript saves, so a reload never lands in
+   * the middle of one (an edit built on a transcript the reload replaces). For callers outside the queue
+   * (`Workspace.open` before each MCP tool call); the folder watcher already runs inside it.
+   */
+  refresh(): Promise<boolean> {
+    return this.serial(() => this.reloadFromDisk());
+  }
+
+  /** Re-read files if another process changed project.json, or a transcript or analysis. Returns true when something changed. */
   async reloadFromDisk(): Promise<boolean> {
     this.syncProgress();
     if (!existsSync(this.paths.project)) return false;

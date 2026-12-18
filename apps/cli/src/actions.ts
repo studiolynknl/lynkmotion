@@ -39,8 +39,9 @@ export class Workspace {
       s.catch(() => this.stores.delete(abs));
     }
     const store = await s;
-    // Another process (studio, CLI, a text editor) may have changed the project.
-    await store.reloadFromDisk();
+    // Another process (studio, CLI, a text editor) may have changed the project; in turn with this
+    // store's edits, as another tool call may be editing now.
+    await store.refresh();
     return store;
   }
 

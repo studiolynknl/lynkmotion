@@ -13,6 +13,9 @@ import { readPresence, clientsDir } from '../src/clients.ts';
 import { createMcpServer } from '../src/mcp.ts';
 import { assistantTools } from '../src/tools.ts';
 
+// the servers started here write in the user config folder (who is connected, keys): a folder of this file's own
+process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+
 afterAll(async () => { await closeRenderers(); });
 
 type TextContent = { type: 'text'; text: string };
@@ -147,7 +150,7 @@ describe('MCP server', () => {
   it('runs over stdio as `lynk mcp <dir>`', async () => {
     const dir = tempDir();
     await ProjectStore.init(dir, { name: 'Stdio reel' });
-    const transport = new StdioClientTransport({ command: process.execPath, args: [resolve(import.meta.dirname, '..', 'bin', 'lynk.mjs'), 'mcp', dir], stderr: 'pipe' });
+    const transport = new StdioClientTransport({ command: process.execPath, args: [resolve(import.meta.dirname, '..', 'bin', 'lynk.mjs'), 'mcp', dir], stderr: 'pipe', env: { ...process.env } as Record<string, string> });
     const client = new Client({ name: 'test', version: '0' });
     await client.connect(transport);
     const tools = (await client.listTools()).tools;
@@ -310,6 +313,33 @@ describe('MCP server', () => {
       await client.close();
       await server.close();
       expect(existsSync(file)).toBe(false);
+    });
+
+    it('says every 30 s that it is still there, so the studio can tell it from a killed one', async () => {
+      process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      try {
+        const server = createMcpServer();
+        const [a, b] = InMemoryTransport.createLinkedPair();
+        const client = new Client({ name: 'claude-ai', version: '1' });
+        await Promise.all([server.connect(a), client.connect(b)]);
+        const file = join(clientsDir(), `${process.pid}.json`);
+        await vi.waitFor(() => expect(existsSync(file)).toBe(true));
+        const first = JSON.parse(readFileSync(file, 'utf8')) as { at: number; since: number };
+        expect(first.since).toBe(first.at);
+        await new Promise((r) => setTimeout(r, 5));
+        vi.advanceTimersByTime(30_000);
+        const later = JSON.parse(readFileSync(file, 'utf8')) as { at: number; since: number };
+        expect(later.at).toBeGreaterThan(first.at);
+        expect(later.since).toBe(first.since);
+        await client.close();
+        await server.close();
+        // closed: no refresh brings the file back
+        vi.advanceTimersByTime(60_000);
+        expect(existsSync(file)).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

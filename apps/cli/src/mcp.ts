@@ -15,7 +15,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { randomBytes } from 'node:crypto';
 import { closeRenderers, type ProjectStore } from '@lynkmotion/engine';
 import { activityLabel } from './activity-label.ts';
-import { classifyClient, cleanName, clientsDir, removePresence, writePresence } from './clients.ts';
+import { classifyClient, cleanName, clientsDir, PRESENCE_REFRESH_MS, removePresence, writePresence } from './clients.ts';
 import { Workspace } from './actions.ts';
 import { currentProjectFile, projectName, readCurrentProject, readRecentProjects, settingsFile } from './current.ts';
 import { INSTRUCTIONS, runTool, TOOLS, type ToolContext, type ToolDef, type ToolResult } from './tools.ts';
@@ -114,17 +114,25 @@ export function createMcpServer(opts: { project?: string } = {}) {
     });
   }
 
-  // note who connected once the handshake is done; the studio shows it
+  // note who connected once the handshake is done; the studio shows it. The note is refreshed while this
+  // process runs: one not refreshed is left by a process that was killed, even if its pid is in use again.
   const presenceDir = clientsDir();
+  let refresh: NodeJS.Timeout | undefined;
   server.server.oninitialized = () => {
     const name = server.server.getClientVersion()?.name ?? '';
     const { app, label } = classifyClient(name);
     ctx.client = { app, label };
-    writePresence(presenceDir, { app, name: cleanName(name), label, pid: process.pid, at: Date.now() });
+    const at = Date.now();
+    const presence = { app, name: cleanName(name), label, pid: process.pid, at, since: at };
+    writePresence(presenceDir, presence);
+    clearInterval(refresh);
+    refresh = setInterval(() => writePresence(presenceDir, { ...presence, at: Date.now() }), PRESENCE_REFRESH_MS);
+    refresh.unref();
   };
 
   const close = server.close.bind(server);
   server.close = async () => {
+    clearInterval(refresh);
     removePresence(presenceDir, process.pid);
     await close();
     await ws.close();

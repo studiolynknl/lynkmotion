@@ -22,7 +22,7 @@ import {
 } from './actions.ts';
 import { createChat } from './assistant/chat-store.ts';
 import { isLang } from './assistant/prompt.ts';
-import { clientsDir, readPresence } from './clients.ts';
+import { clientsDir, readPresence, type ClientPresence } from './clients.ts';
 import { clearCurrentProject, writeCurrentProject } from './current.ts';
 import { createProvider } from './assistant/providers.ts';
 import {
@@ -355,10 +355,12 @@ export async function startStudioServer(opts: {
   // there (debounced: a write is a temp file and a rename). A crashed process leaves its file and fires no
   // event, so the list is also checked every few seconds; sendClients only broadcasts when it changed.
   const presenceDir = clientsDir();
-  let clientsJson = JSON.stringify(readPresence(presenceDir));
+  // who is connected, without the time each last said so (refreshed every 30 s): that alone is no news
+  const clientsKey = (clients: ClientPresence[]) => JSON.stringify(clients.map(({ at: _at, ...c }) => c));
+  let clientsJson = clientsKey(readPresence(presenceDir));
   const sendClients = () => {
     const clients = readPresence(presenceDir);
-    const json = JSON.stringify(clients);
+    const json = clientsKey(clients);
     if (json === clientsJson) return;
     clientsJson = json;
     broadcast({ type: 'clients', clients });

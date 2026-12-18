@@ -22,6 +22,9 @@ import { CHATGPT_MODEL, CLAUDE_MODEL, MAX_TOKENS } from '../src/assistant/models
 import { startStudioServer } from '../src/server.ts';
 import { anthropicError, closedPort, headerText, openaiError, startFakeApi, type FakeApi, type Reply } from './fake-providers.ts';
 
+// the servers started here write in the user config folder (who is connected, keys): a folder of this file's own
+process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+
 const apis: FakeApi[] = [];
 afterEach(async () => {
   for (const a of apis.splice(0)) await a.close();

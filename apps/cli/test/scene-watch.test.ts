@@ -7,6 +7,9 @@ import { ProjectStore, RenderRoutes } from '@lynkmotion/engine';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
 import { startStudioServer } from '../src/server.ts';
 
+// the servers started here write in the user config folder (who is connected, keys): a folder of this file's own
+process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+
 // every folder watch, so a test can reach the server's scene watcher
 const watched = vi.hoisted(() => [] as { dir: string; watcher: FSWatcher }[]);
 vi.mock('node:fs', async (importOriginal) => {

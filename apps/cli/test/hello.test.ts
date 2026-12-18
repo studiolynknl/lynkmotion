@@ -13,6 +13,9 @@ import { memoryKeyStore } from '../src/assistant/keys.ts';
 import { startStudioServer } from '../src/server.ts';
 import { startFakeApi } from './fake-providers.ts';
 
+// the servers started here write in the user config folder (who is connected, keys): a folder of this file's own
+process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+
 const gate = vi.hoisted(() => ({ hold: null as Promise<void> | null, reached: () => {} }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:fs/promises')>();

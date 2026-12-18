@@ -22,6 +22,8 @@ import { cutsProject } from './playback-bench.ts';
 
 // The studio servers below run for tests: their pages may take the ?lynk-test hook (window.__lynk).
 process.env.LYNK_STUDIO_TEST = '1';
+// the servers started here write in the user config folder (who is connected, keys): a folder of this file's own
+process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
 
 type Server = Awaited<ReturnType<typeof startStudioServer>>;
 type Page = Awaited<ReturnType<Awaited<ReturnType<typeof getBrowser>>['newPage']>>;
@@ -2707,7 +2709,7 @@ describe('connect dialog (e2e)', () => {
       // Claude edits over MCP from its own process, as it does for real: the status changes by itself while
       // it is connected, and the dialog stays open while Claude starts
       const claude = new Client({ name: 'claude-ai', version: '0' });
-      await claude.connect(new StdioClientTransport({ command: process.execPath, args: [LYNK, 'mcp', cp.dir], stderr: 'pipe' }));
+      await claude.connect(new StdioClientTransport({ command: process.execPath, args: [LYNK, 'mcp', cp.dir], stderr: 'pipe', env: { ...process.env } as Record<string, string> }));
       try {
         const r = await claude.callTool({ name: 'apply_ops', arguments: { ops: [{ op: 'project.update', name: 'Koppelen door Claude' }] } });
         expect(r.isError).toBeFalsy();

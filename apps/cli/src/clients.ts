@@ -1,7 +1,8 @@
 /**
  * Who is connected: each `lynk mcp` process writes a small file in the user config folder once its AI app
- * has said hello, and removes it on exit, so the studio can show "Verbonden met Claude". A process that
- * crashed leaves its file behind; readPresence checks the pid, so a dead one never shows.
+ * has said hello, refreshes it every 30 s, and removes it on exit, so the studio can show "Verbonden met
+ * Claude". A process that crashed leaves its file behind: readPresence checks the pid, and drops a file
+ * not refreshed for 90 s, as the system may have given that pid to another process.
  */
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,9 +16,16 @@ export interface ClientPresence {
   /** What the studio shows: "Claude", "ChatGPT" or the cleaned name. */
   label: string;
   pid: number;
-  /** When it connected (ms since epoch). */
+  /** When it last said it is still there (ms since epoch): refreshed every PRESENCE_REFRESH_MS. */
   at: number;
+  /** When it connected (ms since epoch); `at` in a file written before there was a refresh. */
+  since?: number;
 }
+
+/** How often a `lynk mcp` process refreshes its file. */
+export const PRESENCE_REFRESH_MS = 30_000;
+/** A file not refreshed for this long is left by a process that is gone, whatever process has its pid now. */
+export const PRESENCE_MAX_AGE_MS = 90_000;
 
 const MAX_LABEL = 40;
 
@@ -61,7 +69,10 @@ export function removePresence(dir: string, pid: number): void {
   }
 }
 
-/** The clients whose process still runs, newest first. Unreadable files are skipped. Never throws. */
+/**
+ * The clients whose process still runs, the newest connection first. Unreadable files are skipped, and a
+ * file not refreshed for PRESENCE_MAX_AGE_MS is removed. Never throws.
+ */
 export function readPresence(dir: string, isAlive: (pid: number) => boolean = alive): ClientPresence[] {
   let files: string[];
   try {
@@ -76,11 +87,15 @@ export function readPresence(dir: string, isAlive: (pid: number) => boolean = al
       const v = JSON.parse(readFileSync(join(dir, f), 'utf8')) as Partial<ClientPresence>;
       if (typeof v.pid !== 'number' || typeof v.at !== 'number' || typeof v.name !== 'string' || typeof v.label !== 'string') continue;
       if (v.app !== 'claude' && v.app !== 'chatgpt' && v.app !== 'other') continue;
+      if (Date.now() - v.at > PRESENCE_MAX_AGE_MS) {
+        rmSync(join(dir, f), { force: true });
+        continue;
+      }
       if (!isAlive(v.pid)) continue;
-      out.push({ app: v.app, name: v.name, label: v.label, pid: v.pid, at: v.at });
+      out.push({ app: v.app, name: v.name, label: v.label, pid: v.pid, at: v.at, since: typeof v.since === 'number' ? v.since : v.at });
     } catch {
-      // half-written or corrupt: skip
+      // half-written or corrupt, or not removable now: skip
     }
   }
-  return out.sort((a, b) => b.at - a.at);
+  return out.sort((a, b) => (b.since ?? b.at) - (a.since ?? a.at));
 }

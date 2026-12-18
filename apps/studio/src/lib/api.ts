@@ -17,7 +17,7 @@ export interface AgentConfig {
   config: Record<string, unknown>; command: string;
   chatgpt: { command: string; args: string[]; env: Record<string, string> };
 }
-export interface ClientPresence { app: 'claude' | 'chatgpt' | 'other'; name: string; label: string; pid: number; at: number }
+export interface ClientPresence { app: 'claude' | 'chatgpt' | 'other'; name: string; label: string; pid: number; at: number; since?: number }
 
 /** What an AI app's call was about (the engine's ActivityLabel): the chat panel turns it into a sentence. */
 export interface ActivityLabel {

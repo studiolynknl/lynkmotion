@@ -15,6 +15,9 @@ import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { applyOpsAction, frameAction } from '../src/actions.ts';
 import { createMcpServer } from '../src/mcp.ts';
 
+// the servers started here write in the user config folder (who is connected, keys): a folder of this file's own
+process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+
 afterAll(async () => { await closeRenderers(); });
 
 const ROOT = resolve(import.meta.dirname, '../../..');

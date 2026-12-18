@@ -15,6 +15,9 @@ import { clientsDir, writePresence } from '../src/clients.ts';
 import { frameAction } from '../src/actions.ts';
 import { defaultAgentConfig, fifo, startStudioServer } from '../src/server.ts';
 
+// the servers started here write in the user config folder (who is connected, keys): a folder of this file's own
+process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+
 afterAll(async () => { await closeRenderers(); });
 
 function nextMessage(ws: WebSocket, pred: (m: Record<string, unknown>) => boolean, ms = 5000): Promise<Record<string, unknown>> {
@@ -879,7 +882,7 @@ describe('studio server', () => {
 
       const byMcp = named('Van Claude');
       const client = new Client({ name: 'test', version: '0' });
-      await client.connect(new StdioClientTransport({ command: process.execPath, args: [LYNK, 'mcp', dir], stderr: 'pipe' }));
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [LYNK, 'mcp', dir], stderr: 'pipe', env: { ...process.env } as Record<string, string> }));
       try {
         const r = await client.callTool({ name: 'apply_ops', arguments: { ops: [{ op: 'project.update', name: 'Van Claude' }] } });
         expect(r.isError).toBeFalsy();
@@ -919,8 +922,13 @@ describe('studio server', () => {
       expect((await got).entries).toMatchObject([{ id: 'new', status: 'start' }]);
 
       const clients = nextMessage(ws, (m) => m.type === 'clients', 2000);
-      writePresence(clientsDir(), { app: 'chatgpt', name: 'chatgpt', label: 'ChatGPT', pid: process.pid, at: Date.now() });
+      const since = Date.now();
+      writePresence(clientsDir(), { app: 'chatgpt', name: 'chatgpt', label: 'ChatGPT', pid: process.pid, at: since, since });
       expect((await clients).clients).toMatchObject([{ app: 'chatgpt', label: 'ChatGPT' }]);
+      // its refresh every 30 s (the same app, a newer time) is no news
+      const again = nextMessage(ws, (m) => m.type === 'clients', 1500).then(() => 'sent', () => 'quiet');
+      writePresence(clientsDir(), { app: 'chatgpt', name: 'chatgpt', label: 'ChatGPT', pid: process.pid, at: since + 30_000, since });
+      expect(await again).toBe('quiet');
       ws.close();
     } finally {
       await srv.close();

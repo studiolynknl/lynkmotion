@@ -10,6 +10,9 @@ import { memoryKeyStore } from '../src/assistant/keys.ts';
 import { startStudioServer } from '../src/server.ts';
 import { startFakeApi } from './fake-providers.ts';
 
+// the servers started here write in the user config folder (who is connected, keys): a folder of this file's own
+process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+
 afterAll(async () => { await closeRenderers(); });
 
 it('undo of a reply from the chat (POST /api/chat/undo) takes the store under 50 ms with three 6,000-word transcripts', async () => {

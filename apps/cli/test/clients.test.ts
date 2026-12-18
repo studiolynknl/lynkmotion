@@ -24,7 +24,8 @@ describe('classifyClient', () => {
 });
 
 describe('presence files', () => {
-  const p = (pid: number, at: number) => ({ app: 'claude' as const, name: 'claude-ai', label: 'Claude', pid, at });
+  /** A presence `ago` ms old (refreshed then), connected `n` ms after the others. */
+  const p = (pid: number, n: number, ago = 1000) => ({ app: 'claude' as const, name: 'claude-ai', label: 'Claude', pid, at: Date.now() - ago, since: Date.now() - 60_000 + n });
 
   it('lists live clients, newest first', () => {
     const dir = join(tempDir('lynk-clients-'), 'mcp-clients');
@@ -37,6 +38,20 @@ describe('presence files', () => {
     writePresence(dir, p(11, 1));
     writePresence(dir, p(12, 2));
     expect(readPresence(dir, (pid) => pid === 11).map((x) => x.pid)).toEqual([11]);
+  });
+  it('leaves out and removes a client that has not said it is there for 90 s, even when its pid runs', () => {
+    const dir = join(tempDir('lynk-clients-'), 'mcp-clients');
+    // a `lynk mcp` that was killed: the system gave its pid to another process
+    writePresence(dir, p(11, 1, 2 * 60_000));
+    writePresence(dir, p(12, 2, 80_000));
+    expect(readPresence(dir, () => true).map((x) => x.pid)).toEqual([12]);
+    expect(existsSync(join(dir, '11.json'))).toBe(false);
+  });
+  it('lists the newest connection first, however recently each said it is there', () => {
+    const dir = join(tempDir('lynk-clients-'), 'mcp-clients');
+    writePresence(dir, p(11, 1, 0));
+    writePresence(dir, p(12, 2, 20_000));
+    expect(readPresence(dir, () => true).map((x) => x.pid)).toEqual([12, 11]);
   });
   it('skips bad files and a missing folder', () => {
     const dir = join(tempDir('lynk-clients-'), 'mcp-clients');

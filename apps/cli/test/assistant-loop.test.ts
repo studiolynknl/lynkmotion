@@ -23,6 +23,9 @@ import { assistantTools, runTool, TOOLS } from '../src/tools.ts';
 import { startStudioServer } from '../src/server.ts';
 import { anthropicError, startFakeApi, type Reply } from './fake-providers.ts';
 
+// the servers started here write in the user config folder (who is connected, keys): a folder of this file's own
+process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+
 afterAll(async () => { await closeRenderers(); });
 beforeEach(() => resetJourney());
 

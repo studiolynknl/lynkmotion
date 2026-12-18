@@ -16,7 +16,9 @@ function err(project: Project, ops: unknown[], ctx = {}) {
 describe('prototype safety (core-1, core-12)', () => {
   it('does not pollute Object.prototype through clip.update set', () => {
     const op = JSON.parse('{"op":"clip.update","id":"c_t","set":{"style":{"__proto__":{"polluted1":"yes"}}}}');
-    applyOps(fixtureProject(), [op]);
+    const e1 = err(fixtureProject(), [op]);
+    expect(e1.code).toBe('INVALID');
+    expect(e1.path).toBe('set.style.__proto__');
     const op2 = JSON.parse('{"op":"clip.update","id":"c_t","set":{"__proto__":{"polluted2":"yes"}}}');
     applyOps(fixtureProject(), [op2]);
     expect(({} as any).polluted1).toBeUndefined();

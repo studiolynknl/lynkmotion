@@ -196,12 +196,12 @@ function parseClip(input: unknown, path: string): Clip {
 /** Keys that would reach Object.prototype through a merge; op JSON comes from agents, so never follow them. */
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-function deepMerge(target: Record<string, unknown>, patch: Record<string, unknown>) {
+function deepMerge(target: Record<string, unknown>, patch: Record<string, unknown>, path: string) {
   for (const [k, v] of Object.entries(patch)) {
-    if (UNSAFE_KEYS.has(k)) fail('INVALID', `Unknown field "${k}".`, 'Remove it; see `lynk reference clips` for clip fields.', k);
+    if (UNSAFE_KEYS.has(k)) fail('INVALID', `Unknown field "${k}".`, 'Remove it; see `lynk reference clips` for clip fields.', `${path}.${k}`);
     if (v === null) delete target[k];
     else if (typeof v === 'object' && !Array.isArray(v) && typeof target[k] === 'object' && target[k] !== null && !Array.isArray(target[k])) {
-      deepMerge(target[k] as Record<string, unknown>, v as Record<string, unknown>);
+      deepMerge(target[k] as Record<string, unknown>, v as Record<string, unknown>, `${path}.${k}`);
     } else target[k] = structuredClone(v);
   }
 }
@@ -392,7 +392,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
     if ('id' in op.set && op.set.id !== f.clip.id) fail('INVALID', 'Cannot change a clip id.', undefined, 'set.id');
     if ('type' in op.set && op.set.type !== f.clip.type) fail('INVALID', 'Cannot change a clip type; remove it and add a new clip.', undefined, 'set.type');
     const draft = structuredClone(f.clip) as unknown as Record<string, unknown>;
-    deepMerge(draft, op.set);
+    deepMerge(draft, op.set, 'set');
     if (typeof draft.start === 'string') draft.start = parsedTime(st, draft.start, 'set.start');
     if (typeof draft.duration === 'string') draft.duration = parsedTime(st, draft.duration, 'set.duration');
     const clip = parseClip(draft, 'set');
@@ -784,7 +784,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
       if (!preset) fail('NOT_FOUND', `Unknown caption preset "${op.preset}".`, `Presets: ${Object.keys(CAPTION_STYLE_PRESETS).join(', ')}.`);
       style = { preset: op.preset, ...structuredClone(preset.style) };
     }
-    deepMerge(style, op.style ?? {});
+    deepMerge(style, op.style ?? {}, 'style');
     f.track.clips[f.index] = parseClip({ ...f.clip, style }, '');
   },
 

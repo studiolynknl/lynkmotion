@@ -1,6 +1,11 @@
 /** Beat detection on the 8 kHz mono PCM the analysis decodes: tempo and beat times of music. */
+import { execFile } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { detectBeats } from '../src/index.ts';
+import { beatsOf, detectBeats } from '../src/index.ts';
+import { tempDir, wavOf } from './fixtures.ts';
 
 const RATE = 8000;
 
@@ -73,11 +78,68 @@ describe('detectBeats', () => {
     expect(matched(beats, r.beats)).toBeGreaterThanOrEqual(0.9);
   });
 
+  it('finds the beats of a quiet kick drum, at -26 dBFS with nothing else', () => {
+    // the strength floor that keeps steady tones out must let a soft but real pulse through
+    const bpm = 120;
+    const pcm = new Int16Array(20 * RATE);
+    const beats: number[] = [];
+    for (let t = 0.25; t < 19.6; t += 60 / bpm) {
+      beats.push(t);
+      for (let k = 0; k < 0.4 * RATE; k++) {
+        const s = k / RATE;
+        // a sine falling from 105 Hz to 45 Hz, dying away over 0.1 s or so
+        const phase = 2 * Math.PI * (45 * s + 60 * 0.03 * (1 - Math.exp(-s / 0.03)));
+        pcm[Math.round(t * RATE) + k] += Math.round(0.05 * 32767 * Math.exp(-s / 0.12) * Math.sin(phase));
+      }
+    }
+    const r = detectBeats(pcm, RATE);
+    expect(r).not.toBeNull();
+    expect(Math.abs(r!.bpm - bpm)).toBeLessThanOrEqual(2);
+    expect(matched(beats, r!.beats)).toBeGreaterThanOrEqual(0.9);
+  });
+
   it('finds no beats in white noise', () => {
     const rand = random(7);
     const pcm = new Int16Array(10 * RATE);
     for (let i = 0; i < pcm.length; i++) pcm[i] = Math.round((rand() * 2 - 1) * 8000);
     expect(detectBeats(pcm, RATE)).toBeNull();
+  });
+
+  /** Steady tones from quiet to near full scale, from a low bass note to a high whistle. */
+  const LEVELS = [0.02, 0.125, 0.5, 0.9];
+  const FREQUENCIES = [80, 110, 220, 440, 1000, 2000];
+
+  it('finds no beats in a steady tone, at any level or pitch', () => {
+    const found: string[] = [];
+    for (const level of LEVELS) {
+      for (const hz of FREQUENCIES) {
+        const pcm = new Int16Array(8 * RATE);
+        for (let i = 0; i < pcm.length; i++) pcm[i] = Math.round(level * 32767 * Math.sin((2 * Math.PI * hz * i) / RATE));
+        const r = detectBeats(pcm, RATE);
+        if (r) found.push(`${hz} Hz at ${level}: ${r.beats.length} beats at ${r.bpm} BPM`);
+      }
+    }
+    expect(found).toEqual([]);
+  });
+
+  it("finds no beats in a steady tone after FFmpeg's AAC encoder, the way music is imported", async () => {
+    // the encoder adds a faint ripple that repeats with its frames: it must not read as a pulse
+    const dir = tempDir();
+    const tones = LEVELS.flatMap((level) => FREQUENCIES.map((hz) => ({ level, hz, file: join(dir, `${hz}-${level}.m4a`) })));
+    for (const t of tones) writeFileSync(t.file.replace(/m4a$/, 'wav'), wavOf(48000, 8, (s) => t.level * Math.sin(2 * Math.PI * t.hz * s)));
+    // stereo at the encoder's default bitrate, like the test music; one FFmpeg per level, side by side
+    await Promise.all(LEVELS.map((level) => {
+      const some = tones.filter((t) => t.level === level);
+      const args = ['-v', 'error', '-nostdin', '-y', ...some.flatMap((t) => ['-i', t.file.replace(/m4a$/, 'wav')])];
+      some.forEach((t, i) => args.push('-map', `${i}:a`, '-ac', '2', '-c:a', 'aac', t.file));
+      return promisify(execFile)(process.env.LYNK_FFMPEG || 'ffmpeg', args, { timeout: 60_000 });
+    }));
+    const found: string[] = [];
+    await Promise.all(tones.map(async (t) => {
+      const r = await beatsOf(t.file);
+      if (r.beats?.length) found.push(`${t.hz} Hz at ${t.level}: ${r.beats.length} beats at ${r.bpm} BPM`);
+    }));
+    expect(found).toEqual([]);
   });
 
   it('finds no beats in silence or in audio under 4 s', () => {

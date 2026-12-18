@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { noteProxyRead, ProjectStore, probe } from '../src/index.ts';
-import { childProcesses, longTalkVideo, longTranscriptProject, median, tempDir, testMedia } from './fixtures.ts';
+import { childProcesses, clickTrack, longTalkVideo, longTranscriptProject, median, steadyTone, tempDir, testMedia } from './fixtures.ts';
 
 const ENGINE = resolve(import.meta.dirname, '..', 'src', 'index.ts');
 const REPO = resolve(import.meta.dirname, '..', '..', '..');
@@ -493,12 +493,13 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     /** A project with a 120 BPM click track, a steady tone and a video, whose analyses are as an older version wrote them (no beats). */
     async function oldProject() {
       const dir = tempDir();
-      const clicks = join(dir, 'clicks.m4a');
-      execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', "aevalsrc='0.8*sin(2*PI*2000*t)*lt(mod(t-0.25,0.5),0.005)*gte(t,0.25)':s=48000:d=12",
-        '-c:a', 'aac', '-b:a', '192k', clicks]);
+      const clicks = join(dir, 'clicks.wav');
+      writeFileSync(clicks, clickTrack(48000, 12, 0.25, 0.5));
       const s = await ProjectStore.init(join(dir, 'p'), {});
       const music = await s.importMedia(clicks);
-      const tone = await s.importMedia(testMedia().music);
+      const toneFile = join(dir, 'tone.wav');
+      writeFileSync(toneFile, steadyTone(48000, 8));
+      const tone = await s.importMedia(toneFile);
       const video = await s.importMedia(testMedia().talk, { faces: false });
       expect(s.analysis[music.id].beats?.length).toBeGreaterThan(0);
       for (const id of [music.id, tone.id]) {

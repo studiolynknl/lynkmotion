@@ -18,6 +18,19 @@ const PRIOR_OCTAVES = 1;
  */
 const MIN_PULSE = 0.2;
 const MIN_PULSE_FRAMES = 5;
+/**
+ * The least onset strength the beats must have on average, as if every bin of the spectrum rose by
+ * this many dB at once: 1 dB, about the smallest change in level one hears. The pulse test above is
+ * relative (the autocorrelation is divided by the curve's own energy), so a curve that barely wobbles
+ * passes it when the wobble repeats exactly, and steady sound makes such wobbles. A tone's phase in
+ * the window moves on by the same step every hop, and its spectrum, which interferes with its own
+ * mirror image, changes a little with that phase; notes a few Hz apart beat against each other; an
+ * AAC encoder's faint ripple repeats with its frames. Measured on tones and chords from 30 Hz to 4 kHz
+ * and on tones after AAC encoding, these stay under 0.6 dB, while a lone kick drum at -26 dBFS gives
+ * 3.5 dB and a drum pattern over a held chord 20 dB. The onset curve sums rises of the log spectrum,
+ * which do not depend on the level (but for the faintest bins), so one floor holds for quiet and loud audio.
+ */
+const MIN_BEAT_RISE_DB = 1;
 /** How strictly beats keep the tempo: the cost of a beat interval τ is TIGHTNESS · ln(τ / period)². */
 const TIGHTNESS = 100;
 
@@ -35,6 +48,9 @@ export function detectBeats(pcm: Int16Array, sampleRate: number): Beats | null {
   const period = tempoPeriod(onset, fps);
   if (period === null) return null;
   const frames = trim(trackBeats(onset, period), onset);
+  // the beats must be onsets one hears, not a repeating wobble of a steady sound (see MIN_BEAT_RISE_DB)
+  const bins = size / 2 + 1;
+  if (meanNear(onset, frames) < bins * Math.log(10 ** (MIN_BEAT_RISE_DB / 20))) return null;
   // a frame's time is the middle of its window
   const at = (f: number) => (f * hop + size / 2) / sampleRate;
   const times = frames.map((f) => at(refine(onset, f))).filter((t) => t >= 0 && t <= duration);
@@ -178,10 +194,19 @@ function trackBeats(onset: Float64Array, period: number): number[] {
   return beats.reverse();
 }
 
+/** The onset strength at frame `f`: the strongest of it and its neighbours, as a beat may sit a frame off its onset. */
+function near(onset: Float64Array, f: number): number {
+  return Math.max(onset[f - 1] ?? 0, onset[f], onset[f + 1] ?? 0);
+}
+
+/** The mean onset strength at `frames`, 0 for none. */
+function meanNear(onset: Float64Array, frames: number[]): number {
+  return frames.reduce((sum, f) => sum + near(onset, f), 0) / (frames.length || 1);
+}
+
 /** Drop beats at the start and the end that fall on no onset (a quiet intro or ending the sequence ran on through). */
 function trim(beats: number[], onset: Float64Array): number[] {
-  const near = (f: number) => Math.max(onset[f - 1] ?? 0, onset[f], onset[f + 1] ?? 0);
-  const strength = beats.map(near);
+  const strength = beats.map((f) => near(onset, f));
   const rms = Math.sqrt(strength.reduce((s, v) => s + v * v, 0) / (strength.length || 1));
   let first = 0;
   let last = beats.length - 1;

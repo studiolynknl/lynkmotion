@@ -11,7 +11,7 @@ import type { MediaAsset } from '@lynkmotion/core';
 import {
   analyzeMedia, audioGraph, beatsOf, detectScenes, detectSilences, makeFilmstrip, measureLoudness, parseSceneLog, parseSilenceLog, probe, waveformPeaks,
 } from '../src/index.ts';
-import { tempDir, testMedia } from './fixtures.ts';
+import { clickTrack, steadyTone, tempDir, testMedia } from './fixtures.ts';
 
 vi.mock('node:child_process', async (orig) => {
   const real = await orig<typeof import('node:child_process')>();
@@ -54,22 +54,6 @@ afterAll(() => {
  */
 const LIMIT = { timeout: 60_000 };
 
-/** 16-bit mono WAV: a 5 ms 2 kHz click at 0.8 every `every` s from `first` s on, `seconds` long. */
-function clickTrack(rate: number, seconds: number, first: number, every: number): Buffer {
-  const n = rate * seconds;
-  const data = Buffer.alloc(n * 2);
-  for (let i = 0; i < n; i++) {
-    const t = i / rate;
-    const on = t >= first && (t - first) % every < 0.005;
-    data.writeInt16LE(on ? Math.round(0.8 * 32767 * Math.sin(2 * Math.PI * 2000 * t)) : 0, i * 2);
-  }
-  const head = Buffer.alloc(44);
-  head.write('RIFF', 0); head.writeUInt32LE(36 + data.length, 4); head.write('WAVE', 8);
-  head.write('fmt ', 12); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
-  head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
-  head.write('data', 36); head.writeUInt32LE(data.length, 40);
-  return Buffer.concat([head, data]);
-}
 
 async function assetOf(file: string): Promise<MediaAsset> {
   const { kind, ...p } = await probe(file);
@@ -131,10 +115,8 @@ describe('media analysis', () => {
   it('finds the beats of music in the same decode, and none for video', async () => {
     const dir = tempDir();
     // 120 BPM: a 5 ms 2 kHz click every 0.5 s from 0.25 s on, for 12 s
-    const clicks = join(dir, 'clicks.m4a');
-    const wav = join(dir, 'clicks.wav');
-    writeFileSync(wav, clickTrack(48000, 12, 0.25, 0.5));
-    execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-y', '-i', wav, '-c:a', 'aac', '-b:a', '192k', clicks], LIMIT);
+    const clicks = join(dir, 'clicks.wav');
+    writeFileSync(clicks, clickTrack(48000, 12, 0.25, 0.5));
     const asset = await assetOf(clicks);
     expect(asset.kind).toBe('audio');
     vi.mocked(childProcess.spawn).mockClear();
@@ -146,7 +128,9 @@ describe('media analysis', () => {
     // the step on its own (for analyses made before it) finds the same
     expect(await beatsOf(clicks)).toEqual({ beats: a.beats, bpm: a.bpm });
     // a steady tone has no pulse: no beats, and the step has run (it is not run again)
-    const tone = await analyzeMedia(await assetOf(testMedia().music), testMedia().music, cachePaths(join(dir, 't')));
+    const toneFile = join(dir, 'tone.wav');
+    writeFileSync(toneFile, steadyTone(48000, 8));
+    const tone = await analyzeMedia(await assetOf(toneFile), toneFile, cachePaths(join(dir, 't')));
     expect(tone.beats).toEqual([]);
     expect(tone).not.toHaveProperty('bpm');
     const video = await analyzeMedia(await assetOf(testMedia().talk), testMedia().talk, cachePaths(join(dir, 'v')));

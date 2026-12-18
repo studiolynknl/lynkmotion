@@ -226,3 +226,30 @@ export function running(pid: number): boolean {
     return false;
   }
 }
+
+/**
+ * 16-bit mono WAV of `seconds` at `rate`, each sample from `at(t)` in -1..1. Beat tests write their
+ * audio as WAV, not AAC: the analysis then reads exactly the samples the test wrote, and no encoder
+ * runs (FFmpeg 9.1's AAC encoder can stall on a click track in mono at 192 kb/s).
+ */
+export function wavOf(rate: number, seconds: number, at: (t: number) => number): Buffer {
+  const n = rate * seconds;
+  const data = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i++) data.writeInt16LE(Math.round(32767 * at(i / rate)), i * 2);
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0); head.writeUInt32LE(36 + data.length, 4); head.write('WAVE', 8);
+  head.write('fmt ', 12); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+  head.write('data', 36); head.writeUInt32LE(data.length, 40);
+  return Buffer.concat([head, data]);
+}
+
+/** A 5 ms 2 kHz click at 0.8 every `every` s from `first` s on (120 BPM for every = 0.5). */
+export function clickTrack(rate: number, seconds: number, first: number, every: number): Buffer {
+  return wavOf(rate, seconds, (t) => (t >= first && (t - first) % every < 0.005 ? 0.8 * Math.sin(2 * Math.PI * 2000 * t) : 0));
+}
+
+/** A steady 220 Hz tone at 0.5: no pulse. */
+export function steadyTone(rate: number, seconds: number): Buffer {
+  return wavOf(rate, seconds, (t) => 0.5 * Math.sin(2 * Math.PI * 220 * t));
+}

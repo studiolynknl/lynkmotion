@@ -378,7 +378,8 @@ describe('studio server', () => {
       for (const id of ids) expect(state.analyzing.includes(id) || !!state.analysis[id], id).toBe(true);
       await expect.poll(() => ids.filter((id) => store.analysis[id]).length, { timeout: 60_000 }).toBe(5);
       expect(most).toBe(2);
-      expect(store.analyzing.size).toBe(0);
+      // analyze() stores the result, then ends its pending marker, then leaves `analyzing`
+      await expect.poll(() => store.analyzing.size, { timeout: 5000 }).toBe(0);
     } finally {
       await srv.close();
     }

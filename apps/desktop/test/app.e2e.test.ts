@@ -654,6 +654,26 @@ describe('the window keeps its own pages', () => {
       await app.close();
     }
   }, 120_000);
+
+  it('reloads the page and logs it when the renderer process crashes', async () => {
+    const userData = withRecent([]);
+    const { app, page } = await launch(userData, {}, 'nl');
+    try {
+      await page.waitForSelector('[data-testid=welcome]');
+      await page.evaluate(() => { (window as unknown as { beforeCrash: boolean }).beforeCrash = true; });
+      // as Electron reports a crashed renderer (a real crash also takes Playwright's own connection to the page down)
+      await app.evaluate(({ BrowserWindow }) => {
+        const wc = BrowserWindow.getAllWindows()[0].webContents;
+        wc.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 139 });
+      });
+      // a fresh page: the welcome screen again, without what the old page held
+      await expect.poll(() => page.evaluate(() => !(window as unknown as { beforeCrash?: boolean }).beforeCrash && !!document.querySelector('[data-testid=welcome]')).catch(() => false), { timeout: 20_000 }).toBe(true);
+      const mainLog = () => { try { return readFileSync(join(userData, 'logs', 'main.log'), 'utf8'); } catch { return ''; } };
+      await expect.poll(mainLog, { timeout: 5_000 }).toMatch(/render process gone \(crashed, exit code 139\)/);
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
 });
 
 describe('studio server process', () => {

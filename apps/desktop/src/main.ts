@@ -616,6 +616,17 @@ function createWindow() {
     e.preventDefault();
     if (/^https?:\/\//.test(url)) void shell.openExternal(url);
   });
+  // a crashed page leaves a blank window: logged, and the page loads again (three times a minute at
+  // most, so a page that crashes as it loads does not loop)
+  let reloads: number[] = [];
+  win.webContents.on('render-process-gone', (_e, d) => {
+    log(`render process gone (${d.reason}, exit code ${d.exitCode})`);
+    const now = Date.now();
+    reloads = reloads.filter((t) => now - t < 60_000);
+    if (d.reason === 'clean-exit' || reloads.length >= 3 || !win) return;
+    reloads.push(now);
+    win.webContents.reload();
+  });
   win.on('closed', () => {
     win = null;
   });
@@ -674,6 +685,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('window-all-closed', () => app.quit());
+  // the GPU process and other helpers: Chromium restarts them itself; the log says it happened
+  app.on('child-process-gone', (_e, d) => log(`child process gone: ${d.type}${d.name ? ` (${d.name})` : ''}, ${d.reason}, exit code ${d.exitCode}`));
 
   let quitting = false;
   app.on('before-quit', (e) => {

@@ -138,6 +138,9 @@ export function Viewer({ onCanvas, onFit }: { onCanvas?: (canvas: HTMLCanvasElem
   const shown = dragProject ?? project;
   const { width: W, height: H } = project.settings;
   const duration = projectDuration(project);
+  /** Read by the playback clock, which starts once per play: an edit while playing moves the end it stops at. */
+  const durationRef = useRef(duration);
+  durationRef.current = duration;
   // The video fits the stage with a small margin: height-driven for portrait, never overflowing.
   /** The stage has a size: until then the frame is not shown (a 0×0 stage would give a 1×1 box). */
   const measured = stage.w > 0 && stage.h > 0;
@@ -244,6 +247,18 @@ export function Viewer({ onCanvas, onFit }: { onCanvas?: (canvas: HTMLCanvasElem
     return () => { cancelled = true; };
   }, [shown, analysis, denoised, fonts, sceneVersions, time, playing, box.w, box.h, measured, lateImages]);
 
+  // While playing, every edit reaches the engine at once (no paused render): the next frame draws and
+  // sounds the new project, with its envelopes and cleaned audio.
+  /** The envelopes' speech regions come from the transcripts: a new transcript changes what "Zachter bij spraak" does. */
+  const transcripts = useStudio((s) => s.transcripts);
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine || !playing) return;
+    engine.setAudioData(previewEnvelopes(shown));
+    engine.setDenoised(new Set(denoised));
+    void engine.setProject(shown, analysis, fonts, sceneVersions).then(() => engine.resize(box.w, box.h, window.devicePixelRatio || 1));
+  }, [playing, shown, analysis, transcripts, denoised, fonts, sceneVersions, box.w, box.h]);
+
   // Playback clock. It runs from an anchor (position, moment, rate) and publishes every new anchor, so the
   // timeline's playhead line can move with it on the compositor.
   useEffect(() => {
@@ -253,7 +268,7 @@ export function Viewer({ onCanvas, onFit }: { onCanvas?: (canvas: HTMLCanvasElem
     let stopped = false;
     let anchor: Motion = { from: useStudio.getState().time, at: performance.now(), rate: useStudio.getState().rate };
     playhead.setMotion(anchor);
-    const at = (now: number) => Math.min(duration, Math.max(0, anchor.from + (anchor.rate * (now - anchor.at)) / 1000));
+    const at = (now: number) => Math.min(durationRef.current, Math.max(0, anchor.from + (anchor.rate * (now - anchor.at)) / 1000));
     // A new rate takes effect when it is set: anchor again from where the clock is at that moment.
     const offRate = useStudio.subscribe((s, prev) => {
       if (stopped || s.rate === prev.rate || s.rate === anchor.rate) return;
@@ -262,9 +277,6 @@ export function Viewer({ onCanvas, onFit }: { onCanvas?: (canvas: HTMLCanvasElem
       playhead.setMotion(anchor);
       playhead.set(anchor.from);
     });
-    engine.setAudioData(previewEnvelopes(project));
-    engine.setDenoised(new Set(useStudio.getState().denoised));
-    void engine.setProject(project, analysis, fonts, sceneVersions).then(() => engine.resize(box.w, box.h, window.devicePixelRatio || 1));
     // The clock writes the playhead, not the store: only what shows the playhead follows it.
     const tick = (now: number) => {
       if (stopped || !useStudio.getState().playing) return;
@@ -274,9 +286,10 @@ export function Viewer({ onCanvas, onFit }: { onCanvas?: (canvas: HTMLCanvasElem
         playhead.setMotion(anchor);
       }
       const t = at(now);
-      if ((anchor.rate > 0 && t >= duration) || (anchor.rate < 0 && t <= 0)) {
+      const end = durationRef.current;
+      if ((anchor.rate > 0 && t >= end) || (anchor.rate < 0 && t <= 0)) {
         useStudio.getState().setPlaying(false);
-        useStudio.getState().setTime(snapToFrame(anchor.rate > 0 ? duration : 0));
+        useStudio.getState().setTime(snapToFrame(anchor.rate > 0 ? end : 0));
         return;
       }
       playhead.set(t);

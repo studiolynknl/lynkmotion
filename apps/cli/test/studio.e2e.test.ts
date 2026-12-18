@@ -3229,6 +3229,42 @@ describe('playback with 200 cuts (e2e)', () => {
     }
   });
 
+  it('a volume change while playing reaches the sound within a few frames', async () => {
+    type Clip0 = { id: string; start: number; duration: number; volume: number };
+    type Lynk = { previewGain?: (id: string) => number | undefined; playhead: { get(): number }; useStudio: { getState(): { setPlaying(p: boolean): void; project: { tracks: { clips: Clip0[] }[] } }; subscribe(f: (s: { project: { tracks: { clips: Clip0[] }[] } }) => void): () => void } };
+    await seekTo(0);
+    try {
+      await pc.click('[data-testid=play]');
+      await pc.waitForTimeout(400);
+      // from the moment the page has the edit: frames until the clip that plays is heard at its new volume
+      const frames = pc.evaluate(() => new Promise<number>((resolve) => {
+        const { previewGain, useStudio, playhead } = (window as unknown as { __lynk: Lynk }).__lynk;
+        const gainNow = () => {
+          const t = playhead.get();
+          const clip = useStudio.getState().project.tracks[0].clips.find((c) => t >= c.start && t < c.start + c.duration);
+          return clip ? previewGain?.(clip.id) : undefined;
+        };
+        const off = useStudio.subscribe((st) => {
+          if (st.project.tracks[0].clips[0].volume !== 0.5) return;
+          off();
+          let n = 0;
+          const tick = () => {
+            if (gainNow() === 0.5 || n >= 30) resolve(n);
+            else { n++; requestAnimationFrame(tick); }
+          };
+          tick();
+        });
+      }));
+      const ops = (await state0()).tracks[0].clips.filter((c) => c.type === 'video').map((c) => ({ op: 'clip.update', id: c.id, set: { volume: 0.5 } }));
+      const r = await fetch(`${cs.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops, source: 'test' }) });
+      expect(r.ok).toBe(true);
+      expect(await frames).toBeLessThanOrEqual(3);
+    } finally {
+      await pc.evaluate(() => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().setPlaying(false));
+      await pc.waitForTimeout(300);
+    }
+  });
+
   it('the playhead line stays with the clock when it holds or runs at another rate', async () => {
     type Lynk = { playhead: { get(): number }; useStudio: { getState(): { playing: boolean; setRate(r: number): void; setPlaying(p: boolean): void } } };
     const setRate = (r: number) => pc.evaluate((x) => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().setRate(x), r);
@@ -3414,6 +3450,28 @@ describe('playback with 200 cuts (e2e)', () => {
     await expect.poll(async () => Number((await active())[0]?.slice(1) ?? 0), { timeout: 5000 }).toBeGreaterThan(32);
     await pc.click('[data-testid=play]');
     await pc.click('[data-testid=tab-inspector]');
+  });
+
+  it('shortening the timeline while playing stops at the new end', async () => {
+    type Lynk = { useStudio: { getState(): { playing: boolean; time: number; setPlaying(p: boolean): void } } };
+    const now = () => pc.evaluate(() => { const s = (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState(); return { playing: s.playing, time: s.time }; });
+    await seekTo(0);
+    try {
+      await pc.click('[data-testid=play]');
+      await pc.waitForTimeout(300);
+      expect((await now()).playing).toBe(true);
+      // an agent cuts everything after 1.5 s while she watches (the clips' starts are float sums: give a frame of room)
+      const end = Math.max(...(await state0()).tracks.flatMap((t) => t.clips.map((c) => c.start + c.duration)));
+      const r = await fetch(`${cs.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops: [{ op: 'timeline.removeRange', start: 1.5, end }], source: 'test' }) });
+      expect(r.ok).toBe(true);
+      const shorter = Math.max(...(await state0()).tracks.flatMap((t) => t.clips.map((c) => c.start + c.duration)));
+      expect(shorter).toBeLessThan(1.6);
+      await expect.poll(async () => (await now()).playing, { timeout: 4000 }).toBe(false);
+      expect(Math.abs((await now()).time - shorter)).toBeLessThan(1 / 30 + 1e-6);
+    } finally {
+      await pc.evaluate(() => (window as unknown as { __lynk: Lynk }).__lynk.useStudio.getState().setPlaying(false));
+      await pc.waitForTimeout(300);
+    }
   });
 
   it('logged no errors in the page', () => {

@@ -1400,17 +1400,21 @@ describe('Stiltes weghalen (e2e)', () => {
     const d = tempDir('lynk-e2e-silences-');
     const m = testMedia();
     const store = await ProjectStore.init(d, { name: 'Stiltes' });
-    // the talking head is silent at 2-3 s and 4.5-5 s; b-roll with sound covers the first silence
+    // the talking head is silent at 2-3 s and 4.5-5 s; b-roll with sound covers the first silence, and music
+    // that is not transcribed (so it counts as music) is cut with the second
     const talk = await store.importMedia(m.talk, { id: 'm_talk' });
     await store.saveTranscript(talk.id, {
       format: 'lynkmotion.transcript', version: 1, mediaId: talk.id, provider: 'fixture',
       words: [{ id: 'w0', text: 'Hallo', start: 0.2, end: 0.6 }, { id: 'w1', text: 'daar', start: 3.2, end: 3.6 }],
     });
     const broll = await store.importMedia(m.rotated, { id: 'm_broll' });
+    const music = await store.importMedia(m.music, { id: 'm_music' });
     const [main, overlay] = store.project.tracks;
     const r = await store.apply([
       { op: 'clip.add', trackId: main.id, clip: { id: 'c_video', type: 'video', mediaId: talk.id, start: 0 } },
       { op: 'clip.add', trackId: overlay.id, clip: { id: 'c_broll', type: 'video', mediaId: broll.id, start: 1.5 } },
+      { op: 'track.add', kind: 'audio', id: 't_music', index: 0 },
+      { op: 'clip.add', trackId: 't_music', clip: { id: 'c_music', type: 'audio', mediaId: music.id, start: 0 } },
     ]);
     if (!r.ok) throw new Error(JSON.stringify(r.error));
     store.close();
@@ -1426,13 +1430,17 @@ describe('Stiltes weghalen (e2e)', () => {
     await sd?.srv.close();
   });
 
-  it('shows which clip kept a silence from being cut', async () => {
+  it('says in Dutch which clip kept a silence and which was cut as music, by their names', async () => {
     await sd.page.click('[data-testid=remove-silences]');
     const toast = sd.page.locator('[data-testid=error-toast]');
     await toast.waitFor();
     const text = await toast.innerText();
-    expect(text).toContain('Niet alle stiltes zijn weggehaald');
-    expect(text).toContain('c_broll (has sound there)');
+    expect(text).toContain('Stiltes weghalen');
+    expect(text).toContain('Niet overal geknipt: onder rotated.mp4 klinkt nog geluid.');
+    expect(text).toContain('Telt als muziek (niet uitgeschreven): music.m4a.');
+    // no English core sentence and no clip ids
+    expect(text).not.toContain('has sound there');
+    expect(text).not.toContain('c_');
   });
 });
 

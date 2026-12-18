@@ -3,9 +3,10 @@ import { clipEnd, clipMarks, findMedia, projectDuration, snapTime, toClock, toSh
 import { api } from '../lib/api.ts';
 import { cssVar } from '../lib/cssVar.ts';
 import { playhead } from '../lib/playhead.ts';
+import { silenceNotice } from '../lib/silenceNotice.ts';
 import { tickLefts, visibleTicks } from '../lib/ticks.ts';
 import { snapToFrame, useStudio } from '../lib/store.ts';
-import { useStrings } from '../strings/index.ts';
+import { getLang, useStrings } from '../strings/index.ts';
 import { Icon } from './Icon.tsx';
 import { NoteEditor } from './Notes.tsx';
 
@@ -340,10 +341,11 @@ export function Timeline() {
     if (res.ok && res.created?.[0]) useStudio.getState().select([res.created[0]]);
   };
 
-  // the op's warnings say which clips kept silences from being cut: she sees them, not an unexplained partial cut
+  // which clips kept silences from being cut, or were cut as music: she reads it in her words, not an unexplained cut
   const removeSilences = async () => {
     const r = await apply([{ op: 'timeline.removeSilences', minDuration: 0.5, padding: 0.12 }]);
-    if (r.ok && r.warnings?.length) useStudio.setState({ error: { title: s.timeline.silencesKept, message: r.warnings.join(' '), at: Date.now() } });
+    const message = r.ok ? silenceNotice(r.silences, useStudio.getState().project ?? project, s, getLang()) : null;
+    if (message) useStudio.setState({ error: { title: s.timeline.removeSilences, message, at: Date.now() } });
   };
   const splitAtPlayhead = () => {
     const t = playhead.get();

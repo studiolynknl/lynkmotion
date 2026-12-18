@@ -1,4 +1,4 @@
-import type { Analysis, Progress, Project, Transcript } from '@lynkmotion/core';
+import type { Analysis, Progress, Project, SilenceReport, Transcript } from '@lynkmotion/core';
 import { t } from '../strings/index.ts';
 import { PROVIDERS, type ProviderId } from './assistant.ts';
 
@@ -134,7 +134,7 @@ export type ChatSendResult = { ok: true; replyId: string } | { ok: false; code: 
 
 export interface OpError { opIndex: number; op?: string; code: string; path?: string; message: string; hint?: string }
 /** The project is not in the reply: it reaches every client once, in the 'change' broadcast. */
-export type OpsResult = { ok: true; revision: number; created: string[]; warnings: string[] } | { ok: false; error: OpError };
+export type OpsResult = { ok: true; revision: number; created: string[]; warnings: string[]; silences?: SilenceReport } | { ok: false; error: OpError };
 
 export type ServerEvent =
   /** `testHooks`: the server runs for the e2e tests (LYNK_STUDIO_TEST=1), see exposeTestHooks. */

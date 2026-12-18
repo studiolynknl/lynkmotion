@@ -131,7 +131,14 @@ export const en = {
     delete: 'Delete', noteForAi: 'Note for the AI', zoom: 'Zoom timeline', label: 'Timeline',
     tracks: { text: 'Text', captions: 'Captions', video: 'Video', music: 'Music' },
     addVideoTrack: 'Video track', addAudioTrack: 'Audio track', keyframeAt: (t: string) => `Keyframe at ${t}s`,
-    removeSilences: 'Remove silences', silencesKept: 'Not every silence was removed', addTrack: 'Add track', mute: 'Mute', hide: 'Hide', lock: 'Lock', empty: 'Drag media here or use “Add to timeline”.',
+    removeSilences: 'Remove silences',
+    /** After Remove silences; `names` are media names, already joined ("a, b and c"). */
+    silencesNotice: {
+      sound: (names: string) => `Not cut everywhere: there is still sound under ${names}.`,
+      notAnalysed: (names: string) => `Not cut everywhere: the sound of ${names} has not been analysed yet.`,
+      music: (names: string) => `Counts as music (not transcribed): ${names}. Is it speech? Choose Transcribe first, then remove silences again. Undo brings it back.`,
+    },
+    addTrack: 'Add track', mute: 'Mute', hide: 'Hide', lock: 'Lock', empty: 'Drag media here or use “Add to timeline”.',
   },
   export: {
     title: 'Export video', quality: 'Quality', targetSize: 'Target size (MB, optional)', start: 'Export',

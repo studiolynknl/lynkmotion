@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import {
   checkIntegrity, generateContext, OpFailure, parseTime, ProgressError, projectDuration, validateProject,
-  type ApplyResult, type ContextOptions, type OpError, type OpInput, type Progress,
+  type ApplyResult, type ContextOptions, type OpError, type OpInput, type Progress, type SilenceReport,
 } from '@lynkmotion/core';
 import {
   CUTOUT_PROVIDERS, cutoutMedia, exportProject, PLATFORM_PRESETS, ProjectStore, QUALITY_LEVELS, renderContactSheet, renderStill,
@@ -86,13 +86,13 @@ export function formatOpError(e: OpError): string {
 }
 
 export type OpsOutcome =
-  | { ok: true; revision: number; created: string[]; warnings: string[]; duration: number }
+  | { ok: true; revision: number; created: string[]; warnings: string[]; silences?: SilenceReport; duration: number }
   | { ok: false; error: OpError };
 
 export async function applyOpsAction(store: ProjectStore, ops: unknown, source: string): Promise<OpsOutcome> {
   const r: ApplyResult = await store.apply(parseOpsInput(ops), { source });
   if (!r.ok) return { ok: false, error: r.error };
-  return { ok: true, revision: store.project.revision, created: r.created, warnings: r.warnings, duration: projectDuration(store.project) };
+  return { ok: true, revision: store.project.revision, created: r.created, warnings: r.warnings, ...(r.silences ? { silences: r.silences } : {}), duration: projectDuration(store.project) };
 }
 
 export function contextAction(store: ProjectStore, opts: ContextOptions = {}): string {

@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
-import { audioEnvelopes, findClip, projectDuration, snapTime, type Analysis, type Clip, type Envelope, type Progress, type Project, type Transcript } from '@lynkmotion/core';
+import { audioEnvelopes, findClip, projectDuration, snapTime, type Analysis, type Clip, type Envelope, type Progress, type Project, type SilenceReport, type Transcript } from '@lynkmotion/core';
 import { assistant, type KeyStatus, type ProviderId } from './assistant.ts';
 import { deriveStage, type Stage } from './stage.ts';
 import { api, CHAT_ERRORS, errorDetails, connectEvents, type ActivityEntry, type ChatErrorCode, type ChatEvent, type ChatMessage, type ChatReply, type ChatSendResult, type ChatUndoResult, type ClientPresence, type ExportJob, type OpError, type ServerEvent } from './api.ts';
@@ -124,7 +124,7 @@ interface Studio {
   select(ids: string[]): void;
   setZoom(z: number): void;
   set(partial: Partial<Studio>): void;
-  apply(ops: unknown[]): Promise<{ ok: boolean; created?: string[]; warnings?: string[] }>;
+  apply(ops: unknown[]): Promise<{ ok: boolean; created?: string[]; warnings?: string[]; silences?: SilenceReport }>;
   undo(): Promise<void>;
   redo(): Promise<void>;
   run(label: string, fn: () => Promise<unknown>): Promise<void>;
@@ -279,7 +279,7 @@ export const useStudio = create<Studio>((set, get) => ({
       // the reply has the revision only; the project comes in the broadcast (callers select what they created)
       await untilRevision(r.revision);
       set({ error: null });
-      return { ok: true, created: r.created, warnings: r.warnings };
+      return { ok: true, created: r.created, warnings: r.warnings, ...(r.silences ? { silences: r.silences } : {}) };
     } catch (e) {
       set({ error: { message: (e as Error).message, at: Date.now() } });
       return { ok: false };

@@ -129,7 +129,14 @@ export const nl: Strings = {
     delete: 'Verwijderen', noteForAi: 'Notitie voor de AI', zoom: 'Tijdlijn zoomen', label: 'Tijdlijn',
     tracks: { text: 'Tekst', captions: 'Ondertitels', video: 'Video', music: 'Muziek' },
     addVideoTrack: 'Videospoor', addAudioTrack: 'Geluidsspoor', keyframeAt: (t: string) => `Keyframe op ${t}s`,
-    removeSilences: 'Stiltes weghalen', silencesKept: 'Niet alle stiltes zijn weggehaald', addTrack: 'Spoor toevoegen', mute: 'Dempen', hide: 'Verbergen', lock: 'Vergrendelen', empty: 'Sleep media hierheen of kies “Op de tijdlijn zetten”.',
+    removeSilences: 'Stiltes weghalen',
+    /** After Stiltes weghalen; `names` are media names, already joined ("a, b en c"). */
+    silencesNotice: {
+      sound: (names: string) => `Niet overal geknipt: onder ${names} klinkt nog geluid.`,
+      notAnalysed: (names: string) => `Niet overal geknipt: het geluid van ${names} is nog niet geanalyseerd.`,
+      music: (names: string) => `Telt als muziek (niet uitgeschreven): ${names}. Is het spraak? Kies dan eerst Uitschrijven en haal de stiltes opnieuw weg. Ongedaan maken zet het terug.`,
+    },
+    addTrack: 'Spoor toevoegen', mute: 'Dempen', hide: 'Verbergen', lock: 'Vergrendelen', empty: 'Sleep media hierheen of kies “Op de tijdlijn zetten”.',
   },
   export: {
     title: 'Exporteren', quality: 'Kwaliteit', targetSize: 'Gewenste grootte (MB, niet verplicht)', start: 'Exporteren',

@@ -9,8 +9,8 @@ import { findUnknownKey, type UnknownKey } from '../schema/unknown-keys.ts';
 import { buildCaptionPages } from '../captions.ts';
 import { parseTime } from '../time.ts';
 import { timelineWords } from '../transcript.ts';
-import { scanSilences } from '../audio.ts';
-import type { Analysis, Clip, ImageClip, Keyframe, Project, Track, Transcript, VideoClip, VisualClip } from '../types.ts';
+import { scanSilences, type SilenceReport } from '../audio.ts';
+import type { Analysis, AudioClip, Clip, ImageClip, Keyframe, Project, Track, Transcript, VideoClip, VisualClip } from '../types.ts';
 import {
   carveRange, EPS, overlaps, shiftFrom, snap, snapClip, sortTrack, splitClip, splitTrackAt, trimLeft, trimRight,
   type EditCtx,
@@ -28,7 +28,7 @@ export interface ApplyContext {
 }
 
 export type ApplyResult =
-  | { ok: true; project: Project; transcripts: Record<string, Transcript>; created: string[]; changedTranscripts: string[]; warnings: string[] }
+  | { ok: true; project: Project; transcripts: Record<string, Transcript>; created: string[]; changedTranscripts: string[]; warnings: string[]; silences?: SilenceReport }
   | { ok: false; error: OpError };
 
 interface State extends EditCtx {
@@ -38,6 +38,8 @@ interface State extends EditCtx {
   created: string[];
   changedTranscripts: Set<string>;
   warnings: string[];
+  /** Set by timeline.removeSilences: the clips its warnings name, structured. */
+  silences?: SilenceReport;
 }
 
 /** Apply a batch of operations atomically. Never mutates the input. */
@@ -74,7 +76,7 @@ export function applyOps(project: Project, ops: readonly (Op | OpInput)[], ctx: 
     return { ok: false, error: { opIndex: i, op: (ops[i] as OpInput)?.op, code: 'INVALID', path: issue.path, message: `The batch would make project.json invalid at ${issue.path}: ${issue.message}`, hint: 'Check the values this batch sets at that path; nothing was applied.' } };
   }
   st.p.revision = (project.revision ?? 0) + 1;
-  return { ok: true, project: st.p, transcripts: st.transcripts, created: st.created, changedTranscripts: [...st.changedTranscripts], warnings: st.warnings };
+  return { ok: true, project: st.p, transcripts: st.transcripts, created: st.created, changedTranscripts: [...st.changedTranscripts], warnings: st.warnings, ...(st.silences ? { silences: st.silences } : {}) };
 }
 
 function parseOp(raw: OpInput): Op {
@@ -742,9 +744,12 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
     const merged = mergeRanges(ranges);
     // music never votes, so an untranscribed voice-over is cut like music: say so before it is gone
     const cutTracks = op.trackIds ? op.trackIds.map((id) => getTrack(st, id)) : st.p.tracks.filter((t) => !t.locked);
-    const music = cutTracks.flatMap((t) => t.clips).filter((c) => c.type === 'audio' && typeof c.duckUnderSpeech !== 'number'
+    const music = cutTracks.flatMap((t) => t.clips).filter((c): c is AudioClip => c.type === 'audio' && typeof c.duckUnderSpeech !== 'number'
       && !st.transcripts[c.mediaId]?.words.length && merged.some(([a, b]) => a < clipEnd(c) - EPS && b > c.start + EPS));
     for (let i = merged.length - 1; i >= 0; i--) removeRange(st, merged[i][0], merged[i][1], true, op.trackIds);
+    st.silences ??= { blocked: [], music: [] };
+    st.silences.blocked.push(...scan.blocked);
+    st.silences.music.push(...music.map((c) => ({ clipId: c.id, mediaId: c.mediaId })));
     for (const c of music) st.warnings.push(`${c.id} counts as music because it has no transcript; if it is speech, transcribe it and run removeSilences again (undo restores this cut).`);
     if (scan.blocked.length) {
       const named = idList(scan.blocked.map((b) => `${b.clipId} (${b.reason})`));

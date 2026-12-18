@@ -655,7 +655,7 @@ describe('studio server process', () => {
       await page.setInputFiles('[data-testid=start-file-input]', clip);
       await page.locator('[data-testid=start-added]', { hasText: '1 video toegevoegd' }).waitFor({ timeout: 30_000 });
       const s = await page.evaluate(() => fetch('/api/state').then((r) => r.json())) as { project: { media: { name: string; path: string }[] } };
-      expect(s.project.media.map((m) => [m.name, m.path])).toEqual([['Mijn-clip.mp4', 'media/Mijn-clip.mp4']]);
+      expect(s.project.media.map((m) => [m.name, m.path])).toEqual([['Mijn clip.mp4', 'media/Mijn-clip.mp4']]);
       expect(uploads).toEqual([]);
       expect(existsSync(clip)).toBe(true);
       expect(errors).toEqual([]);

@@ -302,6 +302,7 @@ export const en = {
     chatgptStep3: 'Ask ChatGPT to edit your video.',
     fields: { command: 'Command', args: 'Arguments (one per line)', env: 'Environment' },
     fieldEmpty: 'Leave empty',
+    terminal: 'Or run it in a terminal:', copyCommand: 'Copy command',
     notConnected: (name: string) => `Not connected yet. This window notices as soon as ${name} connects.`, done: 'Done',
     connected: (name: string) => `${name} is connected.`, copyFailed: 'Copying did not work. Select the text and copy it yourself.',
   },

@@ -9,7 +9,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { en } from '../../studio/src/strings/en.ts';
 import { nl } from '../../studio/src/strings/nl.ts';
-import { insideFolder } from './agent.ts';
+import { insideFolder, type AgentConfig } from './agent.ts';
 
 export type WelcomeLang = 'nl' | 'en';
 
@@ -25,6 +25,41 @@ export function startStrings(lang: WelcomeLang) {
 /** The desktop app's own dialogs (updates, moving the app), in her language. */
 export function desktopStrings(lang: WelcomeLang) {
   return (lang === 'en' ? en : nl).desktop;
+}
+
+/** One button of the connect message box; `copy` is what it puts on the clipboard (nothing for Close). */
+export interface ConnectButton { label: string; copy?: string }
+
+/**
+ * The start screen's "Connect an AI agent" message box (a project's own window has the studio dialog
+ * instead). It names the same two apps with the same steps and field names as that dialog's tabs, and has a
+ * button per thing to copy: the Claude config, the three ChatGPT fields, the command for a terminal.
+ */
+export function connectMessage(lang: WelcomeLang, agent: AgentConfig): { title: string; message: string; detail: string; buttons: ConnectButton[] } {
+  const t = lang === 'en' ? en : nl;
+  const C = t.connect;
+  const config = JSON.stringify(agent.config, null, 2);
+  const envText = Object.entries(agent.chatgpt.env).map(([k, v]) => `${k}=${v}`).join('\n');
+  const fields = [
+    [C.fields.command, agent.chatgpt.command],
+    [C.fields.args, agent.chatgpt.args.join('\n')],
+    [C.fields.env, envText],
+  ];
+  return {
+    title: C.title,
+    message: C.subtitle,
+    detail: [
+      'Claude', C.step1, C.step2, config, C.step3, '',
+      'ChatGPT', C.chatgptStep1, C.chatgptStep2, `${C.fields.command}\n${agent.chatgpt.command}`, `${C.fields.args}\n${agent.chatgpt.args.join('\n')}`, `${C.fields.env}\n${envText || C.fieldEmpty}`, C.chatgptStep3, '',
+      `${C.terminal}\n${agent.command} context "<project>"`,
+    ].join('\n'),
+    buttons: [
+      { label: `Claude: ${C.copy}`, copy: config },
+      { label: `ChatGPT: ${C.copyField}`, copy: fields.filter(([, v]) => v).map(([k, v]) => `${k}\n${v}`).join('\n\n') },
+      { label: C.copyCommand, copy: agent.command },
+      { label: t.common.close },
+    ],
+  };
 }
 
 /** The page's own copy: plain strings, since they travel over IPC. Texts per project come with the cards. */

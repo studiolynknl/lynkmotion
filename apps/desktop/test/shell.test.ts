@@ -538,6 +538,29 @@ describe('welcome screen', () => {
     expect(welcomeLang('')).toBe('nl');
   });
 
+  it('the connect message box covers Claude and ChatGPT, with the studio dialog\'s names and texts', async () => {
+    const { connectMessage } = await import('../src/welcome.ts');
+    const { agentConfigFor } = await import('../src/agent.ts');
+    const { en } = await import('../../studio/src/strings/en.ts');
+    const { nl } = await import('../../studio/src/strings/nl.ts');
+    const agent = agentConfigFor({ command: '/Applications/Lynk Motion.app/Contents/MacOS/Lynk Motion', args: ['/app/cli.mjs'], env: { ELECTRON_RUN_AS_NODE: '1' }, shell: '"/app/lynk"' });
+    for (const [lang, t] of [['en', en], ['nl', nl]] as const) {
+      const m = connectMessage(lang, agent);
+      // Claude: the JSON the dialog copies
+      expect(m.detail).toContain(JSON.stringify(agent.config, null, 2));
+      // ChatGPT: the steps and the three fields, named as in the dialog
+      for (const text of [t.connect.chatgptStep1, t.connect.chatgptStep2, t.connect.chatgptStep3, t.connect.fields.command, t.connect.fields.args, t.connect.fields.env]) expect(m.detail).toContain(text);
+      expect(m.detail).toContain(agent.chatgpt.command);
+      expect(m.detail).toContain('ELECTRON_RUN_AS_NODE=1');
+      expect(m.buttons.map((b) => b.copy)).toEqual([JSON.stringify(agent.config, null, 2), expect.stringContaining('/app/cli.mjs\nmcp'), '"/app/lynk"', undefined]);
+      // the ChatGPT text to copy has the three fields in the dialog's order
+      expect(m.buttons[1].copy).toBe(`${t.connect.fields.command}\n${agent.chatgpt.command}\n\n${t.connect.fields.args}\n/app/cli.mjs\nmcp\n\n${t.connect.fields.env}\nELECTRON_RUN_AS_NODE=1`);
+      expect(m.buttons.at(-1)!.label).toBe(t.common.close);
+    }
+    // outside the installed app the environment is empty, as in the dialog
+    expect(connectMessage('en', agentConfigFor({ command: 'node', args: ['/x/lynk.mjs'], shell: 'node "/x/lynk.mjs"' })).detail).toContain(`${en.connect.fields.env}\n${en.connect.fieldEmpty}`);
+  });
+
   it('hands the page plain strings in both languages', async () => {
     const { welcomeStrings } = await import('../src/welcome.ts');
     const nl = welcomeStrings('nl');

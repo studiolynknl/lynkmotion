@@ -19,7 +19,7 @@ import { displaySwitches } from './display.ts';
 import { aiAppRequest, openAiApp } from './ai-apps.ts';
 import { afterCrash, ownPage, windowOptions } from './window.ts';
 import { TEST_FLAG } from './bridge.ts';
-import { desktopStrings, projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
+import { connectMessage, desktopStrings, projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
 import { importPaths, killProcessTree, startServerProcess, type ServerProcess } from './server-host.ts';
 import { assistantSettings, checkKey, mayUseAssistant } from './keys.ts';
@@ -279,27 +279,20 @@ function lynkLaunch(): { command: string; args: string[]; env?: Record<string, s
   return { command: 'node', args: [cli], shell: `node "${cli}"` };
 }
 
-/** Help › Connect: the open studio shows its own "Claude koppelen" dialog; the welcome screen gets the message box. */
+/** Help › Connect: the open studio shows its own "AI-app koppelen" dialog; the welcome screen gets the message box. */
 async function connectAgent() {
   const url = win?.webContents.getURL() ?? '';
   if (win && server && ownPage(url, { studio: server.url })) {
     win.webContents.send('lynk:open-connect');
     return;
   }
-  const a = agentConfigFor(lynkLaunch());
-  const cmd = a.command;
-  const config = JSON.stringify(a.config, null, 2);
+  const m = connectMessage(lang(), agentConfigFor(lynkLaunch()));
   const r = await dialog.showMessageBox(win!, {
-    type: 'info',
-    title: 'Connect an AI agent',
-    message: 'Let Claude or another agent edit your projects',
-    detail: `Agents use the lynk command that comes with this app. Add it as an MCP server, for example in Claude Desktop's settings:\n\n${config}\n\nOr run it in a terminal:\n${cmd} context "<project folder>"`,
-    buttons: ['Copy MCP config', 'Copy command path', 'Close'],
-    defaultId: 0,
-    cancelId: 2,
+    type: 'info', title: m.title, message: m.message, detail: m.detail,
+    buttons: m.buttons.map((b) => b.label), defaultId: 0, cancelId: m.buttons.length - 1,
   });
-  if (r.response === 0) clipboard.writeText(config);
-  if (r.response === 1) clipboard.writeText(cmd);
+  const copy = m.buttons[r.response]?.copy;
+  if (copy) clipboard.writeText(copy);
 }
 
 /**

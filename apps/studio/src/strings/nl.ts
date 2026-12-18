@@ -300,6 +300,7 @@ export const nl: Strings = {
     chatgptStep3: 'Vraag ChatGPT om je video te bewerken.',
     fields: { command: 'Command', args: 'Arguments (één per regel)', env: 'Environment' },
     fieldEmpty: 'Leeg laten',
+    terminal: 'Of voer het uit in een terminal:', copyCommand: 'Commando kopiëren',
     notConnected: (name: string) => `Nog niet gekoppeld. Dit venster ziet het vanzelf zodra ${name} verbinding maakt.`, done: 'Klaar',
     connected: (name: string) => `${name} is gekoppeld.`, copyFailed: 'Kopiëren lukte niet. Selecteer de tekst en kopieer hem zelf.',
   },

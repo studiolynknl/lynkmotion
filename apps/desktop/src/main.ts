@@ -14,7 +14,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, safe
 import { editMenu, platformMenu } from './menu.ts';
 import { applyToolEnv, lynkCommand, MissingToolError, resolveResources, testHook } from './paths.ts';
 import { agentConfigFor, insideFolder } from './agent.ts';
-import { addRecent, loadSettings, removeRecent, setAutoUpdate, setCompatibleDisplay, setStudioPrefs } from './settings.ts';
+import { addRecent, existingProjects, loadSettings, removeRecent, setAutoUpdate, setCompatibleDisplay, setSettingsLog, setStudioPrefs } from './settings.ts';
 import { displaySwitches } from './display.ts';
 import { aiAppRequest, openAiApp } from './ai-apps.ts';
 import { windowOptions } from './window.ts';
@@ -60,6 +60,7 @@ function autoUpdates(): boolean {
 
 /** main.log: written off main's thread (the server process's output goes here too), never with a key in it. */
 const log = createLog(join(userData, 'logs', 'main.log'));
+setSettingsLog(log);
 
 let win: BrowserWindow | null = null;
 let server: ServerProcess | null = null;
@@ -120,15 +121,25 @@ const firstFrameImage = thumbnails((bytes, f) => {
   return strip.crop({ x: f.x, y: 0, width: Math.min(f.width, size.width - f.x), height: Math.min(f.height, size.height) }).toDataURL();
 });
 
-/** Names of recent projects for File › Open recent, read in the background; the folder name until then. */
+/**
+ * File › Open recent: the recent projects that still exist, and their names, found in the background (a
+ * dead network drive never holds up main); the menu follows when they change.
+ */
+let menuRecent: string[] = [];
 const menuNames = new Map<string, string>();
+let menuLook = 0;
 
-function refreshMenuNames(recent: string[]) {
-  void projectNames(recent).then((names) => {
-    const changed = [...names].some(([dir, name]) => menuNames.get(dir) !== name);
+function refreshMenuRecent() {
+  const look = ++menuLook;
+  void existingProjects(loadSettings(userData).recent).then(async (dirs) => {
+    const names = await projectNames(dirs);
+    // a later look has started: its answer is the newer one
+    if (look !== menuLook) return;
+    const changed = dirs.join('\n') !== menuRecent.join('\n') || [...names].some(([dir, name]) => menuNames.get(dir) !== name);
+    menuRecent = dirs;
     for (const [dir, name] of names) menuNames.set(dir, name);
-    if (changed) buildMenu();
-  }, (e: Error) => log(`recent names: ${e.message}`));
+    if (changed) setMenu();
+  }, (e: Error) => log(`recent projects: ${e.message}`));
 }
 
 /** One project change at a time: a double click must not start two servers. */
@@ -319,10 +330,14 @@ async function checkForUpdates() {
   await updates?.check({ manual: true });
 }
 
+/** The menu as it is now; the recent projects follow once looked up (a rename shows up once read). */
 function buildMenu() {
-  const recent = loadSettings(userData).recent;
-  // a rename shows up once read; a file whose mtime did not change is not read again
-  if (recent.length) refreshMenuNames(recent);
+  setMenu();
+  refreshMenuRecent();
+}
+
+function setMenu() {
+  const recent = menuRecent;
   const template: MenuItemConstructorOptions[] = [
     {
       label: 'File',
@@ -402,7 +417,7 @@ function registerIpc() {
       version: app.getVersion(),
       lang: l,
       strings: welcomeStrings(l),
-      recent: await recentCards(loadSettings(userData).recent, l, Date.now(), (card) => firstFrameImage(card.thumb)),
+      recent: await recentCards(await existingProjects(loadSettings(userData).recent), l, Date.now(), (card) => firstFrameImage(card.thumb)),
     };
   });
   ipcMain.handle('lynk:new', (e) => answer(e, newProject));

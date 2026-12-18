@@ -1,12 +1,12 @@
 import { fork } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ProjectStore } from '@lynkmotion/engine';
 import { chromiumUnder, faceVideo, running, tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { importPaths, startServerProcess, type Fork } from '../src/server-host.ts';
-import { addRecent, loadSettings, removeRecent } from '../src/settings.ts';
+import { addRecent, existingProjects, loadSettings, removeRecent, setAutoUpdate, setCompatibleDisplay, setSettingsLog, setStudioPrefs } from '../src/settings.ts';
 import { installedAt, lynkCommand, resolveResources, testHook, toolEnv, userDataDir } from '../src/paths.ts';
 import { editMenu, platformMenu } from '../src/menu.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent } from '../src/updates.ts';
@@ -40,13 +40,68 @@ describe('recent projects', () => {
     expect(loadSettings(data).recent[0]).toBe(dirs[11]);
   });
 
-  it('drops folders that no longer hold a project, and survives a broken settings file', () => {
+  it('shows only folders that still hold a project, checked without blocking, and survives a broken settings file', async () => {
     const data = tempDir();
     const gone = join(tempDir(), 'deleted');
-    writeFileSync(join(data, 'settings.json'), JSON.stringify({ recent: [gone] }));
-    expect(loadSettings(data).recent).toEqual([]);
+    const here = project('here');
+    writeFileSync(join(data, 'settings.json'), JSON.stringify({ recent: [gone, here, 42] }));
+    // stored as they are (a drive may come back); only the list she sees leaves the missing one out
+    expect(loadSettings(data).recent).toEqual([gone, here]);
+    const shown = existingProjects(loadSettings(data).recent);
+    expect(shown).toBeInstanceOf(Promise);
+    expect(await shown).toEqual([here]);
     writeFileSync(join(data, 'settings.json'), '{ not json');
     expect(loadSettings(data).recent).toEqual([]);
+  });
+
+  it('keeps a project on an unplugged drive when another setting changes', () => {
+    const data = tempDir();
+    const unplugged = join(tempDir(), 'Externe schijf', 'Reel');
+    const here = project('here');
+    writeFileSync(join(data, 'settings.json'), JSON.stringify({ recent: [unplugged], keys: { claude: 'YWJj' }, later: { kept: true } }));
+    setAutoUpdate(data, false);
+    setStudioPrefs(data, { lang: 'en' });
+    setCompatibleDisplay(data, true);
+    addRecent(data, here);
+    const raw = JSON.parse(readFileSync(join(data, 'settings.json'), 'utf8'));
+    expect(raw.recent).toEqual([here, unplugged]);
+    expect(raw.keys).toEqual({ claude: 'YWJj' });
+    // a setter saves only what it changes: a field it does not know stays as it was
+    expect(raw.later).toEqual({ kept: true });
+    expect(raw).toMatchObject({ autoUpdate: false, compatibleDisplay: true, prefs: { lang: 'en' } });
+  });
+});
+
+describe('settings file', () => {
+  it('replaces settings.json in one step instead of writing into it', () => {
+    const data = tempDir();
+    setAutoUpdate(data, true);
+    // a second name for the same file: writing into the file changes both, a rename leaves the other alone
+    const other = join(tempDir(), 'other.json');
+    linkSync(join(data, 'settings.json'), other);
+    const before = readFileSync(other, 'utf8');
+    setAutoUpdate(data, false);
+    expect(readFileSync(other, 'utf8')).toBe(before);
+    expect(loadSettings(data).autoUpdate).toBe(false);
+    expect(readdirSync(data)).toEqual(['settings.json']);
+  });
+
+  it('keeps a settings file it cannot read as settings.json.bak, and says so in the log, before saving over it', () => {
+    const data = tempDir();
+    const lines: string[] = [];
+    setSettingsLog((line) => lines.push(line));
+    try {
+      writeFileSync(join(data, 'settings.json'), '{ "recent": ["/a"], "keys": {"claude": "YWJj"');
+      // reading it changes nothing
+      expect(loadSettings(data).recent).toEqual([]);
+      expect(existsSync(join(data, 'settings.json.bak'))).toBe(false);
+      setAutoUpdate(data, false);
+      expect(readFileSync(join(data, 'settings.json.bak'), 'utf8')).toBe('{ "recent": ["/a"], "keys": {"claude": "YWJj"');
+      expect(loadSettings(data).autoUpdate).toBe(false);
+      expect(lines).toEqual([expect.stringMatching(/settings\.json could not be read.*settings\.json\.bak/)]);
+    } finally {
+      setSettingsLog(undefined);
+    }
   });
 });
 

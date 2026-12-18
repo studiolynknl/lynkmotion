@@ -53,6 +53,25 @@ describe('Windows packaging', () => {
     for (const name of runtime) expect(pkg.dependencies[name], name).toBeTruthy();
   });
 
+  it('installs those packages from a committed lockfile, as locked and without install scripts', () => {
+    const script = read('scripts/stage.mjs');
+    expect(script).toContain("['ci', '--omit=dev', '--ignore-scripts'");
+    expect(script).not.toContain('--no-package-lock');
+    const lock = JSON.parse(read('scripts/stage-package-lock.json')) as { lockfileVersion: number; packages: Record<string, { version?: string; resolved?: string; integrity?: string; hasInstallScript?: boolean; dependencies?: Record<string, string> }> };
+    expect(lock.lockfileVersion).toBe(3);
+    // the versions pnpm installed, which the bundle was built and tested against (stage.mjs --lock renews the file)
+    const require = createRequire(join(ROOT, 'package.json'));
+    const installed = (name: string) => JSON.parse(readFileSync(require.resolve(`${name}/package.json`), 'utf8')).version as string;
+    const runtime = listed('scripts/stage.mjs', 'RUNTIME') as string[];
+    expect(lock.packages[''].dependencies).toEqual(Object.fromEntries(runtime.map((n) => [n, installed(n)])));
+    for (const name of runtime) expect(lock.packages[`node_modules/${name}`].version, name).toBe(installed(name));
+    for (const [path, entry] of Object.entries(lock.packages).filter(([p]) => p)) {
+      expect(entry.resolved, path).toMatch(/^https:\/\/registry\.npmjs\.org\//);
+      expect(entry.integrity, path).toMatch(/^sha512-/);
+      expect(entry.hasInstallScript, path).toBeUndefined();
+    }
+  });
+
   it('bundles the studio server process next to main.mjs, where main forks it', () => {
     // stage.mjs copies all of dist/, so the entry only has to be bundled there
     expect(read('scripts/bundle.mjs')).toContain("entryPoints: [join(root, 'src', 'server-process.ts')], outfile: join(dist, 'server-process.mjs')");

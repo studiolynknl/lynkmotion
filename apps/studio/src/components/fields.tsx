@@ -41,25 +41,37 @@ export function NumberField({ value, onCommit, step = 1, min, max, precision = 2
     if (typed && Number.isFinite(v) && Math.abs(v - value) > 1e-9) onCommit(clamp(v));
     else setText(fmt(value, precision));
   };
-  const scrub = (e: React.PointerEvent) => {
-    const x0 = e.clientX;
-    const v0 = value;
-    let last = v0;
-    const move = (ev: PointerEvent) => {
-      last = clamp(Math.round((v0 + ((ev.clientX - x0) / 4) * step) / step) * step);
-      setText(fmt(last, precision));
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      if (Math.abs(last - v0) > 1e-9) onCommit(last);
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+  /**
+   * The drag of the scrub handle. The handle captures the pointer, so its own handlers see the whole drag
+   * and none outlive the field; a cancelled drag (pen, touch, the system) is discarded.
+   */
+  const drag = useRef<{ pointer: number; x0: number; v0: number; last: number } | null>(null);
+  const scrub = {
+    onPointerDown: (e: React.PointerEvent) => {
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* not an active pointer: the drag still works over the handle */ }
+      drag.current = { pointer: e.pointerId, x0: e.clientX, v0: value, last: value };
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      const d = drag.current;
+      if (!d || d.pointer !== e.pointerId) return;
+      d.last = clamp(Math.round((d.v0 + ((e.clientX - d.x0) / 4) * step) / step) * step);
+      setText(fmt(d.last, precision));
+    },
+    onPointerUp: (e: React.PointerEvent) => {
+      const d = drag.current;
+      if (!d || d.pointer !== e.pointerId) return;
+      drag.current = null;
+      if (Math.abs(d.last - d.v0) > 1e-9) onCommit(d.last);
+    },
+    onPointerCancel: (e: React.PointerEvent) => {
+      if (drag.current?.pointer !== e.pointerId) return;
+      drag.current = null;
+      setText(fmt(value, precision));
+    },
   };
   return (
     <span className="num">
-      <span className="scrub" onPointerDown={scrub} title={s.fields.scrub} />
+      <span className="scrub" {...scrub} title={s.fields.scrub} />
       <input value={text} inputMode="decimal" data-testid={testId}
         onFocus={() => { focused.current = true; }}
         onBlur={() => { focused.current = false; commit(); }}

@@ -629,6 +629,55 @@ describe('studio (e2e)', () => {
     }
   });
 
+  it('a scrub that the system cancels, or whose field goes away mid-drag, changes nothing', async () => {
+    const volume = async () => { const c = find(await state(), ids.video); return c?.type === 'video' ? c.volume : null; };
+    const scrubAt = async () => {
+      await page.click(`[data-testid=clip-${ids.video}]`, { position: { x: 10, y: 10 } });
+      const handle = page.locator('.num:has([data-testid=insp-volume]) .scrub');
+      await handle.scrollIntoViewIfNeeded();
+      const b = (await handle.boundingBox())!;
+      return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    };
+    expect(await volume()).toBe(1);
+    // a pen or touch drag the system takes over: pointercancel, then a pointerup elsewhere later
+    let at = await scrubAt();
+    await page.evaluate(() => {
+      const el = document.querySelector('.num:has([data-testid=insp-volume]) .scrub')!;
+      el.addEventListener('pointerdown', (e) => { (window as unknown as { __pid: number }).__pid = (e as PointerEvent).pointerId; }, { once: true });
+    });
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 40, at.y, { steps: 4 });
+    expect(await page.inputValue('[data-testid=insp-volume]')).toBe('1.5');
+    await page.evaluate(() => {
+      const el = document.querySelector('.num:has([data-testid=insp-volume]) .scrub')!;
+      el.dispatchEvent(new PointerEvent('pointercancel', { pointerId: (window as unknown as { __pid: number }).__pid, bubbles: true }));
+    });
+    await page.mouse.move(at.x + 80, at.y, { steps: 2 });
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+    expect(await volume()).toBe(1);
+    expect(await page.inputValue('[data-testid=insp-volume]')).toBe('1');
+    // the inspector closes mid-drag (Escape clears the selection): letting go later commits nothing
+    at = await scrubAt();
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 40, at.y, { steps: 4 });
+    await page.keyboard.press('Escape');
+    await page.locator('[data-testid=insp-volume]').waitFor({ state: 'detached' });
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+    expect(await volume()).toBe(1);
+    // a whole drag still commits, once
+    at = await scrubAt();
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 20, at.y, { steps: 4 });
+    await page.mouse.up();
+    await until((pr) => { const c = find(pr, ids.video); return c?.type === 'video' && c.volume === 1.25; });
+    await serverOps([{ op: 'clip.update', id: ids.video, set: { volume: 1 } }]);
+  });
+
   it('scales a clip by dragging its corner handle in one undo step', async () => {
     await seek(1);
     await page.click(`[data-testid=clip-${ids.video}]`, { position: { x: 20, y: 10 } });

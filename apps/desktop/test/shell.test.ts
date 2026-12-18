@@ -957,6 +957,37 @@ describe('studio server process', () => {
     await expect.poll(() => running(server.pid!) || running(toolPid), { timeout: 5_000 }).toBe(false);
   });
 
+  it.runIf(process.platform !== 'win32')('kills the tools a crashed server process reported, so none is left behind', async () => {
+    // a stand-in server process: it reports its tools as server-process.ts does, starts one and crashes
+    const pidFile = join(tempDir(), 'tool.pid');
+    const entry = join(tempDir(), 'crashing-server.ts');
+    writeFileSync(entry, [
+      "import { spawn } from 'node:child_process';",
+      "import { writeFileSync } from 'node:fs';",
+      `import { reportToolPids } from ${JSON.stringify(join(SRC, 'tool-pids.ts'))};`,
+      'const post = (m: unknown) => { if (process.connected) process.send?.(m as object); };',
+      'reportToolPids(post);',
+      "post({ type: 'ready', url: 'http://127.0.0.1:1', name: 'Crash' });",
+      "const tool = spawn('sleep', ['60'], { stdio: 'ignore' });",
+      `writeFileSync(${JSON.stringify(pidFile)}, String(tool.pid));`,
+      "setTimeout(() => process.kill(process.pid, 'SIGKILL'), 300);",
+      'setInterval(() => {}, 1000);',
+    ].join('\n'));
+    const killed: number[] = [];
+    const server = await startServerProcess(tempDir(), {
+      fork: nodeFork, entry, env: process.env as Record<string, string>, agentConfig, currentProjectFile: join(tempDir(), 'c.json'),
+      killTree: async (pid) => { killed.push(pid); await killProcessTree(pid); },
+    });
+    await new Promise((r) => server.on('exit', r));
+    const toolPid = Number(readFileSync(pidFile, 'utf8'));
+    try {
+      expect(killed).toEqual([toolPid]);
+      await expect.poll(() => running(toolPid), { timeout: 5_000 }).toBe(false);
+    } finally {
+      try { process.kill(toolPid, 'SIGKILL'); } catch { /* gone */ }
+    }
+  });
+
   it('killProcessTree uses taskkill /T on Windows', async () => {
     const calls: [string, string[]][] = [];
     await killProcessTree(4242, { platform: 'win32', exec: async (cmd, args) => { calls.push([cmd, args]); return ''; } });

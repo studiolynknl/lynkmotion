@@ -8,6 +8,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { ProviderId } from '@lynkmotion/cli/assistant/keys';
 import type { AgentConfig } from './agent.ts';
+import type { ToolMessage } from './tool-pids.ts';
 
 /** Messages from main to the server process. */
 export type ToServer =
@@ -29,7 +30,9 @@ export type FromServer =
   | { type: 'ready'; url: string; name: string }
   | { type: 'error'; message: string }
   /** The import `id` is in the project (its analysis follows), or failed with `error`. */
-  | { type: 'imported'; id: number; error?: string };
+  | { type: 'imported'; id: number; error?: string }
+  /** A process the server started (a tool), or with `gone` one that ended: see tool-pids.ts. */
+  | ToolMessage;
 
 /** The most files one drop may import. */
 export const MAX_IMPORT_FILES = 200;
@@ -98,7 +101,11 @@ export interface StartOptions {
   log?: (line: string) => void;
   startTimeoutMs?: number;
   stopTimeoutMs?: number;
-  /** Kill a process and the tools it started (main passes killProcessTree); without it only the server process is killed. */
+  /**
+   * Kill a process and the tools it started (main passes killProcessTree): the server's tree when it does
+   * not stop in time, and each tool it reported when it exits without being asked (a crash). Without it
+   * only the server process is killed.
+   */
   killTree?: (pid: number) => Promise<void>;
 }
 
@@ -162,7 +169,16 @@ export function startServerProcess(dir: string, opts: StartOptions): Promise<Ser
   /** Imports sent to the server process and not answered yet. */
   const imports = new Map<number, { resolve: () => void; reject: (e: Error) => void }>();
   let importSeq = 0;
+  /** The tools the server process reported as running. */
+  const tools = new Set<number>();
+  let stopping: Promise<void> | null = null;
   child.on('message', (m: FromServer) => {
+    if (m?.type === 'tool') {
+      if (!Number.isInteger(m.pid) || m.pid <= 0) return;
+      if (m.gone) tools.delete(m.pid);
+      else tools.add(m.pid);
+      return;
+    }
     if (m?.type === 'imported') {
       const p = imports.get(m.id);
       imports.delete(m.id);
@@ -175,6 +191,9 @@ export function startServerProcess(dir: string, opts: StartOptions): Promise<Ser
   child.on('exit', (code) => {
     exited = true;
     exitCode = code;
+    // a crash: its tools are nobody's children now, so they go by the pids it reported
+    if (!stopping && opts.killTree) for (const pid of tools) void opts.killTree(pid).catch(() => undefined);
+    tools.clear();
     for (const p of imports.values()) p.reject(new Error('The studio server stopped before the import was done.'));
     imports.clear();
     for (const w of exitWaiters.splice(0)) w();
@@ -186,7 +205,6 @@ export function startServerProcess(dir: string, opts: StartOptions): Promise<Ser
     exitWaiters.push(() => { clearTimeout(t); done(true); });
   });
 
-  let stopping: Promise<void> | null = null;
   const stop = () => {
     stopping ??= (async () => {
       if (exited) return;

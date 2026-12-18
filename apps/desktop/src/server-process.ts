@@ -10,11 +10,15 @@ import { startStudioServer, type StudioServer } from '@lynkmotion/cli/server';
 import { isProviderId, memoryKeyStore } from '@lynkmotion/cli/assistant/keys';
 import { redactKeys } from '@lynkmotion/cli/assistant/redact';
 import { CONFIG_ENV, type FromServer, type ServerConfig, type ToServer } from './server-host.ts';
+import { reportToolPids } from './tool-pids.ts';
 
 /** Electron's parentPort in a utility process; Node's IPC channel under `fork`. */
 const parent = process.parentPort
   ? { post: (m: FromServer) => process.parentPort.postMessage(m), on: (fn: (m: ToServer) => void) => process.parentPort.on('message', (e) => fn(e.data as ToServer)) }
-  : { post: (m: FromServer) => void process.send?.(m), on: (fn: (m: ToServer) => void) => void process.on('message', (m) => fn(m as ToServer)) };
+  : { post: (m: FromServer) => { if (process.connected) process.send?.(m); }, on: (fn: (m: ToServer) => void) => void process.on('message', (m) => fn(m as ToServer)) };
+
+// every process this one starts, so main can end them if this process crashes
+reportToolPids((m) => parent.post(m));
 
 /** API keys for the in-app assistant, as main sent them: in this process's memory only. Never logged, never written. */
 const keys = memoryKeyStore();

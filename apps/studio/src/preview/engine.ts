@@ -451,9 +451,9 @@ export class PreviewEngine {
     for (const s of this.slots) s.el.pause();
   }
 
+  /** Release every element (its decoder goes now, not at some later collection) and close the audio. */
   dispose() {
-    this.pauseAll();
-    this.slots = [];
+    for (const slot of [...this.slots]) this.drop(slot);
     void this.audioCtx?.close().catch(() => undefined);
     this.audioCtx = null;
   }

@@ -80,4 +80,15 @@ describe('PreviewEngine', () => {
     engine.dispose();
   });
 
+  it('dispose releases every media element', async () => {
+    const engine = await engineFor(cuts(4));
+    await engine.render(0.15, true);
+    expect(made.length).toBe(2);
+    engine.dispose();
+    for (const m of made) {
+      expect(m.paused).toBe(true);
+      expect(m.src).toBe('');
+      expect(m.loads).toBeGreaterThan(0);
+    }
+  });
 });

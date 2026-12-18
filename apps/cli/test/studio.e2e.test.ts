@@ -610,7 +610,8 @@ describe('studio (e2e)', () => {
       await field.focus();
       await serverOps([{ op: 'clip.update', id: ids.video, set: { volume: 1.5 } }]);
       await page.waitForTimeout(500);
-      await page.click('[data-testid=viewer-canvas]', { position: { x: 12, y: 12 } });
+      // Tab, not a click on the video: that could select another clip (the split one) and close this field
+      await field.press('Tab');
       await page.waitForTimeout(500);
       expect(volume(await state())).toBe(1.5);
       expect(await field.inputValue()).toBe('1.5');

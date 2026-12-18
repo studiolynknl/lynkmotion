@@ -210,7 +210,12 @@ async function openProject(dir: string, create?: { name: string }) {
     throw e;
   }
   log(`opened ${dir}: the server process (pid ${server.pid}) was ready after ${Date.now() - t0} ms`);
-  addRecent(userData, dir);
+  // best effort: an unreadable settings.json (a scanner holding it) must not fail the open
+  try {
+    addRecent(userData, dir);
+  } catch (e) {
+    log(`could not add ${dir} to the recent projects: ${(e as Error).message}`);
+  }
   win?.setTitle(`${server.name} · Lynk Motion`);
   await win?.loadURL(server.url);
   buildMenu();

@@ -655,6 +655,24 @@ describe('the window keeps its own pages', () => {
     }
   }, 120_000);
 
+  it('opens a project even when settings.json cannot be read (the recent list is not worth failing an open)', async () => {
+    const dir = await emptyProject('Toch open');
+    const userData = tempDir('lynk-desktop-');
+    // a settings.json that cannot be read: here a folder, on Windows a file a virus scanner holds
+    mkdirSync(join(userData, 'settings.json'));
+    const { app, page } = await launch(userData, { LYNK_DESKTOP_TEST_PICK: dir }, 'nl');
+    try {
+      await page.waitForSelector('[data-testid=welcome]');
+      await page.click('[data-testid=open-project]');
+      await page.waitForSelector('[data-testid=start-screen]', { timeout: 30_000 });
+      expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).toContain('Toch open');
+      const mainLog = () => { try { return readFileSync(join(userData, 'logs', 'main.log'), 'utf8'); } catch { return ''; } };
+      await expect.poll(mainLog, { timeout: 5_000 }).toMatch(/could not add .* to the recent projects/);
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
+
   it('reloads the page and logs it when the renderer process crashes', async () => {
     const userData = withRecent([]);
     const { app, page } = await launch(userData, {}, 'nl');

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { win32 } from 'node:path';
 
 export interface KillTreeOptions {
   /** Tests pass another platform; the default is this one. */
@@ -15,11 +16,13 @@ export interface KillTreeOptions {
  *
  * Once the process itself has exited, its pipes are closed too: a process it started that is still
  * alive (a tree kill that failed) would otherwise hold them open, and `'close'` would wait for it.
+ * A process that has exited already is not killed again; only its pipes are closed.
  */
 export function killTree(child: ChildProcess, opts: KillTreeOptions = {}): void {
   const release = () => { for (const s of [child.stdin, child.stdout, child.stderr]) s?.destroy(); };
-  if (child.exitCode !== null || child.signalCode !== null) release();
-  else child.once('exit', release);
+  // gone already: its pid may belong to another process by now, which taskkill /T would end with its tree
+  if (child.exitCode !== null || child.signalCode !== null) return release();
+  child.once('exit', release);
   if ((opts.platform ?? process.platform) === 'win32' && child.pid !== undefined) {
     let fallback = false;
     const killSelf = () => {
@@ -28,7 +31,9 @@ export function killTree(child: ChildProcess, opts: KillTreeOptions = {}): void 
       child.kill('SIGKILL');
     };
     try {
-      const taskkill = (opts.spawn ?? spawn)('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      // by its full path: a bare name would also find a taskkill.exe in the working folder or on PATH
+      const taskkillExe = win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+      const taskkill = (opts.spawn ?? spawn)(taskkillExe, ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
       // exit code 128: the process is gone already
       taskkill.on('exit', (code) => { if (code !== 0) killSelf(); });
       taskkill.on('error', killSelf);

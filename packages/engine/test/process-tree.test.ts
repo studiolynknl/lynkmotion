@@ -4,6 +4,7 @@
  */
 import type { ChildProcess, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { win32 } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { run } from '../src/ffmpeg.ts';
@@ -35,9 +36,22 @@ describe('killTree', () => {
     killTree(child, { platform: 'win32', spawn: spawner });
     expect(spawner).toHaveBeenCalledTimes(1);
     const [bin, args, opts] = spawner.mock.calls[0] as [string, string[], { shell?: boolean }];
-    expect(bin).toBe('taskkill');
+    // the system's taskkill, not one in the working folder or earlier on PATH
+    expect(bin).toBe(win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'));
+    expect(bin).toMatch(/^[A-Z]:\\.*\\System32\\taskkill\.exe$/i);
     expect(args).toEqual(['/pid', '4321', '/T', '/F']);
     expect(opts?.shell).toBeFalsy();
+  });
+
+  it('on Windows starts no taskkill for a process that has exited, as its pid may belong to another process by now', () => {
+    for (const exited of [{ exitCode: 0, signalCode: null }, { exitCode: null, signalCode: 'SIGKILL' }]) {
+      const child = Object.assign(fakeChild(), exited);
+      const spawner = fakeSpawn(0);
+      killTree(child, { platform: 'win32', spawn: spawner });
+      expect(spawner).not.toHaveBeenCalled();
+      expect(child.kill).not.toHaveBeenCalled();
+      expect([child.stdin!.destroyed, child.stdout!.destroyed, child.stderr!.destroyed]).toEqual([true, true, true]);
+    }
   });
 
   it('on Windows still kills the process itself when taskkill fails or cannot start', async () => {

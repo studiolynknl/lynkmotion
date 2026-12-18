@@ -136,7 +136,11 @@ export async function runMcpStdio(dir?: string) {
   console.log = (...args: unknown[]) => console.error(...args);
   const server = createMcpServer({ project: dir });
   const transport = new StdioServerTransport();
+  // once: server.close closes the transport, which fires onclose again
+  let closing = false;
   const shutdown = async () => {
+    if (closing) return;
+    closing = true;
     await server.close();
     await closeRenderers();
     process.exit(0);

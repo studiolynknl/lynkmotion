@@ -140,6 +140,22 @@ describe('MCP server', () => {
     await client.close();
   });
 
+  it('shuts down once when stdin closes (no stack overflow on stderr)', async () => {
+    const { spawn } = await import('node:child_process');
+    const dir = tempDir();
+    await ProjectStore.init(dir, { name: 'Shutdown reel' });
+    const child = spawn(process.execPath, [resolve(import.meta.dirname, '..', 'bin', 'lynk.mjs'), 'mcp', dir], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '0' } } };
+    child.stdin.write(JSON.stringify(init) + '\n');
+    await new Promise((r) => setTimeout(r, 1500));
+    child.stdin.end();
+    const code = await new Promise((r) => child.on('exit', r));
+    expect(code).toBe(0);
+    expect(err).not.toMatch(/RangeError|Maximum call stack/);
+  }, 30000);
+
   it('instructions name report_progress in the workflow and say to act on notes, then remove them', async () => {
     const server = createMcpServer({ project: tempDir() });
     const [a, b] = InMemoryTransport.createLinkedPair();

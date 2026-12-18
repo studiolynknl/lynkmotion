@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from 'playwright-core';
 import { sourceDisplaySize, type Analysis, type MediaAsset } from '@lynkmotion/core';
-import { assertOpen, cleanEvalError, closeWithSession, faceGpuFailedNow, getFaceBrowser, getRenderSession, untilClosed } from './browser.ts';
+import { assertOpen, cleanEvalError, closeWithSession, faceGpuFailedNow, getFaceBrowser, getRenderSession, renderPages, untilClosed, whileConnected } from './browser.ts';
 import { ffmpeg } from './ffmpeg.ts';
 import type { RenderRoutes } from './http/render-routes.ts';
 import type { ProjectStore } from './store.ts';
@@ -102,7 +102,9 @@ async function openFacesPage(store: ProjectStore, host?: { routes: RenderRoutes;
       return openFacesPage(store, host);
     }
   }
-  const page = await Promise.race([s.page.context().newPage(), untilClosed(store)]);
+  // the session's first page, opened again if its Chromium went away
+  const [first] = await Promise.race([renderPages(s, 1), untilClosed(store)]);
+  const page = await Promise.race([whileConnected(first.context().browser()!, first.context().newPage()), untilClosed(store)]);
   closeWithSession(store, () => page.close());
   try {
     await loadFacesPage(page, s.baseUrl);

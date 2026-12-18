@@ -3,10 +3,10 @@ import { readdirSync, readFileSync, statSync, writeFileSync, mkdirSync, rmSync }
 import { isAbsolute, join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
-  audibleClips, closeRenderers, decoderStats, encoderFor, exportProject, ffmpegWithGraphFile, mixAudio, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderStill, resolveExportSettings, videoEncoderArgs, volumeExpr,
+  audibleClips, closeRenderers, decoderStats, encoderFor, exportProject, ffmpegWithGraphFile, getBrowser, getRenderSession, mixAudio, PLATFORM_PRESETS, ProjectStore, renderContactSheet, renderStill, resolveExportSettings, videoEncoderArgs, volumeExpr,
 } from '../src/index.ts';
 import { audioEnvelopes, dbAt, duckBreakpoints } from '@lynkmotion/core';
-import { codedFrame, frameCodedVideo, rotatedVfrVideo, tempDir, testMedia } from './fixtures.ts';
+import { chromiumUnder, codedFrame, frameCodedVideo, rotatedVfrVideo, running, tempDir, testMedia } from './fixtures.ts';
 
 function ffprobe(file: string) {
   return JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]).toString()) as {
@@ -684,5 +684,49 @@ describe('export audio mix command line', () => {
     const broken = vi.fn(async (_args: string[]) => { throw new Error('ffmpeg failed (exit 1): No such file'); });
     await expect(ffmpegWithGraphFile([], 'g.txt', [], {}, broken)).rejects.toThrow(/No such file/);
     expect(broken).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('render browser', () => {
+  async function textProject() {
+    const s = await ProjectStore.init(tempDir(), { width: 160, height: 120 });
+    await s.apply([{ op: 'clip.add', trackId: s.project.tracks[1].id, clip: { type: 'text', text: 'Again', start: 0, duration: 2 } }], { source: 'test' });
+    return s;
+  }
+
+  it('renders again after its Chromium was closed between two renders', async () => {
+    const s = await textProject();
+    expect((await renderStill(s, 0.5)).length).toBeGreaterThan(100);
+    await (await getBrowser()).close();
+    expect((await renderStill(s, 0.5)).length).toBeGreaterThan(100);
+    // and an export with worker pages (each worker browser closed as well)
+    await exportProject(s, { preset: 'custom', workers: 2 });
+    await closeRenderers();
+    expect((await exportProject(s, { preset: 'custom', workers: 2 })).size).toBeGreaterThan(0);
+    await s.close();
+  });
+
+  it('renders again after its render page crashed', async () => {
+    const s = await textProject();
+    const session = await getRenderSession(s);
+    const crashed = new Promise((r) => session.page.once('crash', r));
+    const cdp = await session.page.context().newCDPSession(session.page);
+    void cdp.send('Page.crash').catch(() => undefined);
+    await crashed;
+    expect((await renderStill(s, 0.5)).length).toBeGreaterThan(100);
+    await s.close();
+  });
+
+  it.runIf(process.platform === 'linux')('renders again after its Chromium crashed', async () => {
+    const s = await textProject();
+    await exportProject(s, { preset: 'custom', workers: 2 });
+    const browsers = [...chromiumUnder().keys()];
+    expect(browsers.length).toBeGreaterThan(0);
+    for (const pid of browsers) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone already */ } }
+    await expect.poll(() => browsers.filter(running)).toEqual([]);
+    expect((await renderStill(s, 0.5)).length).toBeGreaterThan(100);
+    expect((await renderContactSheet(s, [0.5, 1.5])).length).toBeGreaterThan(100);
+    expect((await exportProject(s, { preset: 'custom', workers: 2 })).size).toBeGreaterThan(0);
+    await s.close();
   });
 });

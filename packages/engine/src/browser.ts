@@ -5,8 +5,19 @@ import { assertStudioBuilt, RenderRoutes } from './http/render-routes.ts';
 import type { ProjectStore } from './store.ts';
 
 let browserPromise: Promise<Browser> | null = null;
-/** Extra browsers for parallel export workers: each has its own network process. */
-const workerBrowsers: Promise<Browser>[] = [];
+/** Extra browsers for parallel export workers: each has its own network process. A slot is empty again once its browser is gone. */
+const workerBrowsers: (Promise<Browser> | undefined)[] = [];
+
+/**
+ * Call `forget` when the browser `launching` starts is gone (closed, or Chromium crashed) or did not
+ * start: the slot that holds it lets go, so the next render launches a new one instead of using a dead one.
+ */
+function forgetWhenGone(launching: Promise<Browser>, forget: () => void) {
+  launching.then((b) => {
+    if (!b.isConnected()) forget();
+    else b.once('disconnected', forget);
+  }, forget);
+}
 
 const CHROMIUM_ARGS = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required'];
 
@@ -42,7 +53,11 @@ export function faceGpuHasFailed(): boolean {
 export async function getFaceBrowser(): Promise<{ browser: Browser; gpu: boolean }> {
   const args = faceGpu.args(faceGpuFailed);
   if (args === CHROMIUM_ARGS) return { browser: await getBrowser(), gpu: false };
-  faceBrowserPromise ??= chromium.launch({ headless: true, executablePath: process.env.LYNK_CHROMIUM_PATH || undefined, args });
+  if (!faceBrowserPromise) {
+    const launching = chromium.launch({ headless: true, executablePath: process.env.LYNK_CHROMIUM_PATH || undefined, args });
+    faceBrowserPromise = launching;
+    forgetWhenGone(launching, () => { if (faceBrowserPromise === launching) faceBrowserPromise = null; });
+  }
   try {
     return { browser: await faceBrowserPromise, gpu: true };
   } catch (e) {
@@ -76,10 +91,11 @@ function tracked(closing: Promise<void>): Promise<void> {
 
 export async function getBrowser(): Promise<Browser> {
   if (!browserPromise) {
-    browserPromise = launch().catch((e) => {
-      browserPromise = null;
+    const launching = launch().catch((e) => {
       throw new Error(`Could not start Chromium for rendering: ${(e as Error).message.split('\n')[0]}\nInstall it with \`pnpm setup:browser\` or set LYNK_CHROMIUM_PATH to a Chrome/Chromium binary.`);
     });
+    browserPromise = launching;
+    forgetWhenGone(launching, () => { if (browserPromise === launching) browserPromise = null; });
   }
   return browserPromise;
 }
@@ -90,9 +106,11 @@ export interface RenderSession {
   baseUrl: string;
   /** The first render page (stills, sheets, single-worker exports). */
   page: Page;
-  /** All render pages opened so far; grown on demand by `renderPages`. */
+  /** All render pages opened so far; grown on demand by `renderPages`, which also replaces closed ones. */
   pages: Page[];
   queue: Promise<unknown>;
+  /** The `renderPages` call running now: the next one waits for it, so no page is opened twice. */
+  opening?: Promise<unknown>;
   /** The project closed: the session's pages are closed and no new ones open. */
   closed?: boolean;
 }
@@ -115,28 +133,51 @@ export function whileConnected<T>(browser: Browser, work: Promise<T>): Promise<T
   return Promise.race([work, lost]).finally(() => browser.off('disconnected', gone));
 }
 
+/** Render pages whose renderer crashed (closed soon after). */
+const crashedPages = new WeakSet<Page>();
+
 async function openRenderPage(baseUrl: string, index = 0): Promise<Page> {
   let browser: Browser;
   if (index === 0) browser = await getBrowser();
   else {
     await getBrowser();
-    while (workerBrowsers.length < index) workerBrowsers.push(launch());
-    browser = await workerBrowsers[index - 1];
+    for (let i = 0; i < index; i++) {
+      if (workerBrowsers[i]) continue;
+      const launching = launch();
+      workerBrowsers[i] = launching;
+      forgetWhenGone(launching, () => { if (workerBrowsers[i] === launching) workerBrowsers[i] = undefined; });
+    }
+    browser = await workerBrowsers[index - 1]!;
   }
   const context = await whileConnected(browser, browser.newContext({ viewport: { width: 800, height: 800 }, deviceScaleFactor: 1 }));
   const page = await whileConnected(browser, context.newPage());
+  // a page whose renderer crashed answers nothing more: the next render opens a new one
+  page.once('crash', () => {
+    crashedPages.add(page);
+    void context.close().catch(() => undefined);
+  });
   await whileConnected(browser, page.goto(`${baseUrl}/render.html`));
   await whileConnected(browser, page.waitForFunction('window.lynkReady === true', null, { timeout: 30_000 }));
   return page;
 }
 
-/** At least `n` render pages for parallel export workers. */
-export async function renderPages(s: RenderSession, n: number): Promise<Page[]> {
-  while (s.pages.length < n) {
+/**
+ * At least `n` open render pages for parallel export workers. A page that was closed under the session
+ * (its Chromium crashed or was closed) is opened again, in a new browser.
+ */
+export function renderPages(s: RenderSession, n: number): Promise<Page[]> {
+  const run = (s.opening ?? Promise.resolve()).then(() => openPages(s, n), () => openPages(s, n));
+  s.opening = run.catch(() => undefined);
+  return run;
+}
+
+async function openPages(s: RenderSession, n: number): Promise<Page[]> {
+  for (let k = 0; k < n; k++) {
+    if (k < s.pages.length && !s.pages[k].isClosed() && !crashedPages.has(s.pages[k])) continue;
     if (s.closed) throw projectClosed();
     let page: Page;
     try {
-      page = await openRenderPage(s.baseUrl, s.pages.length);
+      page = await openRenderPage(s.baseUrl, k);
     } catch (e) {
       // the project closed meanwhile: a worker browser launched for it must not outlive it
       if (s.closed) await releaseIdleBrowsers();
@@ -147,7 +188,8 @@ export async function renderPages(s: RenderSession, n: number): Promise<Page[]> 
       await releaseIdleBrowsers();
       throw projectClosed();
     }
-    s.pages.push(page);
+    s.pages[k] = page;
+    if (k === 0) s.page = page;
   }
   return s.pages.slice(0, n);
 }
@@ -253,7 +295,9 @@ export function getRenderSession(store: ProjectStore, existing?: { routes: Rende
 /** Run render work one at a time per project. */
 export async function withRenderSession<T>(store: ProjectStore, fn: (s: RenderSession) => Promise<T>, existing?: { routes: RenderRoutes; baseUrl: string }): Promise<T> {
   const s = await getRenderSession(store, existing);
-  const run = s.queue.then(() => fn(s), () => fn(s));
+  // the first page may have gone with its Chromium since the last job: it is opened again first
+  const job = async () => { await renderPages(s, 1); return fn(s); };
+  const run = s.queue.then(job, job);
   s.queue = run.catch(() => undefined);
   return run;
 }

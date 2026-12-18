@@ -740,7 +740,12 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
       if (te - ts > 1 / st.fps) ranges.push([snap(ts, st.fps), snap(te, st.fps)]);
     }
     const merged = mergeRanges(ranges);
+    // music never votes, so an untranscribed voice-over is cut like music: say so before it is gone
+    const cutTracks = op.trackIds ? op.trackIds.map((id) => getTrack(st, id)) : st.p.tracks.filter((t) => !t.locked);
+    const music = cutTracks.flatMap((t) => t.clips).filter((c) => c.type === 'audio' && typeof c.duckUnderSpeech !== 'number'
+      && !st.transcripts[c.mediaId]?.words.length && merged.some(([a, b]) => a < clipEnd(c) - EPS && b > c.start + EPS));
     for (let i = merged.length - 1; i >= 0; i--) removeRange(st, merged[i][0], merged[i][1], true, op.trackIds);
+    for (const c of music) st.warnings.push(`${c.id} counts as music because it has no transcript; if it is speech, transcribe it and run removeSilences again (undo restores this cut).`);
     if (scan.blocked.length) {
       const named = idList(scan.blocked.map((b) => `${b.clipId} (${b.reason})`));
       st.warnings.push(`Some silences were not cut because another clip may be talking there: ${named}. Not analysed yet: run \`lynk analyze <mediaId>\`. Sound that is not speech (b-roll, ambience): mute that clip or set its volume to 0, then cut again.`);

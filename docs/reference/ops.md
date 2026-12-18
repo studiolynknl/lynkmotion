@@ -197,7 +197,7 @@ Close the gaps on one track from `from` (default 0) onward: each clip moves left
 | `from` | number \| string |  | Seconds (1.5), "1.5s", timecode "00:00:01:15" or "m:ss.s". |
 
 ## `timeline.removeSilences`
-Cut silences longer than minDuration where nobody talks: every audible clip (unmuted, volume above 0) that is not music is analysed and silent there; where none plays, nothing is cut. Music never counts: an audio clip whose media has no transcript words, or a clip with duckUnderSpeech. Clips on locked tracks count but are not cut; a clip whose media is not analysed counts as talking. mediaIds: only silences of those media. Keeps `padding` seconds of air next to speech. Warns which clips kept silences from being cut. Ripples unlocked tracks: lock a music track to keep it playing under the cuts.
+Cut silences longer than minDuration where nobody talks: every audible clip (unmuted, volume above 0) that is not music is analysed and silent there; where none plays, nothing is cut. Music never counts: an audio clip whose media has no transcript words, or a clip with duckUnderSpeech. Clips on locked tracks count but are not cut; a clip whose media is not analysed counts as talking. mediaIds: only silences of those media. Keeps `padding` seconds of air next to speech. Warns which clips kept silences from being cut, and which untranscribed audio clips were cut as music. Ripples unlocked tracks: lock a music track to keep it playing under the cuts.
 
 | field | type | default | description |
 |---|---|---|---|

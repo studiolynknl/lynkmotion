@@ -229,7 +229,8 @@ describe('timeline.removeSilences cuts only where nobody talks (core-2)', () => 
       const analysis = withAnalysis ? { ...base, m_music: an('m_music', []) } : base;
       const r = cut(P([music(clip)]), {}, analysis);
       expect(total(r.project, 't_a'), JSON.stringify(clip)).toBeCloseTo(18, 5);
-      expect(r.warnings.join(' ')).not.toContain('c_m');
+      // never named as a blocker (un-ducked music that was cut is named as music, see below)
+      expect(r.warnings.join(' ')).not.toContain('c_m (');
       expect(timelineSilences(P([music(clip)]), { analysis, transcripts })).toEqual([{ start: 4, end: 6 }]);
     }
   });
@@ -241,6 +242,19 @@ describe('timeline.removeSilences cuts only where nobody talks (core-2)', () => 
     expect(total(r.project, 't_v')).toBeCloseTo(20, 5);
     expect(r.warnings.join(' ')).toContain('c_vo (not analysed yet)');
     expect(timelineSilences(P(), { analysis, transcripts })).toEqual([]);
+  });
+
+  it('names an untranscribed voice-over that was cut as music', () => {
+    // the verifier's original setup: the voice-over is neither transcribed nor analysed, the b-roll is silent
+    const analysis = { m_b: an('m_b', [{ start: 0, end: 20 }]) };
+    const said = 'c_vo counts as music because it has no transcript; if it is speech, transcribe it and run removeSilences again (undo restores this cut).';
+    const r = ok(P(), [{ op: 'timeline.removeSilences', padding: 0 }], { analysis });
+    expect(r.warnings).toContain(said);
+    // not when it is ducked, transcribed, or on a locked track (then it is not cut)
+    for (const [p, trs] of [[P([], { duckUnderSpeech: -12 }), {}], [P(), transcripts], [P([], {}, { locked: true }), {}]] as const) {
+      const w = ok(p, [{ op: 'timeline.removeSilences', padding: 0 }], { analysis, transcripts: trs }).warnings.join(' ');
+      expect(w).not.toContain('counts as music');
+    }
   });
 
   it('a locked voice-over still votes: silent unlocked b-roll is not cut where the voice-over speaks', () => {

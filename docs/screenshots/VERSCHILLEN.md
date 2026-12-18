@@ -1,6 +1,6 @@
 # Verschillen met het canvas
 
-Lars, dit is de eindcontrole van Lynk Motion 0.3. In deze map staat elk scherm op 1440 × 900 en 1280 × 800, in het Nederlands (`-nl`) en het Engels (`-en`).
+Lars, dit is de eindcontrole van Lynk Motion 0.3, met onderaan wat er in 0.3.1 verandert. In deze map staat elk scherm op 1440 × 900 en 1280 × 800, in het Nederlands (`-nl`) en het Engels (`-en`).
 
 - De schermen van ronde 2 hebben een nummer, zoals in het canvas van ronde 2 (`01-start` tot en met `11-instellingen`). Scherm 12 (Engels) is `05-bewerken-...-en.png`.
 - De schermen van ronde 3 beginnen met `r3-` en de code uit het canvas: `r3-01-instellingen-start`, `r3-02-wat-wil-je-maken`, `r3-03-claude-bewerkt`, `r3-05a-bewerken-chat-links` en `r3-07-exporteren`. Daarnaast zijn er drie extra: `r3-01-instellingen-opnieuw-proberen`, `r3-04-overdracht` en `r3-05a-gesproken-tekst`.
@@ -133,6 +133,65 @@ Per scherm staat hieronder wat anders is dan het canvas. **Opgelost** betekent d
 - **Jouw keuze:** in het Engels heet de laatste kaart "Custom" met "Choose it all yourself".
 - Lengte en geschatte grootte zijn testgegevens (0:18 en ongeveer 9 MB in plaats van 0:38 en 20 MB).
 
+## Nieuw in 0.3.1
+
+Dit staat niet op de schermafbeeldingen hierboven (die zijn van 0.3). Het is wat je merkt als je 0.3.1 gebruikt. Het volgt de afspraken die je hebt goedgekeurd; waar ik zelf iets heb gekozen, staat **Jouw keuze**.
+
+### De chat zonder sleutel: de AI-app is verbonden
+
+- Zonder API-sleutel en zonder gekoppelde AI-app staat in het chatpaneel "Koppel Claude of ChatGPT". De knop Koppelen opent het koppelvenster. Eronder staat kleiner "Of vul een API-sleutel in", dat Instellingen › AI-assistent opent.
+- Is Claude of ChatGPT gekoppeld, dan staat er "Verbonden met ChatGPT" (of Claude), met een knop "Open ChatGPT". Daaronder staan regels met wat de AI doet, zoals "Transcribeert video.mp4", "3 bewerkingen toegepast" en "Bekijkt beeld op 0:12". In plaats van het invoerveld staat er "Typ je vraag in de ChatGPT-app." De chat van Lynk Motion kan hier niet zelf antwoorden: de AI-app bestuurt Lynk Motion, niet andersom.
+- Met een sleutel en een gekoppelde AI-app staan de regels van de AI-app tussen de berichten, met de naam van de app erbij, en boven het invoerveld staat een klein "Verbonden met …" met de knop.
+- Een AI-app die vastloopt of sluit, telt na hooguit negentig seconden niet meer als verbonden. Een regel in het logboek die half is weggeschreven, wordt overgeslagen.
+- "Open Claude" en "Open ChatGPT" werken in de app. Op de Mac opent de geïnstalleerde app. Op Windows opent Claude als hij op de gewone plek staat; ChatGPT, of een app die niet wordt gevonden, opent de website. In de browser is de knop een link naar de website.
+- **Jouw keuze:** een andere AI-app dan Claude of ChatGPT (Claude Code, Codex, Cursor) staat er onder zijn eigen naam, zonder knop.
+- In plaats van "Claude is bezig" staat overal de naam van de app die echt bezig is, en "de AI" als de naam niet bekend is. De notitie heet nu "Notitie voor de AI".
+
+### ChatGPT in het koppelvenster
+
+- Het venster heet "AI-app koppelen" en heeft twee tabbladen: Claude en ChatGPT. Claude is zoals voorheen. ChatGPT heeft geen JSON om te plakken; je ziet drie velden met elk een kopieerknop: Command, Arguments (één per regel) en Environment.
+- Onder elk tabblad staat of die app is gekoppeld ("ChatGPT is gekoppeld").
+- Het kleine venster op het startscherm (Help › Connect an AI agent, als er geen project open is) toont nu ook de ChatGPT-velden, met dezelfde namen, en heeft een knop om ze te kopiëren. Het staat nu in het Nederlands of Engels, net als de rest.
+- **Voor jou om te testen:** of de Windows-app van ChatGPT STDIO-servers kan toevoegen. Zo niet, dan verberg ik het tabblad op Windows vóór de release.
+
+### Drie schakelaars voor geluid
+
+- In de inspector staat bij Geluid van een video- of geluidsclip: "Zachter bij spraak" (zakt weg als iemand praat; standaard 12 dB), "Gelijk niveau" (even hard als je andere clips) en "Ruis weg" (haalt geruis en brom weg). Voorbeeld en export klinken hetzelfde.
+- "Zachter bij spraak" hoort de spraak uit de gesproken tekst van de andere clips, of uit het geluid van een geanalyseerde video zonder gesproken tekst. Staat er nergens spraak, dan blijft de muziek zoals hij was, zonder melding.
+- "Gelijk niveau" doet niets bij een clip waarvan het volume nog niet is gemeten, in plaats van iets geks.
+- "Ruis weg" maakt het schone bestand één keer op de achtergrond. Zolang het niet klaar is, staat er "Ruis wordt verwijderd…" en hoor je het origineel. Lukt het niet, dan gebruikt ook de export het origineel en meldt dat.
+- Opgelost: het voorbeeld stopte bij 100% volume, terwijl de export tot 400% toestond. Nu klinken ze hetzelfde.
+
+### Scènewissels en maten in de tijdlijn
+
+- Op videoclips staan zwakke streepjes bij scènewissels, op geluidsclips bij de beat. Ze staan er alleen als ze minstens 4 px uit elkaar liggen, dus bij uitgezoomd beeld zie je ze niet. Er is geen magneet: slepen springt er niet naartoe (dat komt in 0.4.0).
+- De AI krijgt dezelfde tijden in zijn overzicht, plus het tempo van de muziek.
+
+### Stiltes weghalen knipt voorzichtiger
+
+- Zoals je hebt besloten wordt er alleen geknipt waar niemand praat. Muziek telt nooit mee: een geluidsclip zonder gesproken tekst, of een clip met "Zachter bij spraak" aan. Een stil b-roll-shot boven een voice-over wist dus niet meer de hele montage.
+- Een clip die nog niet is geanalyseerd houdt het knippen tegen, want hij kan praten. Een vergrendeld spoor telt mee voor het besluit, maar wordt zelf niet geknipt.
+- Is er ergens niet geknipt, dan staat er "Niet overal geknipt: onder … klinkt nog geluid." of "… is nog niet geanalyseerd.", met de namen van de bestanden. Was er niets te knippen, dan staat er "Geen stiltes gevonden om weg te halen."
+- Een voice-over die nog geen gesproken tekst heeft, telt als muziek en wordt dus meegeknipt. De AI krijgt daar een waarschuwing over; transcribeer eerst.
+
+### Het formaat van een project wijzigen
+
+- Verandert de AI het aantal beelden per seconde, dan worden alle clips op het nieuwe raster gezet en blijft elke clip binnen zijn bron.
+- Verandert de AI de grootte (bijvoorbeeld 9:16 naar 1:1), dan blijft alles staan zoals het stond, en de AI krijgt een waarschuwing met de namen van de clips die daardoor scheef of buiten beeld kunnen vallen. Zoals je hebt besloten wordt er dus gewaarschuwd en niet automatisch verschoven.
+
+### Foutmeldingen in de chat
+
+- Weigert de aanbieder een verzoek (een VPN, een land waar de dienst niet beschikbaar is), dan staat er dat, en blijft de sleutel bewaard. Dat heette eerst "sleutel werkt niet".
+- Probeert de AI drie keer dezelfde mislukte stap, dan stopt het antwoord met "De AI bleef dezelfde stap proberen zonder resultaat en is gestopt."
+- Bij een fout die de app niet kent, staat er een inklapbare regel "Details" met de status en de melding van de aanbieder (hooguit 300 tekens). Sleutels en tokens zijn daar vervangen door •••. De details staan alleen in het antwoord dat je ziet, niet in het bewaarde gesprek.
+- In Instellingen staat een opgeslagen sleutel die de sleutelhanger niet wil openen, als "Kan de opgeslagen sleutel niet ontgrendelen. Sta toegang tot de sleutelhanger toe of voer hem opnieuw in." Eerst leek hij weg.
+
+### Bijwerken en de Mac-app
+
+- Windows: een nieuwe versie wordt op de achtergrond binnengehaald en pas geïnstalleerd als je in het venster "Nu installeren" kiest. "Later" laat alles zoals het is, ook als je de app sluit. De app is niet ondertekend, dus zonder die vraag zou een gehackte release zomaar op elke pc komen.
+- Mac zonder Developer ID: "Nieuwe versie beschikbaar" komt één keer per versie, niet bij elke start. Via Help › Check for updates zie je het opnieuw.
+- Mac: draait de app vanuit de schijfkopie of uit Downloads, dan biedt hij aan zichzelf naar Programma's te verplaatsen ("Verplaatsen" of "Niet nu"). Dat is nodig omdat Claude en ChatGPT de plek van de app onthouden; verdwijnt die plek als je de app sluit, dan werkt de koppeling stilletjes niet meer. "Niet nu" onthoudt de app tot de volgende versie.
+
 ## Nog open, buiten deze schermen
 
 - De spoornamen in de tooltip ("V1 · Main") zijn Engels. Ze komen uit het projectbestand.
@@ -140,3 +199,6 @@ Per scherm staat hieronder wat anders is dan het canvas. **Opgelost** betekent d
 - De menu's van de app en de vensters om een map te kiezen zijn nog Engels.
 - Sneltoetsen staan nog niet in de hulp (controleblad, scherm 13).
 - De Mac-app voor Apple silicon is nog niet getest op een Mac met Apple silicon. Dat doe jij als eerste.
+- Voor 0.3.1: of de Windows-app van ChatGPT een STDIO-server kan toevoegen, en welke naam ChatGPT bij het koppelen doorgeeft. Komt die naam niet overeen met wat de app verwacht, dan staat ChatGPT onder zijn eigen naam zonder knop "Open ChatGPT".
+- Voor 0.3.1: jouw test van `large-v3-turbo` met taal `nl`. Tot dan blijft het standaardmodel `base` (`base.en` voor Engels); daarna beslis jij over het nieuwe model en de instelling "Taal van gesproken tekst".
+- Voor 0.3.1: schermafbeeldingen van het verbonden chatpaneel, de drie schakelaars en de streepjes in de tijdlijn zijn er nog niet.

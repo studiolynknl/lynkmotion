@@ -14,7 +14,7 @@ Settings, recent projects, logs and downloaded whisper models live in `%APPDATA%
 
 ## Installing on macOS
 
-The Mac app needs macOS 12 or newer. There is one download for every Mac: a universal app that runs natively on Apple silicon (M1 and later) and on Intel Macs, with FFmpeg, whisper.cpp and Chromium for both. Download `Lynk-Motion-<version>-universal.dmg` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest), open it and drag **Lynk Motion** to **Applications**. Started straight from the disk image or from **Downloads**, the app offers to move itself to **Applications** (**Verplaatsen**), because an AI app connected to it needs a path that stays; **Niet nu** is remembered until the next version. See [The universal Mac build](#the-universal-mac-build) for how it is made.
+The Mac app needs macOS 12 or newer. There is one download for every Mac: a universal app that runs natively on Apple silicon (M1 and later) and on Intel Macs, with FFmpeg, whisper.cpp and Chromium for both. Download `Lynk-Motion-<version>-universal.dmg` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest), open it and drag **Lynk Motion** to **Applications**. Started straight from the disk image or from **Downloads**, the app offers to move itself to **Applications** (**Verplaatsen**). It matters for the Claude or ChatGPT connection: the MCP configuration names the path of the app that is running, and a disk image or a Downloads copy that macOS has isolated (App Translocation) lives at a path that is gone when you close the app, so the AI app would stop connecting without saying why. **Niet nu** is remembered until the next version, and the offer does not come back for that version. See [The universal Mac build](#the-universal-mac-build) for how it is made.
 
 Until the app is signed with an Apple Developer ID, macOS refuses to open it the first time ("Apple could not verify…"). Click **Done**, open **System Settings → Privacy & Security**, scroll to the message about Lynk Motion and click **Open Anyway**. macOS asks once more; after that the app opens normally. If the app opens but importing or exporting fails because macOS blocks one of the bundled tools, remove the download mark from the whole app in Terminal:
 
@@ -50,6 +50,7 @@ The settings button at the top right opens **Instellingen** (**Settings**), on t
 
 - **Welke AI bewerkt je video?** (**Which AI edits your video?**): **Claude** (by Anthropic) or **ChatGPT** (by OpenAI). The choice applies to every project, and the chat and the tool rail show its name.
 - **The key.** Paste an API key from that provider and choose **Bewaren** (**Save**). The app checks it with the provider straight away and says **Werkt. Bewaard op deze computer.** (**Works. Saved on this computer.**) or what is wrong: a key that does not work, no credit left, too many requests, or no connection. Afterwards the field shows only the start of the key and its last four characters; **Wijzigen** (**Change**) replaces it. Each provider has its own key, so switching back and forth keeps both. When the first look at the key fails, **Opnieuw proberen** (**Try again**) asks again.
+- **A key that is stored but cannot be unlocked** shows as **Kan de opgeslagen sleutel niet ontgrendelen. Sta toegang tot de sleutelhanger toe of voer hem opnieuw in.** (**Could not unlock the stored key. Allow keychain access or enter it again.**), not as a missing key. This happens when the keychain refuses the app access. Allow it, or paste the key again with **Wijzigen**. The app notes it once in `main.log`, not at every look.
 - **Cost.** The dialog says it in plain words: you pay per use to the provider, not through Lynk Motion. The provider bills each use to your own account. **Waar vind ik mijn sleutel?** (**Where do I find my key?**) opens the provider's key page in your browser.
 - **Andere AI-app koppelen** (**Connect another AI app**): for advanced use. **Koppelen** (**Connect**) opens the **AI-app koppelen** dialog with the MCP configuration, so an AI app outside Lynk Motion, such as the Claude or ChatGPT app, can edit your videos. See [Connecting an AI agent](#connecting-an-ai-agent).
 
@@ -99,7 +100,7 @@ The preview, filmstrip and waveform of an imported video come first. Face detect
 
 ## Connecting an AI agent
 
-**Help → Connect an AI agent** shows the MCP configuration for this installation. With a project open it opens the editor's **AI-app koppelen** dialog (**Connect an AI app** in English), with a tab for **Claude** and one for **ChatGPT**; the Claude tab copies the configuration for you; on the start screen a message box shows it and copies it to the clipboard. **Instellingen › AI-assistent › Andere AI-app koppelen** opens the same dialog, on the start screen too. It looks like this:
+**Help → Connect an AI agent** shows the MCP configuration for this installation. With a project open it opens the editor's **AI-app koppelen** dialog (**Connect an AI app** in English), with a tab for **Claude** and one for **ChatGPT**; the Claude tab copies the configuration for you. On the start screen, where there is no editor yet, a message box shows both setups, with the same steps and field names as the dialog, and has a button for each thing to copy: the Claude configuration, the three ChatGPT fields, and the command for a terminal. **Instellingen › AI-assistent › Andere AI-app koppelen** opens the same dialog, on the start screen too. It looks like this:
 
 ```json
 {
@@ -143,6 +144,23 @@ The **ChatGPT** tab of the same dialog is for the ChatGPT app, which has a form 
 3. Ask ChatGPT to edit your video.
 
 Each tab ends in a status line (**Claude is gekoppeld** / **ChatGPT is gekoppeld**) that turns on once that app has connected to the open project. The texts in the editor that say who is at work (**Claude is bezig**, the progress card) use the name of the app that is connected, and **de AI** (the AI) when it is not known.
+
+### Seeing the AI app at work
+
+You do not need an API key to use Claude or ChatGPT with Lynk Motion. Once an AI app is connected over MCP, the chat panel shows it. What the panel shows depends on whether there is a key and whether an app is connected:
+
+| API key | AI app connected | The panel shows |
+|---|---|---|
+| no | no | **Koppel Claude of ChatGPT** with a **Koppelen** button that opens the connect dialog, and a smaller **Of vul een API-sleutel in** that opens **Instellingen › AI-assistent**. |
+| no | yes | **Verbonden met ChatGPT** (or Claude, or the app's own name), a button **Open ChatGPT**, the rows below, and **Typ je vraag in de ChatGPT-app.** in place of the text field. Lynk Motion cannot answer from its own chat here: MCP lets the AI app drive Lynk Motion, not the other way round. |
+| yes | no | The chat as before. |
+| yes | yes | The chat, with the AI app's rows between the messages by time and marked with its name, and a small **Verbonden met …** line with the open button above the text field. |
+
+The rows say what the AI app does on the open project, in plain Dutch or English: **Transcribeert video.mp4**, **3 bewerkingen toegepast**, **Bekijkt beeld op 0:12**, **Exporteert de video**. A row that failed ends in **(mislukt)**. They come from the tool and a few details such as a file name, never from the arguments themselves. The progress card next to the video stays as it is. When the editor needs a name for who is working (**Claude is bezig**, the progress card, the handover screen), it uses the connected app, or the provider of your key for the in-app chat, and **de AI** when it does not know.
+
+How it works: each `lynk mcp` process notes who is connected in a small file in `mcp-clients` in the user settings folder (`LYNK_CONFIG_DIR` changes it), once the AI app has said hello. It refreshes the file every 30 seconds and removes it when it exits. A process that crashed leaves its file behind, so the studio ignores a file whose process is gone or that has not been refreshed for 90 seconds, and never shows **Verbonden met …** for it. The Claude desktop app and ChatGPT are recognised by the name they give in the handshake; any other client (Claude Code, Codex, Cursor) is shown under its own name, trimmed to 40 characters, and has no open button. What the AI app does goes to `.cache/activity.jsonl` in the project, one line per start, finish or failure of a tool call. The file keeps its last 200 lines, and a line that is half written (two AI apps writing at once) is skipped while the rest still shows.
+
+**Open Claude** and **Open ChatGPT** work in the desktop app only. On a Mac they open the installed app by its bundle id. On Windows, Claude is opened from `%LOCALAPPDATA%\AnthropicClaude\claude.exe` when it is there; ChatGPT, or an app that is not found, opens the website (claude.ai, chatgpt.com) in your browser. In the browser studio (`lynk studio`) the button is a link to the website.
 
 An agent and the app can work on the same project at the same time. Edits from the agent appear in the open window, and undo is shared.
 
@@ -229,6 +247,14 @@ Without signing secrets the workflow signs the Mac app ad hoc: it runs after the
 | `APPLE_TEAM_ID` | The team ID shown under Membership details at developer.apple.com |
 
 With the first two the app is signed with hardened runtime; with all five it is notarized as well, so it opens without any warning and installs its own updates. A Mac that has an ad hoc build installed does not update itself to a signed build: install the first signed version by hand.
+
+## When a reply fails
+
+The chat names what went wrong in plain words, and none of these messages contains your key. **Je sleutel werkt niet** (the key does not work), no credit left, too many requests, overloaded and no connection each say what to do. Three more are new in 0.3.1:
+
+- **De aanbieder weigert dit verzoek, bijvoorbeeld door een VPN of een land waar de dienst niet beschikbaar is. Je sleutel is bewaard.** (The provider refuses the request, for example because of a VPN or a country where the service is not available. Your key is saved.) The provider answered with 403. The key is fine and stays saved; Settings gives the same message when the key check is refused this way.
+- **De AI bleef dezelfde stap proberen zonder resultaat en is gestopt.** (The AI kept trying the same step without a result and stopped.) The assistant stops a reply when the model makes the same failing tool call, same tool and same input, three times in a row.
+- For an error the app does not recognise, the chat shows its usual **kon dit verzoek niet aannemen** text and a **Details** toggle with the HTTP status, the provider's error type and its message, at most 300 characters. Anything that looks like a key (`sk-…`, `sk-ant-…`, long token-like strings), your own key and any `Bearer` value are replaced by `•••` before they leave the server process. The details exist only in the live reply: `.cache/chat.json` keeps the error code, never the details.
 
 ## Safety filters
 

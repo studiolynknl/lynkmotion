@@ -24,6 +24,10 @@ The first two seconds decide whether someone keeps watching. Open on the most in
 
 Remove silences and false starts. `timeline.removeSilences` with `minDuration` 0.3–0.5 s and `padding` around 0.1 s keeps breaths natural while removing dead air. Then read the transcript for filler words ("um", "so", "basically"), repeated takes and tangents, and cut those words with `timeline.removeWords`.
 
+`timeline.removeSilences` cuts only where nobody talks. Every audible clip (unmuted, volume above 0, media with sound) votes, and a stretch is cut only where every voter is silent. Music never votes: an audio clip whose media has no transcript words, or any clip with `duckUnderSpeech` set. So background music never blocks a cut, locked or not, and the quiet or noisy soundtrack of a b-roll shot does not decide anything for a voice-over above it, as long as that voice-over is transcribed.
+
+Three things follow. A voice-over you have not transcribed counts as music and is cut like music, so transcribe it first (the op warns when it cut one). A voter that has not been analysed yet blocks the cut, because it may be talking; the warning names the clip, and `lynk analyze <mediaId>` fixes it. Sound that is not speech, such as ambience on b-roll, also blocks; mute that clip or set its volume to 0 and cut again. Clips on locked tracks vote too, so locked dialogue is never cut from under unlocked b-roll, but locked tracks themselves are not cut. If no clip counts as speech the op cuts nothing and says why.
+
 A jump cut is fine on social video, but a hard cut between two near-identical shots can look like a glitch. Hide it with a punch-in: scale the second half to about 1.1–1.15 (recipe 4). Change something on screen every few seconds: a punch-in, a caption page, a graphic, an image.
 
 ### Captions are part of the picture
@@ -42,7 +46,17 @@ Use few words and large type: 70–110 px for titles on a 1080-wide canvas, 60�
 
 Keep music well under the voice: a volume around 0.1–0.2 on the music clip, with a short `fadeIn` and a longer `fadeOut`. Lock the music track before cutting silences so the music keeps playing under the cuts. The export normalises the final mix to −14 LUFS, so you do not need to boost anything.
 
-The context lists scene cuts under video clips and beats under music clips, in timeline seconds you can use directly. Cut on a scene cut or a beat and the edit feels intentional. Let the music dip under the voice with `clip.update` and `set: { "duckUnderSpeech": -12 }` (−6 is subtle, −18 is strong; it needs a transcript to hear the speech). `normalize: true` evens out a clip that is much louder or softer than the rest, and `denoise: true` removes steady background noise. When one of these is on, the context shows it under the clip, for example `duck −12 dB · even level`.
+The context lists scene cuts under video clips (`scene cuts: 1.20, 4.85, …`) and the tempo and beats under audio clips (`beats (120 bpm): 0.50, 1.00, …`), in timeline seconds you can use directly. A clip shows only the marks inside the part of its source that plays: at most 20 scene cuts and 64 beats, then "and N more". Beats are found for audio files only. Cut on a scene cut or a beat and the edit feels intentional. Three per-clip fields on video and audio clips do the rest, set with `clip.update` (in the studio they are the switches "Zachter bij spraak", "Gelijk niveau" and "Ruis weg" in the inspector's audio section). Preview and export use the same gains.
+
+- `"duckUnderSpeech": -12` lowers the clip by that many dB (−30 to 0; −6 is subtle, −18 is strong) while someone speaks on another audible clip. Speech is the words in the transcripts of the other clips, merged when they are less than 0.4 s apart, with a short ramp down before them and a slower ramp back up after. An analysed video clip without a transcript counts everything that is not silent as speech. With no transcript and no analysed video in the project there is nothing to duck under: the gain stays 1 and nothing is reported. `null` turns it off.
+- `"normalize": true` brings the clip to −14 LUFS from the loudness measured at import, by at most 12 dB up or down. A clip whose loudness is not measured (not analysed yet, or silent) is left as it is. The export still normalises the final mix, so this is for evening out clips against each other.
+- `"denoise": true` removes steady noise such as hiss and hum. The cleaned file is made once, in the background. Until it is ready, or if it cannot be made, the original audio plays, and the export uses it too and warns.
+
+When one is on, the context shows it under the clip, for example `duck −12 dB · even level · noise removal`.
+
+### Changing the format of a project
+
+`project.update` with `settings` changes the size or the frame rate. A new `fps` snaps every clip to the new frame grid: clips that touched stay touching, and a video or audio clip never runs past the end of its source. A new `width` or `height` rescales nothing. Positions, sizes, font sizes and viewports are pixels and stay as they were, so after 9:16 to 1:1 they can sit off-centre or half outside the frame. The result warns and names the clips that use such pixel values (text, captions, shapes, anything with an `x` or `y`, a viewport, or `fit: "none"`). Look at a contact sheet and fix them with `clip.place`, `clip.align` or `layout.apply`.
 
 ### Length and ending
 

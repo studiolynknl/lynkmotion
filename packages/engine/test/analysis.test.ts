@@ -159,7 +159,7 @@ describe('media analysis', () => {
     const dir = tempDir();
     // a cut from one picture to another (a scene change) and a tone that ends in silence
     const cut = join(dir, 'cut.mp4');
-    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25:duration=2', '-f', 'lavfi', '-i', 'color=c=red:size=640x360:rate=25:duration=2',
+    execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25:duration=2', '-f', 'lavfi', '-i', 'color=c=red:size=640x360:rate=25:duration=2',
       '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=4', '-filter_complex', "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a]volume=enable='gt(t,3.2)':volume=0,aformat=channel_layouts=stereo[a]",
       '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', cut], LIMIT);
     for (const file of [m.talk, m.wide, m.rotated, m.music, cut]) {
@@ -248,7 +248,11 @@ describe('media analysis', () => {
   it('places silences by FFmpeg\'s default filter names when instance names are not printed', () => {
     // the same graph without instance names: FFmpeg then prints Parsed_ametadata_<n>
     const { text, names } = audioGraph();
-    const stderr = (graph: string) => childProcess.spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', testMedia().talk, '-filter_complex', graph, '-map', '[wavea]', '-f', 'null', '-'], LIMIT).stderr.toString().split('\n');
+    const stderr = (graph: string) => {
+      const r = childProcess.spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-nostdin', '-i', testMedia().talk, '-filter_complex', graph, '-map', '[wavea]', '-f', 'null', '-'], LIMIT);
+      if (r.error) throw r.error;
+      return r.stderr.toString().split('\n');
+    };
     const named = parseSilenceLog(stderr(text), names);
     const unnamed = parseSilenceLog(stderr(text.replace(/ametadata@\w+/g, 'ametadata')), names);
     // FFmpeg before 7.1 prints six significant digits (2.00537), later versions keep microseconds (2.005375);
@@ -261,7 +265,7 @@ describe('media analysis', () => {
   it.runIf(process.platform !== 'win32')('falls back to the separate pass, with a warning, when the combined log cannot be read', async () => {
     const dir = tempDir();
     const cut = join(dir, 'cut.mp4');
-    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25:duration=2', '-f', 'lavfi', '-i', 'color=c=red:size=640x360:rate=25:duration=2',
+    execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25:duration=2', '-f', 'lavfi', '-i', 'color=c=red:size=640x360:rate=25:duration=2',
       '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=4', '-filter_complex', "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a]volume=enable='between(t,1,2)':volume=0[a]",
       '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', cut], LIMIT);
     const asset = await assetOf(cut);

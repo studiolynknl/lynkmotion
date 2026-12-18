@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 const CACHE = process.env.LYNK_TEST_MEDIA ?? join(tmpdir(), 'lynk-test-media');
 
+/** Synchronous, so it blocks the test worker: the limit makes a stalled FFmpeg fail instead of hanging the file. */
 function ff(args: string[]) {
-  execFileSync('ffmpeg', ['-v', 'error', '-y', ...args]);
+  execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-y', ...args], { timeout: 120_000 });
 }
 
 /**

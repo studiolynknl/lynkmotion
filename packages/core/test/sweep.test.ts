@@ -410,6 +410,7 @@ describe('project.update with a new fps or size (core-11)', () => {
       { op: 'captions.generate' },
     ], { transcripts: { m_v: fixtureTranscript() } }).project;
     const caps = p.tracks.flatMap((t) => t.clips).find((c) => c.type === 'captions')!;
+    expect(caps.id).toBe('c_aaaaaaaa');
     const w = ok(p, [{ op: 'project.update', settings: { width: 720, height: 1280 } }]).warnings.join(' ');
     for (const id of ['c_t', 'c_p', caps.id]) expect(w).toContain(id);
     expect(w).not.toMatch(/\bc_a\b/);

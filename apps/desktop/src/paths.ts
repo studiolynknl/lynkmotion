@@ -129,3 +129,14 @@ export function applyToolEnv(env: NodeJS.ProcessEnv, tools: Record<string, strin
 export function lynkCommand(resourcesDir: string, platform: NodeJS.Platform): string {
   return join(resourcesDir, 'bin', platform === 'win32' ? 'lynk.cmd' : 'lynk');
 }
+
+/**
+ * Whether to offer, at launch, to move the Mac app to Applications: it runs from a place that goes away
+ * when it quits, a random App Translocation mount (opened from Downloads) or the disk image, so the
+ * path the Connect dialog copies for Claude or ChatGPT would stop working. Not again for a version she
+ * said no to (`declined`).
+ */
+export function offerMoveToApplications(o: { platform: NodeJS.Platform; inApplications: boolean; exePath: string; version: string; declined?: string }): boolean {
+  if (o.platform !== 'darwin' || o.inApplications || o.declined === o.version) return false;
+  return o.exePath.includes('/AppTranslocation/') || o.exePath.startsWith('/Volumes/');
+}

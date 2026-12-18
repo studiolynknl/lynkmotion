@@ -360,5 +360,9 @@ export const nl: Strings = {
     updateAvailable: (version: string) => `Lynk Motion ${version} is beschikbaar`,
     updateAvailableDetail: "Download hem van de releasepagina en vervang de app in je map Programma's.",
     download: 'Downloaden',
+    moveTitle: "Lynk Motion naar Programma's verplaatsen?",
+    moveDetail: "Lynk Motion draait nu vanuit Downloads of de schijfkopie. Die plek verdwijnt als je de app sluit, en dan werkt de koppeling met Claude of ChatGPT niet meer. Verplaats de app naar Programma's; hij start daarna opnieuw.",
+    move: 'Verplaatsen',
+    notNow: 'Niet nu',
   },
 };

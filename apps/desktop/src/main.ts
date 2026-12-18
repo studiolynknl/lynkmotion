@@ -12,9 +12,9 @@ import { promisify } from 'node:util';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, utilityProcess, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { editMenu, platformMenu } from './menu.ts';
-import { applyToolEnv, lynkCommand, MissingToolError, resolveResources, testHook } from './paths.ts';
+import { applyToolEnv, lynkCommand, MissingToolError, offerMoveToApplications, resolveResources, testHook } from './paths.ts';
 import { agentConfigFor, insideFolder } from './agent.ts';
-import { addRecent, existingProjects, loadSettings, removeRecent, setAnnounced, setAutoUpdate, setCompatibleDisplay, setSettingsLog, setStudioPrefs } from './settings.ts';
+import { addRecent, existingProjects, loadSettings, removeRecent, setAnnounced, setAutoUpdate, setCompatibleDisplay, setMoveDeclined, setSettingsLog, setStudioPrefs } from './settings.ts';
 import { displaySwitches } from './display.ts';
 import { aiAppRequest, openAiApp } from './ai-apps.ts';
 import { windowOptions } from './window.ts';
@@ -284,6 +284,35 @@ async function connectAgent() {
   });
   if (r.response === 0) clipboard.writeText(config);
   if (r.response === 1) clipboard.writeText(cmd);
+}
+
+/**
+ * macOS: run from Downloads (App Translocation) or the disk image, the app offers to move itself to
+ * Applications, so the path an AI app is connected to stays. A no is remembered for this version.
+ * Resolves true when the app is moving (it starts again from Applications).
+ */
+async function offerMove(): Promise<boolean> {
+  const version = app.getVersion();
+  const ask = offerMoveToApplications({
+    platform: process.platform, inApplications: app.isInApplicationsFolder(), exePath: app.getPath('exe'), version, declined: loadSettings(userData).moveDeclined,
+  });
+  if (!ask) return false;
+  const t = desktopStrings(lang());
+  const r = await dialog.showMessageBox({ type: 'question', message: t.moveTitle, detail: t.moveDetail, buttons: [t.move, t.notNow], defaultId: 0, cancelId: 1 });
+  if (r.response === 0) {
+    try {
+      return app.moveToApplicationsFolder();
+    } catch (e) {
+      log(`could not move the app to Applications: ${(e as Error).message}`);
+      return false;
+    }
+  }
+  try {
+    setMoveDeclined(userData, version);
+  } catch (e) {
+    log(`could not note the declined move: ${(e as Error).message}`);
+  }
+  return false;
 }
 
 let updates: ReturnType<typeof startUpdates> | null = null;
@@ -603,6 +632,7 @@ if (!app.requestSingleInstanceLock()) {
       app.exit(1);
       return;
     }
+    if (app.isPackaged && process.platform === 'darwin' && await offerMove()) return;
     registerIpc();
     buildMenu();
     createWindow();

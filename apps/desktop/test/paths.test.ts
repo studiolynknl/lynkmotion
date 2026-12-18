@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../packages/engine/test/fixtures.ts';
-import { applyToolEnv, MissingToolError, resolveResources, TOOLS, toolEnv, toolsDir, userDataDir } from '../src/paths.ts';
+import { applyToolEnv, MissingToolError, offerMoveToApplications, resolveResources, TOOLS, toolEnv, toolsDir, userDataDir } from '../src/paths.ts';
 import { startStrings } from '../src/welcome.ts';
 
 /** An installed Mac app's Resources folder with a tool slice per architecture in `archs`. */
@@ -130,5 +130,28 @@ describe('tool slices of the universal Mac app', () => {
     const all = { ...own };
     applyToolEnv(all, resolveResources(join(bare, 'app'), true, own, 'darwin', tempDir(), 'arm64').env);
     expect(all).toMatchObject(own);
+  });
+});
+
+describe('moving the Mac app to Applications', () => {
+  const EXE = 'Lynk Motion.app/Contents/MacOS/Lynk Motion';
+  const ask = (exePath: string, o: { platform?: NodeJS.Platform; inApplications?: boolean; declined?: string } = {}) =>
+    offerMoveToApplications({ platform: o.platform ?? 'darwin', inApplications: o.inApplications ?? false, exePath, version: '0.3.1', declined: o.declined });
+
+  it('offers the move when the app runs from a place that goes away: App Translocation or the disk image', () => {
+    // opened from Downloads: macOS runs it from a random, read-only mount
+    expect(ask(`/private/var/folders/x1/abc/T/AppTranslocation/0F1E2D3C-4B5A/d/${EXE}`)).toBe(true);
+    // straight from the DMG
+    expect(ask(`/Volumes/Lynk Motion 0.3.1-universal/${EXE}`)).toBe(true);
+  });
+
+  it('does not offer it in Applications, from another lasting folder, on Windows, or again for a version she declined', () => {
+    expect(ask(`/Applications/${EXE}`, { inApplications: true })).toBe(false);
+    expect(ask(`/Users/an/Applications/${EXE}`, { inApplications: true })).toBe(false);
+    expect(ask(`/Users/an/Tools/${EXE}`)).toBe(false);
+    expect(ask('C:\\Users\\an\\AppData\\Local\\Programs\\Lynk Motion\\Lynk Motion.exe', { platform: 'win32' })).toBe(false);
+    expect(ask(`/Volumes/Lynk Motion/${EXE}`, { declined: '0.3.1' })).toBe(false);
+    // a new version asks once more
+    expect(ask(`/Volumes/Lynk Motion/${EXE}`, { declined: '0.3.0' })).toBe(true);
   });
 });

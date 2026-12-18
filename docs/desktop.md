@@ -14,7 +14,7 @@ Settings, recent projects, logs and downloaded whisper models live in `%APPDATA%
 
 ## Installing on macOS
 
-The Mac app needs macOS 12 or newer. There is one download for every Mac: a universal app that runs natively on Apple silicon (M1 and later) and on Intel Macs, with FFmpeg, whisper.cpp and Chromium for both. Download `Lynk-Motion-<version>-universal.dmg` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest), open it and drag **Lynk Motion** to **Applications**. See [The universal Mac build](#the-universal-mac-build) for how it is made.
+The Mac app needs macOS 12 or newer. There is one download for every Mac: a universal app that runs natively on Apple silicon (M1 and later) and on Intel Macs, with FFmpeg, whisper.cpp and Chromium for both. Download `Lynk-Motion-<version>-universal.dmg` from the [latest release](https://github.com/studiolynknl/lynkmotion/releases/latest), open it and drag **Lynk Motion** to **Applications**. Started straight from the disk image or from **Downloads**, the app offers to move itself to **Applications** (**Verplaatsen**), because an AI app connected to it needs a path that stays; **Niet nu** is remembered until the next version. See [The universal Mac build](#the-universal-mac-build) for how it is made.
 
 Until the app is signed with an Apple Developer ID, macOS refuses to open it the first time ("Apple could not verify…"). Click **Done**, open **System Settings → Privacy & Security**, scroll to the message about Lynk Motion and click **Open Anyway**. macOS asks once more; after that the app opens normally. If the app opens but importing or exporting fails because macOS blocks one of the bundled tools, remove the download mark from the whole app in Terminal:
 

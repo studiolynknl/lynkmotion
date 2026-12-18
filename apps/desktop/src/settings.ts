@@ -27,6 +27,8 @@ export interface Settings {
   keys: Partial<Record<ProviderId, string>>;
   /** The new version the unsigned Mac build announced last: announced once per version (see updates.ts). */
   announced?: string;
+  /** The version for which she said no to moving the app to Applications (macOS): not asked again for it. */
+  moveDeclined?: string;
 }
 
 /** Only known keys with known values: from the page, or from a hand-edited file. */
@@ -90,6 +92,7 @@ function parse(raw: Record<string, unknown>): Settings {
     assistant: { provider: isProviderId(provider) ? provider : 'claude' },
     keys: cleanKeys(raw.keys),
     ...(typeof raw.announced === 'string' ? { announced: raw.announced } : {}),
+    ...(typeof raw.moveDeclined === 'string' ? { moveDeclined: raw.moveDeclined } : {}),
   };
 }
 
@@ -156,6 +159,10 @@ export function setStudioPrefs(dataDir: string, partial: unknown): Settings {
 
 export function setAnnounced(dataDir: string, version: string): Settings {
   return change(dataDir, (raw) => { raw.announced = version; });
+}
+
+export function setMoveDeclined(dataDir: string, version: string): Settings {
+  return change(dataDir, (raw) => { raw.moveDeclined = version; });
 }
 
 export function setAssistantProvider(dataDir: string, provider: ProviderId): Settings {

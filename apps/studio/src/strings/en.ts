@@ -362,6 +362,10 @@ export const en = {
     updateAvailable: (version: string) => `Lynk Motion ${version} is available`,
     updateAvailableDetail: 'Download it from the releases page and replace the app in your Applications folder.',
     download: 'Download',
+    moveTitle: 'Move Lynk Motion to Applications?',
+    moveDetail: 'Lynk Motion is running from Downloads or the disk image. That place goes away when you close the app, and then the link with Claude or ChatGPT stops working. Move the app to Applications; it starts again afterwards.',
+    move: 'Move',
+    notNow: 'Not now',
   },
 };
 

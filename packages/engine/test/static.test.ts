@@ -1,6 +1,6 @@
-import { createServer, type Server } from 'node:http';
+import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { studioDist } from '../src/http/render-routes.ts';
@@ -57,6 +57,24 @@ describe('static files', () => {
     const stale = await fetch(url, { headers: { range: 'bytes=0-1023', 'if-range': etag! } });
     expect(stale.status).toBe(200);
     expect((await stale.arrayBuffer()).byteLength).toBe(8192);
+  });
+
+  it.runIf(process.platform === 'linux')('closes the file of a range request the browser aborts', async () => {
+    // a video element that seeks drops its range request after the first chunk
+    const file = join(tempDir(), 'big.mp4');
+    writeFileSync(file, Buffer.alloc(16 * 1024 * 1024, 7));
+    const url = new URL(await serve(file));
+    const openFds = () => readdirSync('/proc/self/fd').filter((fd) => { try { return readlinkSync(`/proc/self/fd/${fd}`) === file; } catch { return false; } }).length;
+    for (let i = 0; i < 20; i++) {
+      await new Promise<void>((done) => {
+        const req = request({ host: url.hostname, port: url.port, path: '/', headers: { Range: 'bytes=0-' } }, (res) => {
+          res.once('data', () => { req.destroy(); done(); });
+        });
+        req.on('error', () => undefined);
+        req.end();
+      });
+    }
+    await expect.poll(openFds, { timeout: 5_000 }).toBe(0);
   });
 });
 

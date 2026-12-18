@@ -1,6 +1,7 @@
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, normalize, resolve, sep } from 'node:path';
+import { pipeline } from 'node:stream';
 
 export const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
@@ -74,13 +75,22 @@ export function sendFile(req: IncomingMessage, res: ServerResponse, file: string
     }
     res.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
     if (req.method === 'HEAD') { res.end(); return true; }
-    createReadStream(file, { start, end }).pipe(res);
+    stream(createReadStream(file, { start, end }), res);
     return true;
   }
   res.writeHead(200, { 'Content-Length': st.size });
   if (req.method === 'HEAD') { res.end(); return true; }
-  createReadStream(file).pipe(res);
+  stream(createReadStream(file), res);
   return true;
+}
+
+/**
+ * Send the file's bytes. `pipeline` closes the file when the browser drops the request (a video that
+ * seeks does that all the time), where `pipe` kept it open: on Windows an open file cannot be replaced.
+ */
+function stream(file: ReturnType<typeof createReadStream>, res: ServerResponse) {
+  // an aborted request or a file removed meanwhile: the response is already gone or cut off
+  pipeline(file, res, () => undefined);
 }
 
 export async function readBody(req: IncomingMessage, limit = 512 * 1024 * 1024): Promise<Buffer> {

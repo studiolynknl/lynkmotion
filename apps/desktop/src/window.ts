@@ -3,7 +3,23 @@
  * hidden: Windows and Linux keep their own window controls as an overlay on the right, macOS keeps its
  * traffic lights on the left. Kept free of Electron imports so it can be tested without starting Electron.
  */
+import { pathToFileURL } from 'node:url';
 import type { BrowserWindowConstructorOptions } from 'electron';
+
+/**
+ * Whether `url` is one of the app's own pages: the welcome screen (its exact file: URL) or the studio of
+ * the open project (its origin). Not any other file: page, such as a file dropped on the window, and not
+ * a look-alike address such as the studio's port with a digit added.
+ */
+export function ownPage(url: string, o: { welcome?: string; studio?: string }): boolean {
+  if (o.welcome && url === pathToFileURL(o.welcome).href) return true;
+  if (!o.studio) return false;
+  try {
+    return new URL(url).origin === new URL(o.studio).origin;
+  } catch {
+    return false;
+  }
+}
 
 export function windowOptions(platform: NodeJS.Platform, preload = '', additionalArguments: string[] = []): BrowserWindowConstructorOptions {
   const base: BrowserWindowConstructorOptions = {

@@ -8,7 +8,6 @@
  * which gets the key by message, never in its environment or arguments. No Electron import here, so
  * tests pass stand-ins for safeStorage and the fork.
  */
-import { pathToFileURL } from 'node:url';
 import {
   cleanKey, isProviderId, keyHint, passing, PROVIDER_NAMES,
   type AssistantInfo, type KeyStatus, type ProviderId,
@@ -17,6 +16,7 @@ import { en } from '../../studio/src/strings/en.ts';
 import { nl } from '../../studio/src/strings/nl.ts';
 import type { Fork, ToServer } from './server-host.ts';
 import { loadSettings, setAssistantProvider, setEncryptedKey } from './settings.ts';
+import { ownPage } from './window.ts';
 
 /** The part of Electron's safeStorage main uses. */
 export interface SafeStorage {
@@ -56,13 +56,7 @@ export interface AssistantSettingsOptions {
  * itself (its exact file: URL). Not any other file: page, such as an HTML file dropped on the window.
  */
 export function mayUseAssistant(url: string, o: { welcome: string; studio?: string }): boolean {
-  if (url === pathToFileURL(o.welcome).href) return true;
-  if (!o.studio) return false;
-  try {
-    return new URL(url).origin === new URL(o.studio).origin;
-  } catch {
-    return false;
-  }
+  return ownPage(url, o);
 }
 
 export function assistantSettings(o: AssistantSettingsOptions) {

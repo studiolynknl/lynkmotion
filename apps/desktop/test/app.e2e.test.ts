@@ -575,7 +575,7 @@ describe('IPC trust for Settings', () => {
     const other = join(userData, 'other.html');
     writeFileSync(other, '<!doctype html><title>other</title><p>other</p>');
     const { app, page } = await launch(userData, {}, 'nl');
-    type Bridge = { agentConfig(): Promise<unknown>; openKeyPage(p: string): Promise<boolean>; assistant: { get(): Promise<unknown> } };
+    type Bridge = { agentConfig(): Promise<unknown>; openKeyPage(p: string): Promise<boolean>; assistant: { get(): Promise<unknown> }; info(): Promise<unknown>; getPrefs(): Promise<unknown>; getAutoUpdate(): Promise<unknown> };
     try {
       await page.waitForSelector('[data-testid=welcome]');
       // the start screen: its own config for "Andere AI-app koppelen"
@@ -592,9 +592,11 @@ describe('IPC trust for Settings', () => {
       expect(stranger.url()).toMatch(/^file:.*other\.html$/);
       const answers = await stranger.evaluate(async () => {
         const b = (window as unknown as { lynkDesktop: Bridge }).lynkDesktop;
-        return { config: await b.agentConfig(), keyPage: await b.openKeyPage('claude'), assistant: await b.assistant.get() };
+        return { config: await b.agentConfig(), keyPage: await b.openKeyPage('claude'), assistant: await b.assistant.get(), info: await b.info(), prefs: await b.getPrefs(), autoUpdate: await b.getAutoUpdate() };
       });
       expect(answers.config).toBeNull();
+      // nor the app's other calls: her recent projects, her settings
+      expect([answers.info, answers.prefs, answers.autoUpdate]).toEqual([null, null, null]);
       expect(answers.keyPage).toBe(false);
       // nothing about her keys either (the studio reads null as NOT_ALLOWED)
       expect(answers.assistant).toBeNull();
@@ -602,6 +604,26 @@ describe('IPC trust for Settings', () => {
       await app.close();
     }
   }, 60_000);
+});
+
+describe('the window keeps its own pages', () => {
+  it('does not navigate to a file dropped on it (or any other file: page)', async () => {
+    const userData = withRecent([]);
+    const other = join(userData, 'dropped.html');
+    writeFileSync(other, '<!doctype html><title>dropped</title><p>dropped</p>');
+    const { app, page } = await launch(userData, {}, 'nl');
+    try {
+      await page.waitForSelector('[data-testid=welcome]');
+      const welcome = page.url();
+      // a dropped file reaches main as a navigation of the page
+      await page.evaluate((url) => { location.href = url; }, pathToFileURL(other).href);
+      await new Promise((r) => setTimeout(r, 1_000));
+      expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getURL())).toBe(welcome);
+      expect(await page.locator('[data-testid=welcome]').count()).toBe(1);
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 describe('studio server process', () => {

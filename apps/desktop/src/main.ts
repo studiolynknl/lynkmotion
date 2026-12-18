@@ -17,7 +17,7 @@ import { agentConfigFor, insideFolder } from './agent.ts';
 import { addRecent, existingProjects, loadSettings, removeRecent, setAnnounced, setAutoUpdate, setCompatibleDisplay, setMoveDeclined, setSettingsLog, setStudioPrefs } from './settings.ts';
 import { displaySwitches } from './display.ts';
 import { aiAppRequest, openAiApp } from './ai-apps.ts';
-import { windowOptions } from './window.ts';
+import { ownPage, windowOptions } from './window.ts';
 import { TEST_FLAG } from './bridge.ts';
 import { desktopStrings, projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
@@ -268,7 +268,7 @@ function lynkLaunch(): { command: string; args: string[]; env?: Record<string, s
 /** Help › Connect: the open studio shows its own "Claude koppelen" dialog; the welcome screen gets the message box. */
 async function connectAgent() {
   const url = win?.webContents.getURL() ?? '';
-  if (win && server && url.startsWith(server.url)) {
+  if (win && server && ownPage(url, { studio: server.url })) {
     win.webContents.send('lynk:open-connect');
     return;
   }
@@ -413,10 +413,9 @@ function setMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(platformMenu(template, process.platform)));
 }
 
-/** IPC only from our own pages: the welcome screen and the studio of the open project. */
+/** IPC only from our own pages: the welcome screen and the studio of the open project (see ownPage). */
 function trusted(e: IpcMainInvokeEvent): boolean {
-  const url = e.senderFrame?.url ?? '';
-  return url.startsWith('file:') || (!!server && url.startsWith(server.url));
+  return ownPage(e.senderFrame?.url ?? '', { welcome: WELCOME, studio: server?.url });
 }
 
 /** The assistant's IPC: the studio of the open project, or the welcome screen itself (see mayUseAssistant). */
@@ -426,7 +425,7 @@ function mayAssist(e: IpcMainInvokeEvent): boolean {
 
 /** IPC from the studio of the open project only (not the welcome screen). */
 function fromStudio(e: IpcMainInvokeEvent): boolean {
-  return !!server && (e.senderFrame?.url ?? '').startsWith(server.url);
+  return !!server && ownPage(e.senderFrame?.url ?? '', { studio: server.url });
 }
 
 type Answer = { ok: true } | { ok: false; canceled?: boolean; error?: string };
@@ -599,11 +598,12 @@ function createWindow() {
   win.on('page-title-updated', (e) => e.preventDefault());
   // links to the web open in the browser; the window only ever shows our own pages
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//.test(url) && !(server && url.startsWith(server.url))) void shell.openExternal(url);
+    if (/^https?:\/\//.test(url) && !(server && ownPage(url, { studio: server.url }))) void shell.openExternal(url);
     return { action: 'deny' };
   });
+  // a file dropped outside a drop zone navigates the page to it: refused, as is any page not our own
   win.webContents.on('will-navigate', (e, url) => {
-    if (url.startsWith('file:') || (server && url.startsWith(server.url))) return;
+    if (ownPage(url, { welcome: WELCOME, studio: server?.url })) return;
     e.preventDefault();
     if (/^https?:\/\//.test(url)) void shell.openExternal(url);
   });

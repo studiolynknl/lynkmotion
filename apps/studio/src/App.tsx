@@ -23,6 +23,7 @@ import { api } from './lib/api.ts';
 import { desktop } from './lib/desktop.ts';
 import { useReducedMotion } from './lib/motion.ts';
 import { installShortcuts } from './lib/shortcuts.ts';
+import { blockStrayFileDrops } from './lib/strayDrops.ts';
 import { startSync, useStudio } from './lib/store.ts';
 import { useStrings } from './strings/index.ts';
 
@@ -131,6 +132,8 @@ export function App() {
   const reducedMotion = useReducedMotion();
   useEffect(() => startSync(), []);
   useEffect(() => installShortcuts(), []);
+  // a file dropped outside the drop zones must not replace the studio with the file
+  useEffect(() => blockStrayFileDrops(), []);
   // Help › Connect in the desktop app opens the dialog here
   useEffect(() => desktop.onOpenConnect(() => useStudio.setState({ dialog: 'connect', exportOpen: false })), []);
   if (!loaded) return <div className="splash"><LynkMark size={40} breathing decorative /><span>{s.connecting}</span></div>;

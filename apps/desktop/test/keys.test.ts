@@ -17,6 +17,9 @@ import { assistantSettings, checkKey, mayUseAssistant, type SafeStorage } from '
 import { startServerProcess, type Fork } from '../src/server-host.ts';
 import { addRecent, loadSettings, setAutoUpdate, setStudioPrefs } from '../src/settings.ts';
 
+// the server process started here writes in the user config folder (who is connected): a folder of this file's own
+process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+
 const SRC = join(import.meta.dirname, '..', 'src');
 const REPO = join(import.meta.dirname, '..', '..', '..');
 const KEY = 'sk-ant-api03-TESTKEY-desktop-0000-3f9a';

@@ -33,6 +33,13 @@ describe('slotGains', () => {
     expect(slotGains(p, new Map(), 1).get('a')).toBe(0);
   });
 
+  it('hears a clip exactly when evaluateFrame shows it: from 1e-6 s before its start to 1e-6 s before its end', () => {
+    const p = project([clip({ id: 'a', start: 0, duration: 0.2 }), clip({ id: 'b', start: 0.2, duration: 0.2 })]);
+    const g = slotGains(p, new Map(), 0.2 - 5e-7);
+    expect([...g.keys()]).toEqual(['b']);
+    expect([...slotGains(p, new Map(), 0.4 - 5e-7).keys()]).toEqual([]);
+  });
+
   it('works with real envelopes: a project with no speech never ducks', () => {
     const p = project([clip({ id: 'a', duckUnderSpeech: -12 })]);
     const env = audioEnvelopes(p, { transcripts: {}, analysis: {} });

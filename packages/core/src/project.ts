@@ -37,6 +37,17 @@ export function clipEnd(clip: Pick<Clip, 'start' | 'duration'>): number {
   return clip.start + clip.duration;
 }
 
+/** Seconds of slack at a clip's edges: starts are float sums, so a cut lands a hair before or after its frame. */
+export const CLIP_EPS = 1e-6;
+
+/**
+ * Whether timeline time t falls inside the clip: from just before its start to just before its end. The
+ * frame (evaluateFrame) and the preview's sound use this one window, so a clip is heard exactly when it is shown.
+ */
+export function clipActiveAt(clip: Pick<Clip, 'start' | 'duration'>, t: number): boolean {
+  return t >= clip.start - CLIP_EPS && t < clipEnd(clip) - CLIP_EPS;
+}
+
 /** End time of the last clip on any track. */
 export function projectDuration(project: Project): number {
   let end = 0;

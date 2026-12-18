@@ -1,5 +1,5 @@
 import { ease, interpolateKeyframes } from '../animation-math.ts';
-import { clipEnd } from '../project.ts';
+import { clipActiveAt, clipEnd } from '../project.ts';
 import type { AnimatableProperty, CaptionWord, CaptionsClip, Project, VisualClip } from '../types.ts';
 import { applyPresets } from './animate.ts';
 import type { Direction, RenderNode } from './types.ts';
@@ -120,7 +120,7 @@ export function evaluateFrame(project: Project, t: number): RenderNode[] {
     const clips = track.clips as VisualClip[];
     for (let ci = 0; ci < clips.length; ci++) {
       const clip = clips[ci];
-      if (!(t >= clip.start - EPS && t < clipEnd(clip) - EPS)) continue;
+      if (!clipActiveAt(clip, t)) continue;
       const node = baseNode(project, clip, ti, track.id, t);
       const tr = clip.transitionIn;
       if (tr && t < clip.start + tr.duration) {

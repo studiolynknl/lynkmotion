@@ -1,4 +1,4 @@
-import { clipGain, findMedia, type Envelope, type Project } from '@lynkmotion/core';
+import { clipActiveAt, clipGain, findMedia, type Envelope, type Project } from '@lynkmotion/core';
 
 /**
  * Linear gain of every video/audio clip heard at timeline time t, keyed by clip id. The same model the
@@ -10,7 +10,8 @@ export function slotGains(project: Project, envelopes: ReadonlyMap<string, Envel
   for (const track of project.tracks) {
     for (const c of track.clips) {
       if (c.type !== 'video' && c.type !== 'audio') continue;
-      if (t < c.start || t >= c.start + c.duration) continue;
+      // the window evaluateFrame shows the clip in: heard exactly when shown, never one clip early or late at a cut
+      if (!clipActiveAt(c, t)) continue;
       const asset = findMedia(project, c.mediaId);
       if (!asset) continue;
       const silent = track.muted || c.muted || !asset.probe.hasAudio;

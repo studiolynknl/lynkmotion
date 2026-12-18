@@ -17,7 +17,8 @@ const ROOT = resolve(import.meta.dirname, '..');
 const ELECTRON = createRequire(join(ROOT, 'package.json'))('electron') as unknown as string;
 
 let xvfb: ChildProcess | undefined;
-const env: Record<string, string> = {};
+// the app's studio servers write in the user config folder (who is connected): a folder of these tests' own
+const env: Record<string, string> = { LYNK_CONFIG_DIR: tempDir('lynk-config-') };
 
 beforeAll(async () => {
   execFileSync(process.execPath, [join(ROOT, 'scripts', 'bundle.mjs')], { stdio: 'inherit' });

@@ -14,6 +14,9 @@ import { createLog } from '../src/log.ts';
 import { openAiApp, type OpenDeps } from '../src/ai-apps.ts';
 import { startFakeApi } from '../../cli/test/fake-providers.ts';
 
+// the server processes started here write in the user config folder (who is connected): a folder of this file's own
+process.env.LYNK_CONFIG_DIR = tempDir('lynk-config-');
+
 function project(name: string) {
   const dir = join(tempDir(), name);
   mkdirSync(dir, { recursive: true });

@@ -241,6 +241,41 @@ describe('release and CI workflows', () => {
     expect(thirdParty.length).toBeGreaterThan(0);
     for (const line of thirdParty) expect(line).toMatch(/uses: [\w.-]+\/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
   });
+
+  // one `gh release upload` sends its files side by side, and the small .yml files land first: the updater
+  // would then find a version whose installer is not there yet
+  it.skipIf(process.platform === 'win32').each([
+    ['a release published on the website', ['Lynk-Motion-Setup-0.3.0.exe']],
+    ['a new draft release', null],
+  ])('attaches the installers before the manifests that point at them (%s)', (_, existing) => {
+    const publish = workflow('release.yml').jobs.publish.steps.find((s) => s.name === 'Attach the installers to the GitHub release')!.run!;
+    const manifests = ['latest.yml', 'latest-mac.yml'];
+    const installers = ['Lynk-Motion-Setup-0.3.0.exe', 'Lynk-Motion-Setup-0.3.0.exe.blockmap', 'Lynk-Motion-0.3.0-universal.dmg', 'Lynk-Motion-0.3.0-universal.dmg.blockmap', 'Lynk-Motion-0.3.0-universal.zip', 'Lynk-Motion-0.3.0-universal.zip.blockmap'];
+    const dir = tempDir();
+    mkdirSync(join(dir, 'files'));
+    mkdirSync(join(dir, 'bin'));
+    for (const f of [...installers, ...manifests]) writeFileSync(join(dir, 'files', f), '');
+    // a stand-in gh: notes each call (arguments tab-separated) and knows the release only when `existing` is set
+    const calls = join(dir, 'gh-calls');
+    writeFileSync(join(dir, 'bin', 'gh'), [
+      '#!/bin/sh',
+      `(IFS="$(printf '\\t')"; echo "$*") >> '${calls}'`,
+      'case "$*" in',
+      `  *--json*) printf '%s\\n' ${(existing ?? []).join(' ')} ;;`,
+      `  "release view"*) ${existing ? 'exit 0' : 'exit 1'} ;;`,
+      'esac',
+      '',
+    ].join('\n'), { mode: 0o755 });
+    execFileSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', publish], {
+      cwd: dir, stdio: 'pipe', env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, GITHUB_REF_NAME: 'v0.3.0' },
+    });
+    const sent = readFileSync(calls, 'utf8').trim().split('\n').map((l) => l.split('\t'))
+      .filter(([, verb]) => verb === 'upload' || verb === 'create')
+      .map((args) => args.filter((a) => installers.includes(a) || manifests.includes(a)));
+    expect(sent.length).toBe(2);
+    expect(sent[0].sort()).toEqual(installers.filter((f) => !existing?.includes(f)).sort());
+    expect(sent[1].sort()).toEqual([...manifests].sort());
+  });
 });
 
 describe('version', () => {

@@ -348,14 +348,29 @@ jobs:
         run: |
           cd files
           ls -l
+          have=
+          exists=false
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             # made on GitHub's website: add the files it lacks, keep its title, notes and status
+            exists=true
             have=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')
-            files=()
-            for f in *; do grep -qxF "$f" <<< "$have" || files+=("$f"); done
-            if [ ${#files[@]} -gt 0 ]; then gh release upload "$GITHUB_REF_NAME" "${files[@]}"; fi
-            echo "Added ${#files[@]} files to the existing release $GITHUB_REF_NAME"
+          fi
+          # The updater reads latest.yml and latest-mac.yml, then downloads the files they name. One upload
+          # sends its files side by side, so the small manifests would land first: they go in a second one.
+          installers=()
+          manifests=()
+          for f in *; do
+            if grep -qxF "$f" <<< "$have"; then continue; fi
+            if [[ "$f" == *.yml ]]; then manifests+=("$f"); else installers+=("$f"); fi
+          done
+          if $exists; then
+            if [ ${#installers[@]} -gt 0 ]; then gh release upload "$GITHUB_REF_NAME" "${installers[@]}"; fi
           else
-            gh release create "$GITHUB_REF_NAME" --draft --title "Lynk Motion ${GITHUB_REF_NAME#v}" --generate-notes *
+            gh release create "$GITHUB_REF_NAME" --draft --title "Lynk Motion ${GITHUB_REF_NAME#v}" --generate-notes "${installers[@]}"
+          fi
+          if [ ${#manifests[@]} -gt 0 ]; then gh release upload "$GITHUB_REF_NAME" "${manifests[@]}"; fi
+          if $exists; then
+            echo "Added $((${#installers[@]} + ${#manifests[@]})) files to the existing release $GITHUB_REF_NAME"
+          else
             echo "Created the draft release $GITHUB_REF_NAME"
           fi

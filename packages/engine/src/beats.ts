@@ -25,12 +25,22 @@ const MIN_PULSE_FRAMES = 5;
  * passes it when the wobble repeats exactly, and steady sound makes such wobbles. A tone's phase in
  * the window moves on by the same step every hop, and its spectrum, which interferes with its own
  * mirror image, changes a little with that phase; notes a few Hz apart beat against each other; an
- * AAC encoder's faint ripple repeats with its frames. Measured on tones and chords from 30 Hz to 4 kHz
- * and on tones after AAC encoding, these stay under 0.6 dB, while a lone kick drum at -26 dBFS gives
- * 3.5 dB and a drum pattern over a held chord 20 dB. The onset curve sums rises of the log spectrum,
- * which do not depend on the level (but for the faintest bins), so one floor holds for quiet and loud audio.
+ * AAC encoder's faint ripple repeats with its frames. The audio is brought to one level first (see
+ * LEVEL_RMS), so the floor means the same for a quiet track and a loud one. Measured there: tones from
+ * 50 Hz to 3 kHz, quiet or loud, from PCM and after AAC, and held chords stay under 0.35 dB; a kick
+ * drum under a held chord gives 1.2 dB and more, down to 30 dB below a normal level.
  */
 const MIN_BEAT_RISE_DB = 1;
+/**
+ * The level (RMS, of full scale) the onsets are read at: -20 dBFS, about where music sits. The log
+ * spectrum stops counting rises in its faintest bins (log1p), at a fixed level; read as it comes, a
+ * quiet track has more of its spectrum down there than a loud one, and its onsets measure weaker.
+ * Quiet audio is lifted by at most MAX_LIFT_DB, 30 dB (music down to -50 dBFS): more would lift
+ * 16-bit audio's own rounding noise, and the rounding pattern of a faint steady tone, which repeats,
+ * into the range where it reads as a pulse. Loud audio is lowered to the same level.
+ */
+const LEVEL_RMS = 0.1;
+const MAX_LIFT_DB = 30;
 /** How strictly beats keep the tempo: the cost of a beat interval τ is TIGHTNESS · ln(τ / period)². */
 const TIGHTNESS = 100;
 
@@ -43,7 +53,11 @@ export interface Beats { bpm: number; beats: number[] }
 export function detectBeats(pcm: Int16Array, sampleRate: number): Beats | null {
   const duration = pcm.length / sampleRate;
   if (duration < MIN_SECONDS) return null;
-  const { onset, hop, size } = onsetStrength(pcm, sampleRate);
+  let energy = 0;
+  for (let i = 0; i < pcm.length; i++) energy += pcm[i] * pcm[i];
+  const rms = Math.sqrt(energy / pcm.length) / 32768;
+  const gain = rms > 0 ? Math.min(LEVEL_RMS / rms, 10 ** (MAX_LIFT_DB / 20)) : 1;
+  const { onset, hop, size } = onsetStrength(pcm, sampleRate, gain);
   const fps = sampleRate / hop;
   const period = tempoPeriod(onset, fps);
   if (period === null) return null;
@@ -58,14 +72,17 @@ export function detectBeats(pcm: Int16Array, sampleRate: number): Beats | null {
   return { bpm: Math.round(bpmOf(times) * 10) / 10, beats: times.map((t) => Math.round(t * 1000) / 1000) };
 }
 
-/** Spectral flux: per hop, how much the log spectrum rose since the hop before, less its local mean, never below 0. */
-function onsetStrength(pcm: Int16Array, sampleRate: number): { onset: Float64Array; hop: number; size: number } {
+/**
+ * Spectral flux: per hop, how much the log spectrum rose since the hop before, less its local mean, never
+ * below 0. The samples are read multiplied by `gain` (see LEVEL_RMS).
+ */
+function onsetStrength(pcm: Int16Array, sampleRate: number, gain: number): { onset: Float64Array; hop: number; size: number } {
   const size = 2 ** Math.ceil(Math.log2(sampleRate * 0.032));
   const hop = Math.round(sampleRate * 0.023);
   const frames = Math.max(0, Math.floor((pcm.length - size) / hop) + 1);
   const fft = fftOf(size);
   const window = new Float64Array(size);
-  for (let i = 0; i < size; i++) window[i] = (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / size)) / 32768;
+  for (let i = 0; i < size; i++) window[i] = (gain * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / size))) / 32768;
   const bins = size / 2 + 1;
   let prev = new Float64Array(bins);
   let cur = new Float64Array(bins);

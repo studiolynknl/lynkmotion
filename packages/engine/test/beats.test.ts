@@ -78,24 +78,52 @@ describe('detectBeats', () => {
     expect(matched(beats, r.beats)).toBeGreaterThanOrEqual(0.9);
   });
 
-  it('finds the beats of a quiet kick drum, at -26 dBFS with nothing else', () => {
-    // the strength floor that keeps steady tones out must let a soft but real pulse through
-    const bpm = 120;
-    const pcm = new Int16Array(20 * RATE);
+  /**
+   * 20 s of a kick drum (a sine falling from 105 Hz to 45 Hz, dying away over 0.1 s or so) at 0.05 on
+   * every beat at 120 BPM, over a held A minor triad at `pad`, all scaled by `gain`.
+   */
+  function kickUnderPad(pad: number, gain: number) {
+    const x = new Float64Array(20 * RATE);
+    for (let i = 0; i < x.length; i++) {
+      const t = i / RATE;
+      x[i] = (pad / 3) * (Math.sin(2 * Math.PI * 220 * t) + Math.sin(2 * Math.PI * 261.63 * t) + Math.sin(2 * Math.PI * 329.63 * t));
+    }
     const beats: number[] = [];
-    for (let t = 0.25; t < 19.6; t += 60 / bpm) {
+    for (let t = 0.25; t < 19.6; t += 0.5) {
       beats.push(t);
       for (let k = 0; k < 0.4 * RATE; k++) {
         const s = k / RATE;
-        // a sine falling from 105 Hz to 45 Hz, dying away over 0.1 s or so
-        const phase = 2 * Math.PI * (45 * s + 60 * 0.03 * (1 - Math.exp(-s / 0.03)));
-        pcm[Math.round(t * RATE) + k] += Math.round(0.05 * 32767 * Math.exp(-s / 0.12) * Math.sin(phase));
+        x[Math.round(t * RATE) + k] += 0.05 * Math.exp(-s / 0.12) * Math.sin(2 * Math.PI * (45 * s + 60 * 0.03 * (1 - Math.exp(-s / 0.03))));
       }
     }
-    const r = detectBeats(pcm, RATE);
-    expect(r).not.toBeNull();
-    expect(Math.abs(r!.bpm - bpm)).toBeLessThanOrEqual(2);
-    expect(matched(beats, r!.beats)).toBeGreaterThanOrEqual(0.9);
+    return { pcm: Int16Array.from(x, (v) => Math.round(v * gain * 32767)), beats };
+  }
+
+  // the floor that keeps steady tones out must let a soft but real pulse through, however loud the track
+  for (const [pad, what] of [[0, 'alone'], [0.3, 'under a held chord']] as const) {
+    for (const db of [0, -20, -30]) {
+      it(`finds the beats of a kick drum ${what}, with the track lowered by ${-db} dB`, () => {
+        const { pcm, beats } = kickUnderPad(pad, 10 ** (db / 20));
+        const r = detectBeats(pcm, RATE);
+        expect(r).not.toBeNull();
+        expect(Math.abs(r!.bpm - 120)).toBeLessThanOrEqual(2);
+        expect(matched(beats, r!.beats)).toBeGreaterThanOrEqual(0.9);
+      });
+    }
+  }
+
+  it('finds no beats in near-silence or a fade-out: dither, a tone a few steps high, a tick of one step, a chord dying away', () => {
+    // a quiet track is lifted before its onsets are read; 16-bit rounding must not be lifted into a pulse
+    const rand = random(3);
+    const cases: Record<string, (i: number) => number> = {
+      dither: () => Math.round(rand() + rand() - 1),
+      'tone of 1.5 steps': (i) => Math.round(1.5 * Math.sin((2 * Math.PI * 220 * i) / RATE)),
+      'tone of 30 steps': (i) => Math.round(30 * Math.sin((2 * Math.PI * 110 * i) / RATE)),
+      'tick every 0.5 s': (i) => (i % (RATE / 2) === 0 ? 1 : 0),
+      'chord fading out': (i) => Math.round(0.3 * 32767 * (1 - i / (10 * RATE)) * Math.sin((2 * Math.PI * 220 * i) / RATE) * Math.sin((2 * Math.PI * 329.63 * i) / RATE)),
+    };
+    const found = Object.entries(cases).filter(([, at]) => detectBeats(Int16Array.from({ length: 10 * RATE }, (_, i) => at(i)), RATE)).map(([name]) => name);
+    expect(found).toEqual([]);
   });
 
   it('finds no beats in white noise', () => {

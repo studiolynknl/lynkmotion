@@ -750,6 +750,19 @@ describe('export audio gains', () => {
     expect(volumeExpr(0, [], 0)).toBe('');
   });
 
+  it('follows a duck ramp closely whatever size of audio frames the decoder hands it', () => {
+    // FFmpeg 9.1 decodes WAV in frames of 4096 samples (85 ms), 6.1 in 1024; the gain is computed once per frame
+    const bp = duckBreakpoints([{ start: 2, end: 3 }], -12, { start: 0, end: 6 });
+    const dir = tempDir();
+    const out = join(dir, 'ramp.wav');
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=48000:duration=6:samples_per_frame=4096', '-af', `volume=-20dB,${volumeExpr(0, bp, 0)}`, '-ac', '2', out]);
+    const levels = rmsPer100ms(out);
+    // on the 0.4 s release ramp; a window's RMS is close to the dB at its centre there
+    for (const t of [2.55, 3.05, 3.15, 3.25, 3.35]) {
+      expect(Math.abs(levels[Math.floor(t * 10)] - levels[5] - dbAt(bp, t)), `t=${t}`).toBeLessThan(0.5);
+    }
+  });
+
   it('splits an envelope with hundreds of breakpoints into filters FFmpeg accepts and follows', () => {
     const regions = Array.from({ length: 150 }, (_, i) => ({ start: 2 + i * 1.5, end: 2.3 + i * 1.5 }));
     const bp = duckBreakpoints(regions, -12, { start: 0, end: 230 });

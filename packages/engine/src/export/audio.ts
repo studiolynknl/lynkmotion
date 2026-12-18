@@ -41,6 +41,9 @@ export function audibleClips(project: Project, store: Pick<ProjectStore, 'mediaP
 /** Breakpoints per volume filter: keeps each expression short. */
 const BREAKPOINTS_PER_FILTER = 200;
 
+/** Samples per audio frame under an envelope: the gain steps once per frame. */
+const ENVELOPE_FRAME = 480;
+
 /**
  * `terms` summed as a balanced tree, `(a+b)+(c+d)`. FFmpeg's expression parser (libavutil/eval.c) has two
  * limits. Every version refuses more than 100 nested brackets and function arguments (its stack guard).
@@ -71,6 +74,10 @@ export function volumeExpr(staticDb: number, bp: Breakpoints, clipStart: number)
     const windows: typeof pts[] = [];
     for (let i = 0; i < pts.length - 1; i += BREAKPOINTS_PER_FILTER - 1) windows.push(pts.slice(i, i + BREAKPOINTS_PER_FILTER));
     if (!windows.length) windows.push(pts);
+    // The gain is computed once per audio frame, at its start. Decoders hand out frames of their own size
+    // (FFmpeg 9.1 reads WAV in 4096 samples, 85 ms; 6.1 in 1024), which made the gain lag a ramp by up to a
+    // frame. Cut to frames of 10 ms at 48 kHz first, so it follows the ramp as the preview does.
+    filters.push(`asetnsamples=n=${ENVELOPE_FRAME}:p=0`);
     windows.forEach((w, k) => {
       // dB at t as a sum of one term per segment (each is 0 outside its [a,b)), plus the end values
       // before the first and after the last point. A sum, not nested ifs, and balanced: see balancedSum.

@@ -101,6 +101,20 @@ function launch(): Promise<Browser> {
   return chromium.launch({ headless: true, executablePath: process.env.LYNK_CHROMIUM_PATH || undefined, args: CHROMIUM_ARGS });
 }
 
+/**
+ * `work` (a Playwright call on `browser`), or a rejection once the browser is gone: a page asked of a
+ * browser that closes meanwhile (the last project closed, or Chromium crashed) never answers.
+ */
+export function whileConnected<T>(browser: Browser, work: Promise<T>): Promise<T> {
+  let gone!: () => void;
+  const lost = new Promise<never>((_, reject) => {
+    gone = () => reject(new Error('Chromium closed while a render page opened.'));
+    if (!browser.isConnected()) gone();
+    else browser.once('disconnected', gone);
+  });
+  return Promise.race([work, lost]).finally(() => browser.off('disconnected', gone));
+}
+
 async function openRenderPage(baseUrl: string, index = 0): Promise<Page> {
   let browser: Browser;
   if (index === 0) browser = await getBrowser();
@@ -109,10 +123,10 @@ async function openRenderPage(baseUrl: string, index = 0): Promise<Page> {
     while (workerBrowsers.length < index) workerBrowsers.push(launch());
     browser = await workerBrowsers[index - 1];
   }
-  const context = await browser.newContext({ viewport: { width: 800, height: 800 }, deviceScaleFactor: 1 });
-  const page = await context.newPage();
-  await page.goto(`${baseUrl}/render.html`);
-  await page.waitForFunction('window.lynkReady === true', null, { timeout: 30_000 });
+  const context = await whileConnected(browser, browser.newContext({ viewport: { width: 800, height: 800 }, deviceScaleFactor: 1 }));
+  const page = await whileConnected(browser, context.newPage());
+  await whileConnected(browser, page.goto(`${baseUrl}/render.html`));
+  await whileConnected(browser, page.waitForFunction('window.lynkReady === true', null, { timeout: 30_000 }));
   return page;
 }
 

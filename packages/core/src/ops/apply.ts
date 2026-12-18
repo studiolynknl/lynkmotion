@@ -742,9 +742,10 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
       if (te - ts > 1 / st.fps) ranges.push([snap(ts, st.fps), snap(te, st.fps)]);
     }
     const merged = mergeRanges(ranges);
-    // music never votes, so an untranscribed voice-over is cut like music: say so before it is gone
+    // music never votes, so an untranscribed voice-over is cut like music: say so before it is gone (if it can be heard)
     const cutTracks = op.trackIds ? op.trackIds.map((id) => getTrack(st, id)) : st.p.tracks.filter((t) => !t.locked);
-    const music = cutTracks.flatMap((t) => t.clips).filter((c): c is AudioClip => c.type === 'audio' && typeof c.duckUnderSpeech !== 'number'
+    const music = cutTracks.filter((t) => !t.muted).flatMap((t) => t.clips).filter((c): c is AudioClip => c.type === 'audio'
+      && !c.muted && c.volume > 0 && typeof c.duckUnderSpeech !== 'number'
       && !st.transcripts[c.mediaId]?.words.length && merged.some(([a, b]) => a < clipEnd(c) - EPS && b > c.start + EPS));
     for (let i = merged.length - 1; i >= 0; i--) removeRange(st, merged[i][0], merged[i][1], true, op.trackIds);
     st.silences ??= { blocked: [], music: [] };

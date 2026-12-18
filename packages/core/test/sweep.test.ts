@@ -257,6 +257,12 @@ describe('timeline.removeSilences cuts only where nobody talks (core-2)', () => 
       const w = ok(p, [{ op: 'timeline.removeSilences', padding: 0 }], { analysis, transcripts: trs }).warnings.join(' ');
       expect(w).not.toContain('counts as music');
     }
+    // nor when it is not audible: muted, on a muted track, or at volume 0 (it is cut all the same)
+    for (const p of [P([], { muted: true }), P([], {}, { muted: true }), P([], { volume: 0 })]) {
+      const m = ok(p, [{ op: 'timeline.removeSilences', padding: 0 }], { analysis });
+      expect(m.warnings.join(' ')).not.toContain('counts as music');
+      expect(m.silences?.music).toEqual([]);
+    }
   });
 
   it('a locked voice-over still votes: silent unlocked b-roll is not cut where the voice-over speaks', () => {

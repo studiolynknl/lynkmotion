@@ -154,13 +154,16 @@ export async function ffmpegAac(args: string[], opts: { signal?: AbortSignal; on
     if (!(e instanceof AacStall)) throw e;
   }
   const seconds = Math.round(aacStallLimit.reports / 2);
-  console.warn(`[lynk] FFmpeg's AAC encoder made no progress for ${seconds} s; encoding again with -aac_coder fast`);
+  console.warn(`[lynk] An AAC encode made no progress for ${seconds} s; encoding again with -aac_coder fast`);
   const fast = args.flatMap((a, i) => (a === 'aac' && args[i - 1] === '-c:a' ? [a, '-aac_coder', 'fast'] : [a]));
   try {
     return await untilStalled(fast, opts, runner);
   } catch (e) {
     if (!(e instanceof AacStall)) throw e;
-    throw new Error(`FFmpeg's AAC encoder made no progress for ${seconds} s, also with -aac_coder fast. Try another FFmpeg build (LYNK_FFMPEG).`);
+    // all the reports say is that the output stood still: the encoder looping, or a disk or network drive
+    // that stopped taking the file, look the same
+    throw new Error(`An AAC encode made no progress for ${seconds} s, twice, the second time with -aac_coder fast. `
+      + 'Either FFmpeg\'s AAC encoder loops on this audio (try another FFmpeg build, LYNK_FFMPEG), or the output could not be written (check the disk).');
   }
 }
 

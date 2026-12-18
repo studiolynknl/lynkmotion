@@ -76,11 +76,15 @@ describe('ffmpegAac', () => {
     expect(runs[1].args).toEqual(['-progress', 'pipe:1', '-y', '-i', 'in.wav', '-vn', '-c:a', 'aac', '-aac_coder', 'fast', '-b:a', '192k', 'out.m4a']);
   });
 
-  it('fails with a clear error when the fast coder stalls too', async () => {
+  it('fails with a clear error when the fast coder stalls too, naming the causes it cannot tell apart', async () => {
     const { runner, runs } = fakeFfmpeg([[...moving(3)], [...moving(3)]]);
-    await expect(ffmpegAac(ARGS, {}, runner)).rejects.toThrow(/AAC encoder.*no progress.*-aac_coder fast/);
+    const error = await ffmpegAac(ARGS, {}, runner).then(() => null, (e: Error) => e);
     expect(runs).toHaveLength(2);
     expect(runs[1].signal?.aborted).toBe(true);
+    // all it knows is that the output stood still: the encoder may loop, or the output may not get written
+    expect(error?.message).toMatch(/AAC encode made no progress.*twice.*-aac_coder fast/);
+    expect(error?.message).toMatch(/encoder.*loop/);
+    expect(error?.message).toMatch(/output could not be written/);
   });
 
   it('refuses a command that does not encode with -c:a aac, so the retry can never miss the fast coder', async () => {

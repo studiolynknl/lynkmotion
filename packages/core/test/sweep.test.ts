@@ -335,6 +335,56 @@ describe('project.update with a new fps or size (core-11)', () => {
     expect(t.transform.x).toBe(900);
   });
 
+  it('keeps a media clip that uses its whole source inside the source on 24 to 60 fps, and its neighbour adjacent', () => {
+    const P = (fps: number) => ProjectSchema.parse({
+      format: 'lynkmotion.project', version: 1, revision: 0, id: 'prj_f', name: 'F', settings: { width: 1080, height: 1920, fps },
+      media: [{ id: 'm_v', kind: 'video', path: 'media/v.mp4', name: 'v.mp4', probe: { duration: 10.0217, width: 1080, height: 1920, hasVideo: true, hasAudio: true } }],
+      tracks: [{ id: 't_v', kind: 'visual', name: 'V1', clips: [] }],
+    });
+    const p = ok(P(24), [
+      { op: 'clip.add', trackId: 't_v', clip: { id: 'c_v', type: 'video', mediaId: 'm_v' } },
+      { op: 'clip.add', trackId: 't_v', clip: { id: 'c_n', type: 'text', text: 'Next', start: 241 / 24, duration: 1 } },
+    ]).project;
+    const r = ok(p, [{ op: 'project.update', settings: { fps: 60 } }]);
+    expect(onGrid(r.project)).toBe(true);
+    const [v, n] = r.project.tracks[0].clips as any[];
+    expect(v.start + v.duration).toBeCloseTo(601 / 60, 9);
+    expect(v.in + v.duration * v.speed).toBeLessThanOrEqual(10.0217);
+    expect(n.start).toBeCloseTo(v.start + v.duration, 9);
+  });
+
+  it('keeps adjacent clips adjacent when the fps drops, without pushing a one-frame clip into its neighbour', () => {
+    const p = ProjectSchema.parse({
+      format: 'lynkmotion.project', version: 1, revision: 0, id: 'prj_f', name: 'F', settings: { width: 1080, height: 1920, fps: 60 },
+      media: [{ id: 'm_v', kind: 'video', path: 'media/v.mp4', name: 'v.mp4', probe: { duration: 20, width: 1080, height: 1920, hasVideo: true, hasAudio: true } }],
+      tracks: [{ id: 't_v', kind: 'visual', name: 'V1', clips: [
+        { id: 'c1', type: 'video', mediaId: 'm_v', start: 0, duration: 1 / 60, in: 0 },
+        { id: 'c2', type: 'video', mediaId: 'm_v', start: 1 / 60, duration: 59 / 60, in: 5 },
+        { id: 'c3', type: 'text', text: 'x', start: 1, duration: 1 },
+      ] }],
+    });
+    const r = ok(p, [{ op: 'project.update', settings: { fps: 24 } }]);
+    expect(onGrid(r.project)).toBe(true);
+    const [c1, c2, c3] = r.project.tracks[0].clips as any[];
+    expect([c1.start, c1.duration]).toEqual([0, 1 / 24]);
+    expect(c2.start).toBeCloseTo(1 / 24, 9);
+    expect(c2.start + c2.duration).toBeCloseTo(1, 9);
+    // the head that c1 now covers is trimmed off c2, so c2 still shows the same source at the same time
+    expect(c2.in).toBeCloseTo(5 + 1 / 24, 9);
+    expect([c3.start, c3.duration]).toEqual([1, 1]);
+  });
+
+  it('names every text and captions clip on a new size: preset font sizes are pixels', () => {
+    const p = ok(fixtureProject(), [
+      { op: 'clip.add', trackId: 't_over', clip: { id: 'c_p', type: 'text', text: 'Preset', start: 4, duration: 1, style: { preset: 'bold-pop' } } },
+      { op: 'captions.generate' },
+    ], { transcripts: { m_v: fixtureTranscript() } }).project;
+    const caps = p.tracks.flatMap((t) => t.clips).find((c) => c.type === 'captions')!;
+    const w = ok(p, [{ op: 'project.update', settings: { width: 720, height: 1280 } }]).warnings.join(' ');
+    for (const id of ['c_t', 'c_p', caps.id]) expect(w).toContain(id);
+    expect(w).not.toContain('c_a');
+  });
+
   it('does not warn when the size and fps stay the same', () => {
     const p = ok(fixtureProject(), [{ op: 'clip.update', id: 'c_t', set: { transform: { x: 900 } } }]).project;
     const r = ok(p, [{ op: 'project.update', name: 'Same', settings: { width: 1080, height: 1920, fps: 30 } }]);

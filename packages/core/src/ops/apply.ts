@@ -304,19 +304,52 @@ function twoFaces(st: State, clip: VideoClip | ImageClip): [Point, Point] | unde
   return [pts[0], pts[1]];
 }
 
+/**
+ * Put a track's clips on a new fps grid. Clips that touched stay touching, even where the end before
+ * moved (a source clamp, or the one-frame minimum); a clip never starts inside the one before it.
+ * A media clip's head trim or extension moves its `in` with it, and its end never passes its source end.
+ */
+function snapTrackToFps(st: State, track: Track, fps: number) {
+  const frame = 1 / fps;
+  let prevEnd = -Infinity;
+  let prevOrigEnd = Number.NaN;
+  for (const c of [...track.clips].sort((a, b) => a.start - b.start)) {
+    const origEnd = clipEnd(c);
+    const snapped = snap(c.start, fps);
+    let s = Math.abs(c.start - prevOrigEnd) <= EPS ? prevEnd : Math.max(snapped, prevEnd);
+    if (c.type === 'video' || c.type === 'audio') {
+      const inAt = c.in + (s - snapped) * c.speed;
+      // a head extension cannot reach before the source start: then the clip keeps its own start
+      if (inAt < -EPS) s = Math.max(snapped, prevEnd);
+      else c.in = Math.max(0, inAt);
+    }
+    let e = Math.max(snap(origEnd, fps), s + frame);
+    if (c.type === 'video' || c.type === 'audio') {
+      const src = st.p.media.find((m) => m.id === c.mediaId)?.probe.duration ?? 0;
+      if (src > 0) e = Math.max(s + frame, Math.min(e, s + Math.floor(((src - c.in) / c.speed) * fps + 1e-6) / fps));
+    }
+    prevOrigEnd = origEnd;
+    c.start = s;
+    c.duration = e - s;
+    prevEnd = e;
+  }
+  sortTrack(track);
+}
+
 /** Ids (or labels) for a warning: the first 30, then how many more. */
 function idList(ids: string[]): string {
   return ids.length > 30 ? `${ids.slice(0, 30).join(', ')} and ${ids.length - 30} more` : ids.join(', ');
 }
 
-/** A visual clip with a position, size or viewport in project pixels: it does not follow a new canvas size. */
+/** A visual clip with a position, size, font size or viewport in project pixels: it does not follow a new canvas size. */
 function usesPixels(c: Clip): boolean {
   if (c.type === 'audio') return false;
   if (c.transform.x !== undefined || c.transform.y !== undefined || c.viewport) return true;
   if (c.keyframes.x?.length || c.keyframes.y?.length) return true;
   if (c.type === 'shape') return true;
   if ((c.type === 'video' || c.type === 'image') && c.fit === 'none') return true;
-  if ((c.type === 'text' || c.type === 'captions') && (c.style.fontSize !== undefined || c.style.maxWidth !== undefined)) return true;
+  // text sizes are pixels, also when they come from a preset (only maxWidth follows the canvas)
+  if (c.type === 'text' || c.type === 'captions') return true;
   return false;
 }
 
@@ -334,7 +367,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
       }
       const before = st.p.settings;
       st.p.settings = r.data;
-      if (r.data.fps !== before.fps) for (const t of st.p.tracks) for (const c of t.clips) snapClip(c, r.data.fps);
+      if (r.data.fps !== before.fps) for (const t of st.p.tracks) snapTrackToFps(st, t, r.data.fps);
       if (r.data.width !== before.width || r.data.height !== before.height) {
         const ids = st.p.tracks.flatMap((t) => t.clips).filter(usesPixels).map((c) => c.id);
         if (ids.length) {

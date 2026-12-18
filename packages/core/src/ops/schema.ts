@@ -16,7 +16,7 @@ export const OP_DEFS = {
   'project.update': z.object({
     name: z.string().optional(),
     settings: z.object({ width: z.number().int().optional(), height: z.number().int().optional(), fps: z.number().optional(), background: ColorSchema.optional() }).optional(),
-  }).describe('Rename the project or change canvas size, fps or background colour. A new fps snaps clip starts and lengths to its frame grid. A new size rescales nothing: a warning names the clips with pixel positions, sizes or viewports to check.'),
+  }).describe('Rename the project or change canvas size, fps or background colour. A new fps snaps clip starts and lengths to its frame grid; clips that touched stay touching, and media clips stay inside their source. A new size rescales nothing: a warning names the clips to check, those with pixel positions, sizes or viewports and every text and captions clip (font sizes are pixels, presets too).'),
   'media.add': z.object({ asset: MediaAssetSchema }).describe('Register an already-imported media file (the store/CLI `import` does this for you).'),
   'media.remove': z.object({ id: z.string(), force: z.boolean().default(false) }).describe('Remove a media asset. With force, also removes clips that use it.'),
   'track.add': z.object({ kind: z.enum(['visual', 'audio']), name: z.string().optional(), index: z.number().int().optional(), id: z.string().optional() }).describe('Add a track. Default index: on top.'),

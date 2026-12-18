@@ -249,7 +249,7 @@ export function generateContext(
   if (spoken.length && !opts.words) L.push('(Use `words: true` / `lynk context --words` for every word id.)');
   const spokenFoot = L.splice(0);
 
-  const silences = timelineSilences(project, analysis, 0.4).filter((s) => !ranged || (s.end > from && s.start < to));
+  const silences = timelineSilences(project, { analysis, transcripts }, 0.4).filter((s) => !ranged || (s.end > from && s.start < to));
   if (silences.length) {
     L.push('', `## Silences on the timeline (≥ 0.4s): ${silences.length}`);
     L.push(silences.map((s) => `${s2(s.start)}–${s2(s.end)}`).join(', '));

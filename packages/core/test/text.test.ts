@@ -41,7 +41,7 @@ describe('buildCaptionPages', () => {
 
 describe('timelineSilences', () => {
   it('maps analysis silences onto the timeline', () => {
-    const s = timelineSilences(fixtureProject(), { m_v: fixtureAnalysis() }, 0.5);
+    const s = timelineSilences(fixtureProject(), { analysis: { m_v: fixtureAnalysis() }, transcripts: {} }, 0.5);
     expect(s).toEqual([{ start: 2, end: 3 }, { start: 8, end: 9 }]);
   });
 });

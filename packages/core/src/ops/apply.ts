@@ -9,7 +9,7 @@ import { findUnknownKey, type UnknownKey } from '../schema/unknown-keys.ts';
 import { buildCaptionPages } from '../captions.ts';
 import { parseTime } from '../time.ts';
 import { timelineWords } from '../transcript.ts';
-import { silentRanges } from '../audio.ts';
+import { scanSilences } from '../audio.ts';
 import type { Analysis, Clip, ImageClip, Keyframe, Project, Track, Transcript, VideoClip, VisualClip } from '../types.ts';
 import {
   carveRange, EPS, overlaps, shiftFrom, snap, snapClip, sortTrack, splitClip, splitTrackAt, trimLeft, trimRight,
@@ -304,6 +304,11 @@ function twoFaces(st: State, clip: VideoClip | ImageClip): [Point, Point] | unde
   return [pts[0], pts[1]];
 }
 
+/** Ids (or labels) for a warning: the first 30, then how many more. */
+function idList(ids: string[]): string {
+  return ids.length > 30 ? `${ids.slice(0, 30).join(', ')} and ${ids.length - 30} more` : ids.join(', ');
+}
+
 /** A visual clip with a position, size or viewport in project pixels: it does not follow a new canvas size. */
 function usesPixels(c: Clip): boolean {
   if (c.type === 'audio') return false;
@@ -333,8 +338,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
       if (r.data.width !== before.width || r.data.height !== before.height) {
         const ids = st.p.tracks.flatMap((t) => t.clips).filter(usesPixels).map((c) => c.id);
         if (ids.length) {
-          const list = ids.length > 30 ? `${ids.slice(0, 30).join(', ')} and ${ids.length - 30} more` : ids.join(', ');
-          st.warnings.push(`The canvas changed from ${before.width}×${before.height} to ${r.data.width}×${r.data.height}; nothing was rescaled. These clips use pixel positions, sizes or viewports that may no longer fit: ${list}. Check them and adjust with clip.place or layout.apply.`);
+          st.warnings.push(`The canvas changed from ${before.width}×${before.height} to ${r.data.width}×${r.data.height}; nothing was rescaled. These clips use pixel positions, sizes or viewports that may no longer fit: ${idList(ids)}. Check them and adjust with clip.place or layout.apply.`);
         }
       }
     }
@@ -694,8 +698,9 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
     const analysed = st.p.tracks.some((t) => !t.locked && t.clips.some((c) => (c.type === 'video' || c.type === 'audio')
       && (!op.mediaIds || op.mediaIds.includes(c.mediaId)) && st.analysis[c.mediaId]));
     if (!analysed) fail('NOT_FOUND', 'No analysed media clips on the timeline.', 'Media is analysed on import (`lynk import`); re-run `lynk analyze <mediaId>` if analysis is missing.');
+    const scan = scanSilences(st.p, st, { minDuration: op.minDuration, mediaIds: op.mediaIds });
     const ranges: [number, number][] = [];
-    for (const s of silentRanges(st.p, st.analysis, { minDuration: op.minDuration, mediaIds: op.mediaIds })) {
+    for (const s of scan.ranges) {
       // keep padding of air next to speech, but not at the clip boundaries
       const ts = s.start + (s.padStart ? op.padding : 0);
       const te = s.end - (s.padEnd ? op.padding : 0);
@@ -703,7 +708,14 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
     }
     const merged = mergeRanges(ranges);
     for (let i = merged.length - 1; i >= 0; i--) removeRange(st, merged[i][0], merged[i][1], true, op.trackIds);
-    if (!merged.length) st.warnings.push('No silences long enough were found where every audible clip is silent. Music that should not stop the cuts: set duckUnderSpeech on it or lock its track.');
+    if (scan.blocked.length) {
+      const named = idList(scan.blocked.map((b) => `${b.clipId} (${b.reason})`));
+      st.warnings.push(`Some silences were not cut because another clip may be talking there: ${named}. Not analysed yet: run \`lynk analyze <mediaId>\`. Sound that is not speech (b-roll, ambience): mute that clip or set its volume to 0, then cut again.`);
+    } else if (!scan.voters) {
+      st.warnings.push('Nothing was cut: no audible clip counts as speech. Music never counts (audio clips without transcript words, and clips with duckUnderSpeech); transcribe a voice-over so its silences count.');
+    } else if (!merged.length) {
+      st.warnings.push(`No silences of at least ${op.minDuration}s were found where nobody talks.`);
+    }
   },
 
   'timeline.removeWords': (st, op) => {

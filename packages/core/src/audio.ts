@@ -167,30 +167,56 @@ function subtractRegions(from: Region[], cut: Region[]): Region[] {
   return out;
 }
 
+/** Who stopped a silence from being cut, and why. */
+export interface SilenceBlocker { clipId: string; mediaId: string; reason: 'not analysed yet' | 'has sound there' }
+export interface SilenceScan {
+  ranges: SilentRange[];
+  /**
+   * Clips whose sound, or unknown sound, removed part of another voter's silence of at least minDuration.
+   * A clip with transcript words that is analysed is speech: where it blocks, someone talks, so it is not listed.
+   */
+  blocked: SilenceBlocker[];
+  /** How many audible clips counted as possible speech. */
+  voters: number;
+}
+type SilenceInput = { analysis: Record<string, SilenceData | undefined>; transcripts: Record<string, Transcript> };
+
 /**
- * Where nobody talks ("niemand praat"): timeline ranges where every audible clip is silent.
- * Audible: unmuted clip on an unmuted track, volume above 0, media with sound. Locked tracks
- * (kept out of ripple edits, e.g. music locked before cutting) and music that ducks under speech
- * do not count. A clip whose media has no analysis may be talking, so nothing under it is silent.
- * `mediaIds` limits the ranges to silences of those media. Ranges shorter than `minDuration` are dropped.
+ * Music never decides where a cut goes ("muziek telt nooit mee"): an audio-only clip whose media has no
+ * transcript words, or any clip that ducks under speech.
  */
-export function silentRanges(
-  project: Project,
-  analysis: Record<string, SilenceData | undefined>,
-  opts: { minDuration?: number; mediaIds?: string[] } = {},
-): SilentRange[] {
-  const locked = new Set(project.tracks.filter((t) => t.locked).flatMap((t) => t.clips.map((c) => c.id)));
-  const silent: Region[] = [];
-  const sound: Region[] = [];
+export function isMusicClip(c: MediaClip, transcripts: Record<string, Transcript>): boolean {
+  return typeof c.duckUnderSpeech === 'number' || (c.type === 'audio' && !transcripts[c.mediaId]?.words.length);
+}
+
+function overlapLength(a: Region[], b: Region[]): number {
+  let n = 0;
+  for (const x of a) for (const y of b) n += Math.max(0, Math.min(x.end, y.end) - Math.max(x.start, y.start));
+  return n;
+}
+
+/**
+ * Where nobody talks ("niemand praat"). Voters are audible clips (unmuted clip on an unmuted track,
+ * volume above 0, media with sound) that are not music; clips on locked tracks vote too, so locked
+ * dialogue is never cut under unlocked b-roll. A range is silent only where every voter covering it is
+ * analysed and silent there: a voter without analysis may be talking, and a range no voter covers has no
+ * speech evidence, so neither is cut. `mediaIds` limits the ranges to silences of those media.
+ * Ranges shorter than `minDuration` are dropped.
+ */
+export function scanSilences(project: Project, data: SilenceInput, opts: { minDuration?: number; mediaIds?: string[] } = {}): SilenceScan {
+  const candidates: Region[] = [];
+  const sounds: { clip: MediaClip; regions: Region[]; reason?: SilenceBlocker['reason'] }[] = [];
   const edges: number[] = [];
+  let voters = 0;
   for (const c of audibleClips(project)) {
-    if (locked.has(c.id) || typeof c.duckUnderSpeech === 'number') continue;
-    const a = analysis[c.mediaId];
+    if (isMusicClip(c, data.transcripts)) continue;
+    const a = data.analysis[c.mediaId];
     const media = project.media.find((m) => m.id === c.mediaId);
     if (media?.probe.hasAudio === false || a?.probe?.hasAudio === false) continue;
+    voters++;
     const span = { start: c.start, end: clipEnd(c) };
     if (!a) {
-      sound.push(span);
+      sounds.push({ clip: c, regions: [span], reason: 'not analysed yet' });
       continue;
     }
     const srcEnd = c.in + c.duration * c.speed;
@@ -201,23 +227,26 @@ export function silentRanges(
     }));
     // a silence edge inside the clip borders its sound; edges at the clip's own ends do not
     for (const r of own) for (const e of [r.start, r.end]) if (e > span.start + TINY && e < span.end - TINY) edges.push(e);
-    sound.push(...subtractRegions([span], own));
-    if (!opts.mediaIds || opts.mediaIds.includes(c.mediaId)) silent.push(...own);
+    const speech = !!data.transcripts[c.mediaId]?.words.length;
+    sounds.push({ clip: c, regions: subtractRegions([span], own), reason: speech ? undefined : 'has sound there' });
+    if (!opts.mediaIds || opts.mediaIds.includes(c.mediaId)) candidates.push(...own);
   }
   const min = opts.minDuration ?? 0;
+  const long = (r: Region) => r.end - r.start >= min - TINY;
   const bordersSound = (t: number) => edges.some((e) => Math.abs(e - t) <= TINY);
-  return subtractRegions(mergeRegions(silent), mergeRegions(sound))
-    .filter((r) => r.end - r.start >= min - TINY)
+  const silent = mergeRegions(candidates);
+  const ranges = subtractRegions(silent, mergeRegions(sounds.flatMap((s) => s.regions)))
+    .filter(long)
     .map((r) => ({ ...r, padStart: bordersSound(r.start), padEnd: bordersSound(r.end) }));
+  const wanted = silent.filter(long);
+  const blocked = sounds.flatMap((s) => (s.reason && overlapLength(wanted, s.regions) > TINY
+    ? [{ clipId: s.clip.id, mediaId: s.clip.mediaId, reason: s.reason }] : []));
+  return { ranges, blocked, voters };
 }
 
-/** Silent ranges (see silentRanges) for the context: rounded to milliseconds, no padding. */
-export function timelineSilences(
-  project: Project,
-  analysis: Record<string, SilenceData | undefined>,
-  minDuration = 0.4,
-): { start: number; end: number }[] {
-  return silentRanges(project, analysis, { minDuration }).map((r) => ({ start: round3(r.start), end: round3(r.end) }));
+/** Silent ranges (see scanSilences) for the context: rounded to milliseconds, no padding. */
+export function timelineSilences(project: Project, data: SilenceInput, minDuration = 0.4): { start: number; end: number }[] {
+  return scanSilences(project, data, { minDuration }).ranges.map((r) => ({ start: round3(r.start), end: round3(r.end) }));
 }
 
 function round3(n: number) {

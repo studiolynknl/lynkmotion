@@ -200,7 +200,7 @@ describe('captions.generate on an explicit track (core-10)', () => {
 
 describe('timeline.removeSilences cuts only where nobody talks (core-2)', () => {
   /** 20 s b-roll video (m_b) on V1 and a 20 s voice-over (m_vo) on A1; `extra` adds tracks. */
-  const P = (extra: unknown[] = []) => ProjectSchema.parse({
+  const P = (extra: unknown[] = [], vo: Record<string, unknown> = {}, voTrack: Record<string, unknown> = {}) => ProjectSchema.parse({
     format: 'lynkmotion.project', version: 1, revision: 0, id: 'prj_s', name: 'S',
     settings: { width: 1080, height: 1920, fps: 30 },
     media: [
@@ -210,48 +210,99 @@ describe('timeline.removeSilences cuts only where nobody talks (core-2)', () => 
     ],
     tracks: [
       { id: 't_v', kind: 'visual', name: 'V1', clips: [{ id: 'c_b', type: 'video', mediaId: 'm_b', start: 0, duration: 20 }] },
-      { id: 't_a', kind: 'audio', name: 'A1', clips: [{ id: 'c_vo', type: 'audio', mediaId: 'm_vo', start: 0, duration: 20 }] },
+      { id: 't_a', kind: 'audio', name: 'A1', ...voTrack, clips: [{ id: 'c_vo', type: 'audio', mediaId: 'm_vo', start: 0, duration: 20, ...vo }] },
       ...extra,
     ],
   });
   const an = (mediaId: string, silences: { start: number; end: number }[]) => ({
     format: 'lynkmotion.analysis', version: 1, mediaId, probe: { duration: 60, hasVideo: false, hasAudio: true, rotation: 0 }, silences, scenes: [],
   }) as any;
+  /** The voice-over is speech because its transcript has words; music has none. */
+  const transcripts = { m_vo: { format: 'lynkmotion.transcript', version: 1, mediaId: 'm_vo', provider: 'test', words: [{ id: 'w_0', text: 'Hallo', start: 0.5, end: 1 }] } } as any;
+  const music = (clip: Record<string, unknown> = {}, track: Record<string, unknown> = {}) => ({ id: 't_m', kind: 'audio', name: 'Music', ...track, clips: [{ id: 'c_m', type: 'audio', mediaId: 'm_music', start: 0, duration: 20, ...clip }] });
   const total = (p: Project, trackId: string) => p.tracks.find((t) => t.id === trackId)!.clips.reduce((s, c) => s + c.duration, 0);
+  const cut = (p: Project, ops: Record<string, unknown> = {}, analysis: Record<string, unknown> = {}) => ok(p, [{ op: 'timeline.removeSilences', padding: 0, ...ops }], { analysis, transcripts });
 
-  it('keeps an unanalysed voice-over under analysed silent b-roll', () => {
-    const analysis = { m_b: an('m_b', [{ start: 0, end: 20 }]) };
-    const r = ok(P(), [{ op: 'timeline.removeSilences' }], { analysis });
-    expect(total(r.project, 't_a')).toBeCloseTo(20, 5);
-    expect(total(r.project, 't_v')).toBeCloseTo(20, 5);
-    expect(timelineSilences(P(), analysis)).toEqual([]);
+  it('music never blocks: un-ducked, ducked or unanalysed music under analysed speech, the speech silences are cut', () => {
+    const base = { m_b: an('m_b', [{ start: 0, end: 20 }]), m_vo: an('m_vo', [{ start: 4, end: 6 }]) };
+    for (const [clip, withAnalysis] of [[{}, true], [{ duckUnderSpeech: -12 }, true], [{}, false], [{}, true, { locked: true }]] as const) {
+      const analysis = withAnalysis ? { ...base, m_music: an('m_music', []) } : base;
+      const r = cut(P([music(clip)]), {}, analysis);
+      expect(total(r.project, 't_a'), JSON.stringify(clip)).toBeCloseTo(18, 5);
+      expect(r.warnings.join(' ')).not.toContain('c_m');
+      expect(timelineSilences(P([music(clip)]), { analysis, transcripts })).toEqual([{ start: 4, end: 6 }]);
+    }
   });
 
-  it('cuts only the overlap of two analysed clips\' silences', () => {
+  it('keeps an unanalysed voice-over under analysed silent b-roll, and says why', () => {
+    const analysis = { m_b: an('m_b', [{ start: 0, end: 20 }]) };
+    const r = cut(P(), { padding: 0.12 }, analysis);
+    expect(total(r.project, 't_a')).toBeCloseTo(20, 5);
+    expect(total(r.project, 't_v')).toBeCloseTo(20, 5);
+    expect(r.warnings.join(' ')).toContain('c_vo (not analysed yet)');
+    expect(timelineSilences(P(), { analysis, transcripts })).toEqual([]);
+  });
+
+  it('a locked voice-over still votes: silent unlocked b-roll is not cut where the voice-over speaks', () => {
+    const analysis = { m_b: an('m_b', [{ start: 0, end: 20 }]), m_vo: an('m_vo', [{ start: 4, end: 6 }]) };
+    const r = cut(P([], {}, { locked: true }), {}, analysis);
+    expect(total(r.project, 't_v')).toBeCloseTo(18, 5);
+    expect(total(r.project, 't_a')).toBeCloseTo(20, 5);
+    // the voice-over has words: where it blocks, someone talks, which needs no warning
+    expect(r.warnings).toEqual([]);
+  });
+
+  it('cuts nothing with only music on the timeline', () => {
+    const only = (clip: Record<string, unknown>) => ProjectSchema.parse({ ...P(), tracks: [music(clip)] });
+    const analysis = { m_music: an('m_music', [{ start: 10, end: 20 }]) };
+    for (const clip of [{}, { duckUnderSpeech: -12 }]) {
+      const r = cut(only(clip), {}, analysis);
+      expect(total(r.project, 't_m')).toBeCloseTo(20, 5);
+      expect(r.warnings.join(' ')).toContain('no audible clip counts as speech');
+      expect(timelineSilences(only(clip), { analysis, transcripts })).toEqual([]);
+    }
+  });
+
+  it('cuts the overlap of two analysed clips\' silences and names the clip that blocked the rest', () => {
     const analysis = { m_b: an('m_b', [{ start: 2, end: 8 }]), m_vo: an('m_vo', [{ start: 5, end: 12 }]) };
-    const r = ok(P(), [{ op: 'timeline.removeSilences', padding: 0 }], { analysis });
+    const r = cut(P(), {}, analysis);
     expect(total(r.project, 't_a')).toBeCloseTo(17, 5);
     const vo = r.project.tracks.find((t) => t.id === 't_a')!.clips as any[];
     expect(vo.map((c) => [c.start, c.in])).toEqual([[0, 0], [5, 8]]);
-    expect(timelineSilences(P(), analysis)).toEqual([{ start: 5, end: 8 }]);
+    expect(timelineSilences(P(), { analysis, transcripts })).toEqual([{ start: 5, end: 8 }]);
     // padding keeps air on the sides that border sound inside a clip
-    const padded = ok(P(), [{ op: 'timeline.removeSilences', padding: 0.1 }], { analysis });
-    expect(total(padded.project, 't_a')).toBeCloseTo(17.2, 5);
+    expect(total(cut(P(), { padding: 0.1 }, analysis).project, 't_a')).toBeCloseTo(17.2, 5);
   });
 
-  it('music that ducks under speech does not block cuts in the speech', () => {
-    const music = (duck: number | undefined) => ({ id: 't_m', kind: 'audio', name: 'Music', clips: [{ id: 'c_m', type: 'audio', mediaId: 'm_music', start: 0, duration: 20, duckUnderSpeech: duck }] });
-    const analysis = { m_b: an('m_b', [{ start: 0, end: 20 }]), m_vo: an('m_vo', [{ start: 4, end: 6 }]), m_music: an('m_music', []) };
-    const ducked = ok(P([music(-12)]), [{ op: 'timeline.removeSilences', padding: 0 }], { analysis });
-    expect(total(ducked.project, 't_a')).toBeCloseTo(18, 5);
-    // without ducking, the music is audible there and blocks the cut
-    const loud = ok(P([music(undefined)]), [{ op: 'timeline.removeSilences', padding: 0 }], { analysis });
-    expect(total(loud.project, 't_a')).toBeCloseTo(20, 5);
-    // a muted or locked music track does not block either
-    for (const t of [{ ...music(undefined), muted: true }, { ...music(undefined), locked: true }]) {
-      const r = ok(P([t]), [{ op: 'timeline.removeSilences', padding: 0 }], { analysis });
-      expect(total(r.project, 't_a')).toBeCloseTo(18, 5);
-    }
+  it('warns about a partly blocked cut even when other silences were cut', () => {
+    // b-roll with sound (ambience) from 9 to 13 blocks the voice-over's silence at 10-12, not the one at 2-4
+    const analysis = { m_b: an('m_b', [{ start: 0, end: 9 }, { start: 13, end: 20 }]), m_vo: an('m_vo', [{ start: 2, end: 4 }, { start: 10, end: 12 }]) };
+    const r = cut(P(), {}, analysis);
+    expect(total(r.project, 't_a')).toBeCloseTo(18, 5);
+    const w = r.warnings.join(' ');
+    expect(w).toContain('c_b (has sound there)');
+    expect(w).not.toContain('c_vo');
+  });
+
+  it('mediaIds limits the cuts to those media, and another clip still blocks them', () => {
+    const analysis = { m_b: an('m_b', [{ start: 0, end: 9 }, { start: 13, end: 20 }]), m_vo: an('m_vo', [{ start: 2, end: 4 }, { start: 10, end: 12 }]) };
+    // the b-roll's own silences, cut only where the voice-over is silent too
+    const r = cut(P(), { mediaIds: ['m_b'] }, analysis);
+    expect(total(r.project, 't_v')).toBeCloseTo(18, 5);
+    const vo = cut(P(), { mediaIds: ['m_vo'] }, analysis);
+    expect(total(vo.project, 't_a')).toBeCloseTo(18, 5);
+    expect(vo.warnings.join(' ')).toContain('c_b (has sound there)');
+  });
+
+  it('maps a sped-up clip\'s source silences onto the timeline', () => {
+    // the voice-over plays 0-20 s of its source at speed 2 in 10 s; its silence at 4-8 s is 2-4 on the timeline
+    const p = P([], { duration: 10, speed: 2 });
+    const analysis = { m_b: an('m_b', []), m_vo: an('m_vo', [{ start: 4, end: 8 }]) };
+    const muted = ProjectSchema.parse({ ...p, tracks: p.tracks.map((t) => (t.id === 't_v' ? { ...t, muted: true } : t)) });
+    const r = cut(muted, {}, analysis);
+    const vo = r.project.tracks.find((t) => t.id === 't_a')!.clips as any[];
+    expect(vo.map((c) => [c.start, c.in, c.duration])).toEqual([[0, 0, 2], [2, 8, 6]]);
+    expect(timelineSilences(muted, { analysis, transcripts })).toEqual([{ start: 2, end: 4 }]);
   });
 });
 

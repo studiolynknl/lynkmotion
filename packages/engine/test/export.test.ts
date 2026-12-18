@@ -379,14 +379,27 @@ describe('export pipeline', () => {
     const steps = [`project and import ${Date.now() - t0} ms`];
     const t1 = Date.now();
     let stage = '';
+    // the encode progress as the last run (the mux, which encodes the sound) starts, and after it
+    let encode = 0;
+    let atMux: number | undefined;
+    const real = vi.mocked(spawn).getMockImplementation()!;
+    vi.mocked(spawn).mockImplementation(((bin: string, args: string[], o: object) => {
+      if (args?.includes('+faststart')) atMux = encode;
+      return real(bin, args, o);
+    }) as typeof spawn);
     const result = await exportProject(s, { preset: 'custom', targetSizeMB: 0.5 }, (p) => {
-      const now = p.stage === 'encode' ? `encode pass ${p.progress < 0.5 ? 1 : 2}` : p.stage;
+      if (p.stage === 'encode') encode = p.progress;
+      const now = p.stage === 'encode' ? (atMux === undefined ? `encode pass ${p.progress < 0.45 ? 1 : 2}` : 'mux') : p.stage;
       if (now !== stage) steps.push(`${now} at ${Date.now() - t1} ms`);
       stage = now;
-    });
+    }).finally(() => vi.mocked(spawn).mockImplementation(real));
     console.log(`target-size export of 6 s at ${result.width}x${result.height}: ${steps.join(', ')}, all ${Date.now() - t0} ms`);
     expect(result.size / 1024 / 1024).toBeLessThan(0.55);
     expect(result.size / 1024 / 1024).toBeGreaterThan(0.3);
+    // two passes and the mux share the bar: it is not full while the mux still runs, and (about) full at its end
+    expect(atMux).toBeGreaterThan(0.5);
+    expect(atMux).toBeLessThan(0.95);
+    expect(encode).toBeGreaterThan(0.99);
   });
 
   it('renders text with the right font on frame 0 (fonts load before drawing)', async () => {

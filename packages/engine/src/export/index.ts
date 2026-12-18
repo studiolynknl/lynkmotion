@@ -320,9 +320,12 @@ export async function exportProject(
     // 3. final encode (two-pass) or mux
     const audioIn = hasAudio ? ['-i', wav] : ['-f', 'lavfi', '-t', exactDuration.toFixed(6), '-i', 'anullsrc=r=48000:cl=stereo'];
     const audioOut = [...(loud ? ['-af', loudnormFilter(loud, s.loudnessTarget)] : []), '-c:a', 'aac', '-b:a', `${s.audioKbps}k`, '-ar', '48000', '-ac', '2'];
-    const onEnc = (pass: number, passes: number) => (chunk: string) => {
+    // each FFmpeg run fills its share of the encode bar, `from` to `to`, by the time it has written. A
+    // two-pass export runs three: the two video passes, then the mux that encodes the sound (quick, but
+    // the bar must not be full while it runs)
+    const onEnc = (from: number, to: number) => (chunk: string) => {
       const t = parseFfmpegTime(chunk);
-      if (t !== undefined) onProgress({ stage: 'encode', progress: Math.min(1, ((pass - 1) + t / exactDuration) / passes) });
+      if (t !== undefined) onProgress({ stage: 'encode', progress: from + (to - from) * Math.min(1, t / exactDuration) });
     };
     onProgress({ stage: 'encode', progress: 0 });
     // a cancel stops FFmpeg (its spawn gets the signal) and the export rejects with the signal's reason
@@ -340,16 +343,16 @@ export async function exportProject(
       const common = ['-vf', BT709_FRAMES, ...videoEncoderArgs(s, 'libx264')];
       const log = join(tmp, 'x264pass');
       const video = join(tmp, 'video.mp4');
-      await encodeRun(ffmpeg, ['-y', ...videoIn, ...common, '-b:v', `${s.targetVideoKbps}k`, '-pass', '1', '-passlogfile', log, '-an', '-f', 'null', '-'], onEnc(1, 2));
+      await encodeRun(ffmpeg, ['-y', ...videoIn, ...common, '-b:v', `${s.targetVideoKbps}k`, '-pass', '1', '-passlogfile', log, '-an', '-f', 'null', '-'], onEnc(0, 0.45));
       await encodeRun(ffmpeg, ['-y', ...videoIn, ...common,
         '-b:v', `${s.targetVideoKbps}k`, '-maxrate', `${Math.round(s.targetVideoKbps! * 1.5)}k`, '-bufsize', `${s.targetVideoKbps! * 2}k`, '-pass', '2', '-passlogfile', log,
-        '-an', '-t', exactDuration.toFixed(6), video], onEnc(2, 2));
+        '-an', '-t', exactDuration.toFixed(6), video], onEnc(0.45, 0.9));
       videoIn = ['-i', video];
     }
     // the video as it is (the chunks, encoded with the same settings, or the second pass) and the sound
     // encoded: FFmpeg 9.1's AAC encoder can stall, and ffmpegAac sees to it that the export ends all the same
     await encodeRun(ffmpegAac, ['-y', ...videoIn, ...audioIn, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy',
-      ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', partial], twoPass ? undefined : onEnc(1, 1));
+      ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', partial], twoPass ? onEnc(0.9, 1) : onEnc(0, 1));
     opts.signal?.throwIfAborted();
     await renameRetry(partial, out);
     finished = true;

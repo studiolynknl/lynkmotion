@@ -693,7 +693,7 @@ describe('studio server process', () => {
     try {
       await server.importFiles([src]);
       const state = await (await fetch(`${server.url}/api/state`)).json() as { project: { media: { name: string; path: string }[] } };
-      expect(state.project.media.map((m) => [m.name, m.path])).toEqual([['Vakantie-2026.mp4', 'media/Vakantie-2026.mp4']]);
+      expect(state.project.media.map((m) => [m.name, m.path])).toEqual([['Vakantie 2026.mp4', 'media/Vakantie-2026.mp4']]);
       // a copy: the project stays self-contained and her file stays where it was
       expect(readFileSync(join(dir, 'media', 'Vakantie-2026.mp4')).equals(readFileSync(src))).toBe(true);
       await expect(server.importFiles([join(dir, 'weg.mp4')])).rejects.toThrow(/not found/i);

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { renameRetry, renameRetrySync, renameStats } from './fs-retry.ts';
 import { constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs';
-import { appendFile, copyFile, link, mkdir, open, readFile, readdir, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, link, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import {
   AnalysisSchema, applyOps, createProject, newId, ProgressError, ProgressSchema, ProjectSchema, TranscriptSchema,
@@ -113,6 +113,9 @@ async function writeAtomic(path: string, data: string): Promise<FileSig> {
 }
 
 const UNDO_LIMIT = 100;
+
+/** A project lock older than this was left by a process that stopped: edits hold it for well under a second. */
+const LOCK_STALE_MS = 15_000;
 
 const hashOf = (text: string) => createHash('sha1').update(text).digest('hex');
 
@@ -369,22 +372,49 @@ export class ProjectStore extends EventEmitter {
     t.at = now;
   }
 
+  /**
+   * Take the lock of a process that stopped without removing it. It is renamed aside, which only one
+   * waiter can do; a waiter that acted on an old look and moved a fresh lock (someone took it since)
+   * puts it back.
+   */
+  private async stealStaleLock() {
+    const lock = this.paths.lock;
+    let seen: Stats;
+    try {
+      seen = await stat(lock);
+    } catch {
+      return; // gone
+    }
+    if (Date.now() - seen.mtimeMs <= LOCK_STALE_MS) return;
+    const aside = `${tmpName(lock)}.stale`;
+    try {
+      await rename(lock, aside);
+    } catch {
+      return; // another waiter moved it first
+    }
+    try {
+      const moved = await stat(aside);
+      if (moved.ino !== seen.ino || moved.mtimeMs !== seen.mtimeMs) await link(aside, lock).catch(() => undefined);
+    } finally {
+      await rm(aside, { force: true }).catch(() => undefined);
+    }
+  }
+
   private async withLock<T>(fn: () => Promise<T>): Promise<T> {
     const started = performance.now();
     this.timing = { at: started, out: {}, retries: renameStats.retries };
     const deadline = Date.now() + 10_000;
+    // the pid tells a person whose lock it is; the rest tells this edit's lock from any other
+    const mine = `${process.pid}\n${newStepId()}`;
     for (;;) {
       try {
         const h = await open(this.paths.lock, 'wx');
-        await h.writeFile(String(process.pid));
+        await h.writeFile(mine);
         await h.close();
         break;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-        try {
-          const st = await stat(this.paths.lock);
-          if (Date.now() - st.mtimeMs > 15_000) await rm(this.paths.lock, { force: true });
-        } catch { /* gone */ }
+        await this.stealStaleLock();
         if (Date.now() > deadline) throw new Error(`Project is locked (${this.paths.lock}). Remove the file if no other lynk process is running.`);
         await sleep(25);
       }
@@ -394,7 +424,8 @@ export class ProjectStore extends EventEmitter {
       return await fn();
     } finally {
       this.mark('history');
-      await rm(this.paths.lock, { force: true });
+      // another process may have taken it meanwhile, taking ours for stale: that one is left alone
+      if (await readFile(this.paths.lock, 'utf8').catch(() => null) === mine) await rm(this.paths.lock, { force: true });
       this.mark('unlock');
       const t = this.timing!;
       this.lastTimings = { ...t.out, total: performance.now() - started, renameRetries: renameStats.retries - t.retries };

@@ -2,7 +2,7 @@
  * The store and the disk it shares: a save that fails, files other processes write, the project lock,
  * import names, leftover temporary files, and the background work only long-lived openers start.
  */
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
@@ -183,4 +183,55 @@ describe('two imports of files with the same name', () => {
       await s.close();
     });
   }
+});
+
+describe('the project lock', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** Run `fn` holding the store's lock (the private withLock every edit uses). */
+  const locked = (s: ProjectStore, fn: () => Promise<void>) => (s as unknown as { withLock(f: () => Promise<void>): Promise<void> }).withLock(fn);
+
+  it('is left alone when it is no longer ours at the end of an edit', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Slot' });
+    // another process took the lock while this edit ran (it thought ours was stale)
+    s.on('change', () => writeFileSync(s.paths.lock, '424242'));
+    expect((await s.apply([{ op: 'marker.add', t: 1 }], { source: 'test' })).ok).toBe(true);
+    expect(existsSync(s.paths.lock) && readFileSync(s.paths.lock, 'utf8')).toBe('424242');
+    await s.close();
+  });
+
+  it('is stolen from a dead process by one waiter only', async () => {
+    const dir = tempDir();
+    const a = await ProjectStore.init(dir, { name: 'Slot' });
+    const b = await ProjectStore.open(dir);
+    writeFileSync(a.paths.lock, '999999');
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(a.paths.lock, old, old);
+    // the second look at the lock is slow: that waiter acts on what it saw, after the first has taken the lock
+    const { stat } = fsp;
+    let looks = 0;
+    fsp.stat = (async (path: string, ...rest: unknown[]) => {
+      const st = await (stat as (...x: unknown[]) => Promise<unknown>)(path, ...rest);
+      if (String(path) === a.paths.lock && ++looks === 2) await sleep(100);
+      return st;
+    }) as typeof fsp.stat;
+    syncBuiltinESMExports();
+    let inside = 0;
+    let most = 0;
+    const work = async () => {
+      most = Math.max(most, ++inside);
+      await sleep(250);
+      inside--;
+    };
+    try {
+      await Promise.all([locked(a, work), locked(b, work)]);
+    } finally {
+      fsp.stat = stat;
+      syncBuiltinESMExports();
+    }
+    expect(most).toBe(1);
+    expect(existsSync(a.paths.lock)).toBe(false);
+    await a.close();
+    await b.close();
+  });
 });

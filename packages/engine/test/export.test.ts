@@ -262,6 +262,38 @@ describe('export pipeline', () => {
     expect(Number(info.format.duration)).toBeCloseTo(1, 0);
   });
 
+  describe('export range and output path', () => {
+    async function shortProject() {
+      const s = await ProjectStore.init(tempDir(), { width: 160, height: 120 });
+      await s.apply([{ op: 'clip.add', trackId: s.project.tracks[1].id, clip: { type: 'text', text: 'Hi', start: 0, duration: 1 } }], { source: 'test' });
+      return s;
+    }
+
+    it('rejects a range that is not finite or does not run forward', async () => {
+      const s = await shortProject();
+      await expect(exportProject(s, { range: { start: 5, end: NaN } })).rejects.toThrow(/range/i);
+      await expect(exportProject(s, { range: { start: 8, end: 3 } })).rejects.toThrow(/range/i);
+      await expect(exportProject(s, { range: { start: 0.5, end: 0.5 } })).rejects.toThrow(/range/i);
+      await expect(exportProject(s, { range: { start: 2, end: 3 } })).rejects.toThrow(/range/i);
+    });
+
+    it('clamps a range end past the project and warns', async () => {
+      const s = await shortProject();
+      const r = await exportProject(s, { preset: 'custom', range: { start: 0, end: 600 } });
+      expect(r.duration).toBeCloseTo(1, 1);
+      expect(r.warnings.join(' ')).toMatch(/range/i);
+    });
+
+    it('creates the folder of out and refuses an extension FFmpeg would not mux as MP4', async () => {
+      const s = await shortProject();
+      const out = join(tempDir(), 'drafts', 'deep', 'reel.mp4');
+      const r = await exportProject(s, { preset: 'custom', out });
+      expect(r.file).toBe(out);
+      expect(statSync(out).size).toBeGreaterThan(0);
+      await expect(exportProject(s, { preset: 'custom', out: join(tempDir(), 'x.txt') })).rejects.toThrow(/\.mp4/);
+    });
+  });
+
   it('keeps every frame in order when rendering with parallel workers', async () => {
     // A white bar moves linearly left → right over a 3 s black frame.
     const s = await ProjectStore.init(tempDir(), { width: 320, height: 240 });

@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
-import { join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import { frameAt, projectDuration, type Project } from '@lynkmotion/core';
 import { cleanEvalError, renderPages, withRenderSession } from '../browser.ts';
 import { encoderFor, ffmpeg, FFMPEG, parseFfmpegTime, type H264Encoder } from '../ffmpeg.ts';
@@ -213,16 +213,26 @@ export async function exportProject(
   const project = structuredClone(store.project);
   const full = projectDuration(project);
   if (full <= 0) throw new Error('Nothing to export: the timeline is empty.');
-  const range = opts.range ?? { start: 0, end: full };
+  // a range past the edit would render black frames up to its end, and NaN would render one frame
+  const asked = opts.range ?? { start: 0, end: full };
+  if (!Number.isFinite(asked.start) || !Number.isFinite(asked.end) || asked.start < 0 || asked.end <= asked.start) {
+    throw new Error(`Invalid export range ${asked.start}-${asked.end}: give a start and an end in seconds, with the end after the start.`);
+  }
+  if (asked.start >= full) throw new Error(`Invalid export range ${asked.start}-${asked.end}: the project is only ${full.toFixed(2)} s long.`);
+  const range = { start: asked.start, end: Math.min(asked.end, full) };
   const duration = range.end - range.start;
   const s = resolveExportSettings(project, opts, duration);
+  if (range.end < asked.end) s.warnings.push(`Export range ends at ${asked.end} s, after the project; it was cut to ${full.toFixed(2)} s.`);
   const frames = Math.max(1, Math.round(duration * s.fps));
   const exactDuration = frames / s.fps;
   const job = Math.random().toString(36).slice(2, 10);
-  const tmp = join(store.paths.tmp, `export-${job}`);
-  await mkdir(tmp, { recursive: true });
   await mkdir(store.paths.exports, { recursive: true });
   const out = opts.out ?? join(store.paths.exports, `${slug(project.name)}-${s.preset}-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.mp4`);
+  // fail before the render, not after it: FFmpeg picks the container from the extension and needs the folder
+  if (!/^\.(mp4|m4v|mov)$/i.test(extname(out))) throw new Error(`Export file "${out}" must end in .mp4 (or .m4v, .mov): the video is an H.264 MP4.`);
+  await mkdir(dirname(out), { recursive: true });
+  const tmp = join(store.paths.tmp, `export-${job}`);
+  await mkdir(tmp, { recursive: true });
   onProgress({ stage: 'prepare', progress: 0 });
   try {
     // 1. audio

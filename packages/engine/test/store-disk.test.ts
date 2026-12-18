@@ -5,9 +5,10 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { probe, ProjectStore } from '../src/index.ts';
+import { CUTOUT_PROVIDERS, cutoutMedia, probe, ProjectStore } from '../src/index.ts';
 import { removeTempDirs, tempDir, testMedia } from './fixtures.ts';
 
 afterAll(removeTempDirs);
@@ -276,5 +277,63 @@ describe('background work when a project opens', () => {
     await expect.poll(() => beatsOnDisk(s, m.id), { timeout: 20_000 }).toBe(true);
     await expect.poll(() => s.denoised.has(m.id), { timeout: 20_000 }).toBe(true);
     await s.close();
+  });
+});
+
+describe('temporary files', () => {
+  it('the cut-out download is removed once it is imported', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(join(dir, 'p'), { name: 'Uitsnede' });
+    const photo = await s.importMedia(testMedia().logo, { analyze: false });
+    let made = '';
+    CUTOUT_PROVIDERS.fake = {
+      name: 'fake', description: 'test', requires: '', kinds: ['image'],
+      async cutout(_input, outDir) {
+        mkdirSync(outDir, { recursive: true });
+        made = join(outDir, 'logo-cutout.png');
+        copyFileSync(testMedia().logo, made);
+        return { file: made, mode: 'alpha' };
+      },
+    };
+    try {
+      const r = await cutoutMedia(s, photo.id, 'fake');
+      expect(existsSync(s.mediaPath(r.asset))).toBe(true);
+      expect(existsSync(made)).toBe(false);
+    } finally {
+      delete CUTOUT_PROVIDERS.fake;
+    }
+    await s.close();
+  });
+
+  it('left by a crash are removed after a day, when a long-lived opener opens the project', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(join(dir, 'p'), { name: 'Opruimen' });
+    await s.close();
+    const day = new Date(Date.now() - 25 * 3600_000);
+    const tag = Math.random().toString(36).slice(2, 8);
+    const made = {
+      oldTmp: join(s.paths.tmp, 'export-old'), newTmp: join(s.paths.tmp, 'export-new'), oldFile: join(s.paths.tmp, 'talk.mp3'),
+      oldFaces: join(tmpdir(), `lynk-faces-${tag}old`), newFaces: join(tmpdir(), `lynk-faces-${tag}new`),
+    };
+    for (const [key, path] of Object.entries(made)) {
+      if (key === 'oldFile') writeFileSync(path, 'x');
+      else {
+        mkdirSync(path, { recursive: true });
+        writeFileSync(join(path, '000001.jpg'), 'x');
+      }
+      if (key.startsWith('old')) utimesSync(path, day, day);
+    }
+    try {
+      // a short command leaves them
+      await (await ProjectStore.open(s.dir)).close();
+      expect(Object.values(made).every((p) => existsSync(p))).toBe(true);
+      const studio = await ProjectStore.open(s.dir, { background: true });
+      await expect.poll(() => existsSync(made.oldTmp) || existsSync(made.oldFile) || existsSync(made.oldFaces)).toBe(false);
+      expect(existsSync(made.newTmp)).toBe(true);
+      expect(existsSync(made.newFaces)).toBe(true);
+      await studio.close();
+    } finally {
+      for (const p of [made.oldFaces, made.newFaces]) rmSync(p, { recursive: true, force: true });
+    }
   });
 });

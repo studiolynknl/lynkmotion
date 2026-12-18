@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { renameRetry, renameRetrySync, renameStats } from './fs-retry.ts';
 import { constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs';
 import { appendFile, copyFile, link, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import {
   AnalysisSchema, applyOps, createProject, newId, ProgressError, ProgressSchema, ProjectSchema, TranscriptSchema,
@@ -122,6 +123,9 @@ const hashOf = (text: string) => createHash('sha1').update(text).digest('hex');
 async function sleep(ms: number) {
   await new Promise((r) => setTimeout(r, ms));
 }
+
+/** A temporary file older than this was left by a process that stopped (a crash, a force-quit). */
+const TEMP_MAX_AGE_MS = 24 * 3600_000;
 
 /** A pending-faces marker older than this is left over from a process that stopped. */
 const FACES_MARKER_MAX_AGE_MS = 60 * 60_000;
@@ -256,8 +260,8 @@ export class ProjectStore extends EventEmitter {
   private closed = false;
   /**
    * Opened by a long-lived process (the studio server, `lynk mcp`): it starts work of its own in the
-   * background, noise removal and the beat backfill. A short command (`lynk ops`, `lynk context`, an
-   * export) would only start FFmpeg to kill it on exit; it runs what it asks for itself.
+   * background (noise removal, the beat backfill, removing old temporary files). A short command (`lynk
+   * ops`, `lynk context`, an export) would only start FFmpeg to kill it on exit; it runs what it asks for.
    */
   private backgroundWork = false;
   get background() { return this.backgroundWork; }
@@ -300,7 +304,8 @@ export class ProjectStore extends EventEmitter {
 
   /**
    * Open a project. `background`: only for long-lived openers (the studio server, `lynk mcp`), which then
-   * start noise removal and the beat backfill now and after each change; a short command leaves them out.
+   * start noise removal (now and after each change), the beat backfill and the removal of old temporary
+   * files; a short command leaves them out.
    */
   static async open(dir: string, opts: { background?: boolean } = {}): Promise<ProjectStore> {
     const abs = resolve(dir);
@@ -313,8 +318,35 @@ export class ProjectStore extends EventEmitter {
     if (s.backgroundWork) {
       s.ensureProjectDenoised();
       void s.backfillBeats();
+      const sweeping = s.removeOldTemp();
+      s.runningAnalyses.add(sweeping);
+      void sweeping.finally(() => s.runningAnalyses.delete(sweeping));
     }
     return s;
+  }
+
+  /**
+   * Remove what a crash or force-quit left behind: entries in .cache/tmp (exports, uploads, audio for
+   * transcription) and face-detection frames in the system temp folder, once they are a day old. Never
+   * rejects: what cannot be removed now (held open on Windows) is tried at the next open.
+   */
+  private async removeOldTemp() {
+    const before = Date.now() - TEMP_MAX_AGE_MS;
+    for (const [dir, ours] of [[this.paths.tmp, () => true], [tmpdir(), (n: string) => n.startsWith('lynk-faces-')]] as const) {
+      let names: string[];
+      try {
+        names = await readdir(dir);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (!ours(name)) continue;
+        const path = join(dir, name);
+        try {
+          if ((await stat(path)).mtimeMs < before) await rm(path, { recursive: true, force: true });
+        } catch { /* gone, or in use */ }
+      }
+    }
   }
 
   private async readProjectFile(): Promise<Project> {

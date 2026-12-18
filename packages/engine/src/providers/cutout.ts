@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import type { MediaAsset } from '@lynkmotion/core';
 import type { ProjectStore } from '../store.ts';
@@ -98,7 +98,13 @@ export async function cutoutMedia(store: ProjectStore, mediaId: string, provider
   if (!provider) throw new Error(`No cut-out provider for ${asset.kind}. Options: ${Object.keys(CUTOUT_PROVIDERS).join(', ')}.`);
   if (!provider.kinds.includes(asset.kind)) throw new Error(`${provider.name} handles ${provider.kinds.join('/')} media, not ${asset.kind}.`);
   const out = await provider.cutout(store.mediaPath(asset), store.paths.tmp);
-  const imported = await store.importMedia(out.file, { name: `${asset.name} (cut-out)`, source: opts.source });
+  let imported: MediaAsset;
+  try {
+    // moved into media/ (same disk), so no copy is left in .cache/tmp
+    imported = await store.importMedia(out.file, { name: `${asset.name} (cut-out)`, source: opts.source, move: true });
+  } finally {
+    await rm(out.file, { force: true }).catch(() => undefined);
+  }
   return {
     asset: imported,
     chromaKey: out.mode === 'greenscreen' ? { color: '#00ff00', similarity: 0.35, smoothness: 0.08, spill: 0.2 } : undefined,

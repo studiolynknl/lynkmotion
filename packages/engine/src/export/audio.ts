@@ -48,8 +48,8 @@ const ENVELOPE_FRAME = 480;
  * `terms` summed as a balanced tree, `(a+b)+(c+d)`. FFmpeg's expression parser (libavutil/eval.c) has two
  * limits. Every version refuses more than 100 nested brackets and function arguments (its stack guard).
  * FFmpeg 9.1 also refuses a parse tree deeper than 100 levels (MAX_DEPTH), where each operator and function
- * call adds a level and `a+b+c` chains to the left; a flat sum of 100 terms would be too deep. The tree keeps
- * both at about log2(terms): for 200 terms, 8 levels of sums and 8 of brackets.
+ * call adds a level and `a+b+c` chains to the left; a flat sum of 100 terms would be too deep. The tree adds
+ * about log2(terms) to both: a filter of 200 breakpoints is 15 levels deep, with 12 nested brackets.
  */
 function balancedSum(terms: string[]): string {
   if (terms.length === 1) return terms[0];
@@ -62,7 +62,8 @@ function balancedSum(terms: string[]): string {
  * FFmpeg volume filter(s) for a clip's envelope, in the clip's own time: `t` = 0 is timeline time
  * `clipStart` (the clip's start, or the start of its part inside the export range). The gain is
  * 10^((staticDb + duck dB)/20), piecewise linear in dB like the preview. Long envelopes are cut into
- * windows of 200 breakpoints, each its own filter enabled only inside its time span; '' when there is no gain.
+ * windows of 200 breakpoints, each its own filter enabled only inside its time span, after a filter that cuts
+ * the audio into short frames; '' when there is no gain.
  */
 export function volumeExpr(staticDb: number, bp: Breakpoints, clipStart: number): string {
   const n = (x: number) => Number(x.toFixed(6)).toString();

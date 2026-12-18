@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { readFileSync, statSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -297,6 +297,51 @@ describe('export pipeline', () => {
       expect(r.file).toBe(out);
       expect(statSync(out).size).toBeGreaterThan(0);
       await expect(exportProject(s, { preset: 'custom', out: join(tempDir(), 'x.txt') })).rejects.toThrow(/\.mp4/);
+    });
+
+    /**
+     * Make the export's last FFmpeg run (the mux to the output file) write a few bytes to its output and
+     * then fail (`then: 'fail'`) or hang until the export is cancelled (`then: 'hang'`).
+     */
+    function breakFinalMux(then: 'fail' | 'hang', onStart = () => {}) {
+      const real = vi.mocked(spawn).getMockImplementation()!;
+      vi.mocked(spawn).mockImplementation(((bin: string, args: string[], o: object) => {
+        if (!args?.includes('+faststart')) return real(bin, args, o);
+        onStart();
+        return real('sh', ['-c', `printf broken > "$0"; ${then === 'fail' ? 'exit 1' : 'exec sleep 30'}`, args[args.length - 1]], o);
+      }) as typeof spawn);
+      return () => vi.mocked(spawn).mockImplementation(real);
+    }
+
+    it('keeps an earlier file at out when the final mux fails or is cancelled, and leaves no partial file', async () => {
+      const s = await shortProject();
+      const dir = tempDir();
+      const out = join(dir, 'reel.mp4');
+      writeFileSync(out, 'earlier export');
+      let restore = breakFinalMux('fail');
+      try {
+        await expect(exportProject(s, { preset: 'custom', out, workers: 1 })).rejects.toThrow(/ffmpeg failed/);
+      } finally {
+        restore();
+      }
+      expect(readFileSync(out, 'utf8')).toBe('earlier export');
+      expect(readdirSync(dir)).toEqual(['reel.mp4']);
+      // cancelled while FFmpeg writes the file
+      const ac = new AbortController();
+      restore = breakFinalMux('hang', () => setTimeout(() => ac.abort(new Error('Export cancelled.')), 300));
+      try {
+        await expect(exportProject(s, { preset: 'custom', out, workers: 1, signal: ac.signal })).rejects.toThrow(/cancelled/);
+      } finally {
+        restore();
+      }
+      expect(readFileSync(out, 'utf8')).toBe('earlier export');
+      expect(readdirSync(dir)).toEqual(['reel.mp4']);
+      // and a good export replaces it
+      const r = await exportProject(s, { preset: 'custom', out, workers: 1 });
+      expect(r.file).toBe(out);
+      expect(ffprobe(out).streams.some((x) => x.codec_type === 'video')).toBe(true);
+      expect(readdirSync(dir)).toEqual(['reel.mp4']);
+      await s.close();
     });
   });
 

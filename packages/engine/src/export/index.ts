@@ -5,6 +5,7 @@ import { dirname, extname, join } from 'node:path';
 import { frameAt, projectDuration, type Project } from '@lynkmotion/core';
 import { cleanEvalError, renderPages, withRenderSession } from '../browser.ts';
 import { encoderFor, ffmpeg, FFMPEG, parseFfmpegTime, type H264Encoder } from '../ffmpeg.ts';
+import { renameRetry } from '../fs-retry.ts';
 import type { RenderRoutes } from '../http/render-routes.ts';
 import type { ProjectStore } from '../store.ts';
 import { loudnormFilter, measureForLoudnorm, mixAudio } from './audio.ts';
@@ -233,6 +234,10 @@ export async function exportProject(
   await mkdir(dirname(out), { recursive: true });
   const tmp = join(store.paths.tmp, `export-${job}`);
   await mkdir(tmp, { recursive: true });
+  // FFmpeg writes the file under this name and it takes out's name once it is whole: a failed or
+  // cancelled export leaves no broken file at out, and an earlier export there stays as it was
+  const partial = `${out.slice(0, out.length - extname(out).length)}.partial${extname(out)}`;
+  let finished = false;
   onProgress({ stage: 'prepare', progress: 0 });
   try {
     // 1. audio
@@ -306,12 +311,15 @@ export async function exportProject(
       await encodeRun(['-y', ...videoIn, ...common, '-b:v', `${s.targetVideoKbps}k`, '-pass', '1', '-passlogfile', log, '-an', '-f', 'null', '-'], onEnc(1, 2));
       await encodeRun(['-y', ...videoIn, ...audioIn, '-map', '0:v:0', '-map', '1:a:0', ...common,
         '-b:v', `${s.targetVideoKbps}k`, '-maxrate', `${Math.round(s.targetVideoKbps! * 1.5)}k`, '-bufsize', `${s.targetVideoKbps! * 2}k`, '-pass', '2', '-passlogfile', log,
-        ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', out], onEnc(2, 2));
+        ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', partial], onEnc(2, 2));
     } else {
       // the chunks were encoded with the same settings: join them as they are
       await encodeRun(['-y', ...videoIn, ...audioIn, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy',
-        ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', out], onEnc(1, 1));
+        ...audioOut, '-t', exactDuration.toFixed(6), '-movflags', '+faststart', partial], onEnc(1, 1));
     }
+    opts.signal?.throwIfAborted();
+    await renameRetry(partial, out);
+    finished = true;
     const size = (await stat(out)).size;
     const result: ExportResult = {
       file: out, size, duration: exactDuration, bitrateKbps: Math.round((size * 8) / 1000 / exactDuration), width: s.width, height: s.height, fps: s.fps,
@@ -322,6 +330,7 @@ export async function exportProject(
     return result;
   } finally {
     // a failed cleanup leaves files in .cache/tmp; it must not hide the export's own result or error
+    if (!finished) await rm(partial, { force: true, maxRetries: 10, retryDelay: 100 }).catch(() => undefined);
     await rm(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => undefined);
   }
 }

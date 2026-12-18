@@ -164,6 +164,15 @@ describe('muted clips do not double the spoken words (core-9)', () => {
     expect(muted.length).toBeGreaterThan(0);
     expect(muted.every((w) => w.start >= 9.5)).toBe(true);
   });
+  it('an audible copy wins over a muted copy listed on an earlier track', () => {
+    const p = T();
+    p.tracks.unshift({ id: 't_backup', kind: 'audio', name: 'Backup', muted: false, hidden: false, locked: false, clips: [{ id: 'c_bk', type: 'audio', mediaId: 'm_v', start: 0, duration: 5, in: 0, speed: 1, volume: 1, muted: true, fadeIn: 0, fadeOut: 0 } as any] } as any);
+    p.media.push({ id: 'm_w', kind: 'audio', path: 'media/w.wav', name: 'w.wav', probe: { duration: 20, hasAudio: true } } as any);
+    p.tracks.push({ id: 't_vo', kind: 'audio', name: 'VO', muted: false, hidden: false, locked: false, clips: [{ id: 'c_vo', type: 'audio', mediaId: 'm_w', start: 0, duration: 10, in: 0, speed: 1, volume: 1, muted: false, fadeIn: 0, fadeOut: 0 } as any] } as any);
+    const words = Array.from({ length: 20 }, (_, i) => ({ id: `x_${i}`, text: `x${i}`, start: i * 0.5 + 0.05, end: i * 0.5 + 0.45 }));
+    const ws = timelineWords(ProjectSchema.parse(p), { m_v: fixtureTranscript(), m_w: { ...fixtureTranscript(), mediaId: 'm_w', words } });
+    expect(ws.filter((w) => w.mediaId === 'm_v').length).toBe(20);
+  });
   it('a muted clip with the only transcript still gives words', () => {
     const { p, transcripts } = withMuted('clip');
     const ws = timelineWords(p, { m_w: transcripts.m_w });

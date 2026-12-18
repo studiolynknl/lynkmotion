@@ -26,7 +26,8 @@ export function timelineWords(
 ): TimelineWord[] {
   const audible: TimelineWord[] = [];
   const muted: TimelineWord[] = [];
-  const seen = new Set<string>();
+  const seenAudible = new Set<string>();
+  const seenMuted = new Set<string>();
   for (const track of project.tracks) {
     for (const clip of track.clips) {
       if (clip.type !== 'video' && clip.type !== 'audio') continue;
@@ -42,9 +43,11 @@ export function timelineWords(
         const start = Math.max(clip.start, clip.start + (w.start - srcStart) / clip.speed);
         const end = Math.min(clipEnd(clip), clip.start + (w.end - srcStart) / clip.speed);
         const key = `${w.id}@${start.toFixed(3)}`;
+        const isMuted = clip.muted || track.muted;
+        const seen = isMuted ? seenMuted : seenAudible;
         if (seen.has(key)) continue;
         seen.add(key);
-        (clip.muted || track.muted ? muted : audible).push({ id: w.id, text: w.text, start, end: Math.max(end, start), clipId: clip.id, mediaId: clip.mediaId, trackId: track.id, speaker: w.speaker });
+        (isMuted ? muted : audible).push({ id: w.id, text: w.text, start, end: Math.max(end, start), clipId: clip.id, mediaId: clip.mediaId, trackId: track.id, speaker: w.speaker });
       }
     }
   }
@@ -55,7 +58,9 @@ export function timelineWords(
     if (last && w.start <= last[1] + MUTED_JOIN_GAP) last[1] = Math.max(last[1], w.end);
     else spans.push([w.start, w.end]);
   }
+  // a muted copy of a word never hides the audible copy of it, whatever the track order
   const fallback = muted.filter((w) => {
+    if (seenAudible.has(`${w.id}@${w.start.toFixed(3)}`)) return false;
     const mid = (w.start + w.end) / 2;
     return !spans.some(([a, b]) => mid >= a && mid <= b);
   });

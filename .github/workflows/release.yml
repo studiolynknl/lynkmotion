@@ -1,8 +1,9 @@
 name: Release
 
-# Builds the Windows installer and the macOS app (universal: Apple silicon and Intel), tests both packaged apps, and
-# attaches the files the updater reads (installers, blockmaps, latest.yml, latest-mac.yml) to the
-# GitHub release of the tag. Installed apps update once that release is published and has them.
+# Builds the Windows installer and the macOS app (universal: Apple silicon and Intel), tests both packaged apps
+# (the bundled lynk, then the app itself opening a project), and attaches the files the updater reads
+# (installers, blockmaps, latest.yml, latest-mac.yml) to the GitHub release of the tag. Installed apps
+# update once that release is published and has them.
 #
 # macOS signing: with the repository secrets MAC_CSC_LINK (Developer ID Application certificate,
 # .p12 as base64) and MAC_CSC_KEY_PASSWORD the app is signed; with APPLE_ID,
@@ -138,6 +139,13 @@ jobs:
           $v = $probe.streams[0]
           Write-Host "export: $out — $($v.codec_name) $($v.width)x$($v.height) $($v.color_primaries)"
           if ($v.codec_name -ne 'h264' -or $v.width -ne 1080 -or $v.height -ne 1920 -or $v.color_primaries -ne 'bt709') { throw 'unexpected export' }
+
+      # the app itself, started as she starts it: a build that crashes at launch would install itself everywhere
+      - name: Open a project in the packaged app
+        env:
+          LYNK_PACKAGED_APP: ${{ github.workspace }}/apps/desktop/release/win-unpacked/Lynk Motion.exe
+          LYNK_PACKAGED_PROJECT: ${{ runner.temp }}/smoke test/Mijn reel
+        run: pnpm vitest run apps/desktop/test/packaged.e2e.test.ts
 
       - name: Keep the installer
         uses: actions/upload-artifact@v4
@@ -303,6 +311,13 @@ jobs:
           probe=$("$tools/ffmpeg/ffprobe" -v error -select_streams v:0 -show_entries stream=codec_name,width,height,color_primaries -of csv=p=0 "$out")
           echo "export: $out, $probe"
           [ "$probe" = "h264,1080,1920,bt709" ] || { echo "unexpected export"; exit 1; }
+
+      # the app itself, started as she starts it (the x64 slice on this Intel runner)
+      - name: Open a project in the packaged app
+        env:
+          LYNK_PACKAGED_APP: ${{ github.workspace }}/apps/desktop/release/mac-universal/Lynk Motion.app/Contents/MacOS/Lynk Motion
+          LYNK_PACKAGED_PROJECT: ${{ runner.temp }}/smoke test/Mijn reel
+        run: pnpm vitest run apps/desktop/test/packaged.e2e.test.ts
 
       - name: Check the universal files
         run: |

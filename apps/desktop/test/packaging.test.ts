@@ -261,6 +261,23 @@ describe('release and CI workflows', () => {
     for (const line of thirdParty) expect(line).toMatch(/uses: [\w.-]+\/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
   });
 
+  // a release that crashes at launch would install itself on every Windows machine, and could not update itself out
+  it('opens a project in the packaged app on Windows and macOS before keeping the installers', () => {
+    const jobs = workflow('release.yml').jobs;
+    const apps = { windows: 'win-unpacked/Lynk Motion.exe', macos: 'mac-universal/Lynk Motion.app/Contents/MacOS/Lynk Motion' };
+    for (const [job, exe] of Object.entries(apps)) {
+      const steps = jobs[job].steps;
+      const launch = steps.findIndex((s) => s.run?.includes('vitest run apps/desktop/test/packaged.e2e.test.ts'));
+      expect(launch, job).toBeGreaterThan(-1);
+      expect(steps[launch].env?.LYNK_PACKAGED_APP, job).toBe('${{ github.workspace }}/apps/desktop/release/' + exe);
+      // the project the smoke test made and exported with the app's own lynk
+      expect(steps[launch].env?.LYNK_PACKAGED_PROJECT, job).toBe('${{ runner.temp }}/smoke test/Mijn reel');
+      expect(launch, job).toBeGreaterThan(steps.findIndex((s) => s.name === 'Smoke test the packaged app'));
+      expect(launch, job).toBeLessThan(steps.findIndex((s) => s.uses?.startsWith('actions/upload-artifact')));
+    }
+    expect(existsSync(join(ROOT, 'test', 'packaged.e2e.test.ts'))).toBe(true);
+  });
+
   // one `gh release upload` sends its files side by side, and the small .yml files land first: the updater
   // would then find a version whose installer is not there yet
   it.skipIf(process.platform === 'win32').each([

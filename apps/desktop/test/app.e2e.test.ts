@@ -2,50 +2,38 @@
  * End-to-end: start the bundled desktop app (Electron) and drive it like a person would.
  * Needs the studio bundle (`pnpm build`). On Linux without a display, an Xvfb server is started.
  */
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { _electron, type ElectronApplication, type Page } from 'playwright-core';
+import type { Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ProjectStore } from '@lynkmotion/engine';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { headerText, startFakeApi } from '../../cli/test/fake-providers.ts';
+import { launchApp, startDisplay } from './electron-app.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const ELECTRON = createRequire(join(ROOT, 'package.json'))('electron') as unknown as string;
 
-let xvfb: ChildProcess | undefined;
+let stopDisplay = () => {};
 // the app's studio servers write in the user config folder (who is connected): a folder of these tests' own
 const env: Record<string, string> = { LYNK_CONFIG_DIR: tempDir('lynk-config-') };
 
 beforeAll(async () => {
   execFileSync(process.execPath, [join(ROOT, 'scripts', 'bundle.mjs')], { stdio: 'inherit' });
-  if (process.platform === 'linux' && !process.env.DISPLAY) {
-    const display = `:${90 + (process.pid % 9)}`;
-    xvfb = spawn('Xvfb', [display, '-screen', '0', '1600x1000x24'], { stdio: 'ignore' });
-    await new Promise((r) => setTimeout(r, 800));
-    env.DISPLAY = display;
-  }
+  const display = await startDisplay();
+  Object.assign(env, display.env);
+  stopDisplay = display.stop;
 });
 
 afterAll(() => {
-  xvfb?.kill();
+  stopDisplay();
 });
 
-async function launch(userData: string, extra: Record<string, string> = {}, lang?: string): Promise<{ app: ElectronApplication; page: Page; errors: string[] }> {
-  const app = await _electron.launch({
-    executablePath: ELECTRON,
-    args: [ROOT, ...(process.platform === 'linux' ? ['--no-sandbox'] : []), ...(lang ? [`--lang=${lang}`] : [])],
-    // LYNK_DESKTOP_TEST=1: the app reads its test hooks (the data folder, the picked folder) only then
-    env: { ...process.env, ...env, LYNK_DESKTOP_TEST: '1', LYNK_DESKTOP_USER_DATA: userData, ...extra } as Record<string, string>,
-    timeout: 60_000,
-  });
-  const page = await app.firstWindow();
-  const errors: string[] = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  return { app, page, errors };
+function launch(userData: string, extra: Record<string, string> = {}, lang?: string) {
+  return launchApp({ executablePath: ELECTRON, args: [ROOT], userData, env: { ...env, ...extra }, lang });
 }
 
 describe('desktop app', () => {

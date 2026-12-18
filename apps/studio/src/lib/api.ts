@@ -248,17 +248,21 @@ export function connectEvents(onEvent: (e: ServerEvent) => void, onStatus: (conn
   let ws: WebSocket | null = null;
   let closed = false;
   let retry = 0;
+  /** The pending reconnect: stop() cancels it, so no socket opens after the page is done with it. */
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const open = () => {
+    timer = undefined;
+    if (closed) return;
     ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
     ws.onopen = () => { retry = 0; onStatus(true); };
     ws.onmessage = (m) => onEvent(JSON.parse(m.data as string) as ServerEvent);
     ws.onclose = () => {
       onStatus(false);
-      if (!closed) setTimeout(open, Math.min(5000, 300 * 2 ** retry++));
+      if (!closed) timer = setTimeout(open, Math.min(5000, 300 * 2 ** retry++));
     };
   };
   open();
-  return () => { closed = true; ws?.close(); };
+  return () => { closed = true; clearTimeout(timer); ws?.close(); };
 }
 
 /** A stored message from the server, checked: anything it does not know is left out. */

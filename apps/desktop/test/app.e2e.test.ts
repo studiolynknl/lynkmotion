@@ -645,7 +645,8 @@ describe('the window keeps its own pages', () => {
         const file = Menu.getApplicationMenu()!.items.find((i) => i.label === 'File')!;
         (file.submenu!.items.find((i) => i.label === 'Open project…')!.click as () => void)();
       });
-      await expect.poll(() => app.evaluate(() => (globalThis as unknown as { shownErrors: string[] }).shownErrors)).toEqual([expect.stringMatching(/project\.json is invalid/)]);
+      // the open project closes first, then the broken one fails to start: seconds, not one
+      await expect.poll(() => app.evaluate(() => (globalThis as unknown as { shownErrors: string[] }).shownErrors), { timeout: 30_000 }).toEqual([expect.stringMatching(/project\.json is invalid/)]);
       await page.waitForSelector('[data-testid=welcome]', { timeout: 30_000 });
       expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).toBe('Lynk Motion');
       // the start screen works: the good project opens again

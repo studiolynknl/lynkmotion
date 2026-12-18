@@ -24,7 +24,8 @@ export const STUCK_REPEATS = 3;
 export type ChatErrorCode = ProviderErrorCode | 'limit' | 'refusal' | 'stuck';
 
 /** Every ChatErrorCode. The studio keeps the same list (CHAT_ERRORS in apps/studio/src/lib/api.ts); a test holds them in step. */
-export const CHAT_ERROR_CODES: readonly ChatErrorCode[] = [...KEY_STATUSES.filter((s) => s !== 'ok'), 'failed', 'limit', 'refusal', 'stuck'];
+// a locked key never reaches the server process (it has no key then), so no reply ends with it
+export const CHAT_ERROR_CODES: readonly ChatErrorCode[] = [...KEY_STATUSES.filter((s) => s !== 'ok' && s !== 'locked'), 'failed', 'limit', 'refusal', 'stuck'];
 
 export type ChatEvent =
   | { type: 'text'; delta: string }

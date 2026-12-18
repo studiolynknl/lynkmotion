@@ -73,22 +73,34 @@ export function assistantSettings(o: AssistantSettingsOptions) {
    */
   const known = new Map<string, KeyStatus>();
 
-  /** The provider's key, decrypted; undefined without one, or when this computer cannot decrypt it. */
-  const keyOf = (id: ProviderId, encrypted = loadSettings(o.dataDir).keys[id]): string | undefined => {
-    if (!encrypted || !o.safe.isEncryptionAvailable()) return undefined;
+  /**
+   * The provider's key, decrypted; undefined without one; 'locked' when one is stored but this computer
+   * will not decrypt it (keychain access denied, or no keychain). The stored key stays: allowing access
+   * later brings it back. The decrypt error is not logged, as it could carry what it was given.
+   */
+  const unlock = (id: ProviderId, encrypted = loadSettings(o.dataDir).keys[id]): string | 'locked' | undefined => {
+    if (!encrypted) return undefined;
     try {
+      if (!o.safe.isEncryptionAvailable()) throw new Error('no keychain');
       const key = o.safe.decryptString(Buffer.from(encrypted, 'base64'));
-      if (key) o.secret?.(key);
-      return key || undefined;
+      if (!key) return undefined;
+      o.secret?.(key);
+      return key;
     } catch {
-      return undefined;
+      o.log?.(`assistant: the stored ${PROVIDER_NAMES[id]} key could not be unlocked (keychain access denied or unavailable)`);
+      return 'locked';
     }
+  };
+  const keyOf = (id: ProviderId, encrypted?: string): string | undefined => {
+    const key = unlock(id, encrypted);
+    return key === 'locked' ? undefined : key;
   };
 
   const info = async (id: ProviderId, fresh = false): Promise<AssistantInfo> => {
     const encrypted = loadSettings(o.dataDir).keys[id];
-    const key = keyOf(id, encrypted);
-    let status: KeyStatus = 'missing';
+    const unlocked = unlock(id, encrypted);
+    const key = unlocked === 'locked' ? undefined : unlocked;
+    let status: KeyStatus = unlocked === 'locked' ? 'locked' : 'missing';
     if (key && encrypted) {
       const found = known.get(`${id}\n${encrypted}`);
       const cached = fresh && found !== 'ok' ? undefined : found;

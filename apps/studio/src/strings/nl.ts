@@ -318,6 +318,7 @@ export const nl: Strings = {
     keyStatus: {
       checking: 'Sleutel controleren…',
       ok: 'Werkt. Bewaard op deze computer.',
+      locked: 'Kan de opgeslagen sleutel niet ontgrendelen. Sta toegang tot de sleutelhanger toe of voer hem opnieuw in.',
       invalid: 'Deze sleutel werkt niet. Kijk of je hem helemaal hebt gekopieerd, of maak een nieuwe.',
       'no-credit': 'Je tegoed bij de aanbieder is op. Vul het aan op hun site; je sleutel is bewaard.',
       'rate-limited': 'De aanbieder krijgt nu te veel verzoeken. Je sleutel is bewaard; probeer het zo nog eens.',

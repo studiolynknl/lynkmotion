@@ -9,7 +9,8 @@
  */
 
 export type ProviderId = 'claude' | 'chatgpt';
-export type KeyStatus = 'ok' | 'missing' | 'invalid' | 'no-credit' | 'rate-limited' | 'overloaded' | 'offline' | 'blocked';
+/** `locked`: the app has a key stored but the keychain will not unlock it. */
+export type KeyStatus = 'ok' | 'missing' | 'locked' | 'invalid' | 'no-credit' | 'rate-limited' | 'overloaded' | 'offline' | 'blocked';
 
 export interface AssistantView {
   provider: ProviderId;
@@ -43,16 +44,17 @@ export function hintParts(hint: string): { start: string; end: string } | null {
 }
 
 /** The statuses the backends answer with; the CLI keeps the same list (KEY_STATUSES in apps/cli/src/assistant/keys.ts), a test holds them in step. */
-export const KEY_STATUSES: readonly KeyStatus[] = ['ok', 'missing', 'invalid', 'no-credit', 'rate-limited', 'overloaded', 'offline', 'blocked'];
+export const KEY_STATUSES: readonly KeyStatus[] = ['ok', 'missing', 'locked', 'invalid', 'no-credit', 'rate-limited', 'overloaded', 'offline', 'blocked'];
 /**
- * What Beginnen does with a key that does not work now. A key she has to change (none, refused, no
- * credit on it) opens Settings, saying why. No connection, a rate limit, an overloaded provider or a
+ * What Beginnen does with a key that does not work now. A key she has to change or unlock (none, refused, no
+ * credit on it, locked in the keychain) opens Settings, saying why. No connection, a rate limit, an overloaded provider or a
  * request the provider blocks (a VPN, a region) say nothing about her key: their sentence goes under the composer, and Settings stays closed.
  */
 export function startProblem(status: KeyStatus): { settings: 'needKey' | 'keyProblem' } | { say: 'rate-limited' | 'overloaded' | 'offline' | 'blocked' } | null {
   switch (status) {
     case 'ok': return null;
     case 'missing': return { settings: 'needKey' };
+    case 'locked':
     case 'invalid':
     case 'no-credit': return { settings: 'keyProblem' };
     default: return { say: status };

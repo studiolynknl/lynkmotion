@@ -22,8 +22,11 @@ export const PROVIDER_NAMES: Record<ProviderId, string> = { claude: 'Claude', ch
 
 export const isProviderId = (v: unknown): v is ProviderId => v === 'claude' || v === 'chatgpt';
 
-/** How a key does. The studio keeps the same list (apps/studio/src/lib/assistant.ts); a test holds them in step. */
-export const KEY_STATUSES = ['ok', 'missing', 'invalid', 'no-credit', 'rate-limited', 'overloaded', 'offline', 'blocked'] as const;
+/**
+ * How a key does. The studio keeps the same list (apps/studio/src/lib/assistant.ts); a test holds them in step.
+ * `locked`: the desktop app has a key stored but the keychain will not decrypt it (access denied); no request is made with it.
+ */
+export const KEY_STATUSES = ['ok', 'missing', 'locked', 'invalid', 'no-credit', 'rate-limited', 'overloaded', 'offline', 'blocked'] as const;
 export type KeyStatus = typeof KEY_STATUSES[number];
 
 /**
@@ -37,7 +40,7 @@ export const passing = (status: KeyStatus) => status === 'offline' || status ===
  * Why a request to the provider failed. `failed`: the provider refused the request for another reason
  * (a request it cannot take), which no new key fixes.
  */
-export type ProviderErrorCode = Exclude<KeyStatus, 'ok'> | 'failed';
+export type ProviderErrorCode = Exclude<KeyStatus, 'ok' | 'locked'> | 'failed';
 
 /** What the page may show of a `failed` request: already redacted (see redact.ts), at most 300 characters of message. */
 export interface ErrorDetails { status?: number; type?: string; message: string }

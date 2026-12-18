@@ -320,6 +320,7 @@ export const en = {
     keyStatus: {
       checking: 'Checking your key…',
       ok: 'Works. Saved on this computer.',
+      locked: 'Could not unlock the stored key. Allow keychain access or enter it again.',
       invalid: "This key doesn't work. Check that you copied all of it, or make a new one.",
       'no-credit': "Your credit with the provider has run out. Top it up on their site; your key is saved.",
       'rate-limited': 'The provider is getting too many requests right now. Your key is saved; try again shortly.',

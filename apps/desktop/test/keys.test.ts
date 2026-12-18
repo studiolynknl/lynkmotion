@@ -106,13 +106,52 @@ describe('the key in the app', () => {
     expect(existsSync(join(other, 'settings.json')) ? readFileSync(join(other, 'settings.json'), 'utf8') : '').not.toContain('keys');
     expect(sent).toHaveLength(before);
     expect(checked).toHaveLength(1);
-    // and a key saved before, on a computer that can no longer decrypt, counts as no key
+    // and a key saved before, on a computer that can no longer decrypt: locked, not missing
     expect(await settings(fakeSafe(false)).get()).toMatchObject({ provider: 'chatgpt', status: 'missing' });
+    expect(await settings(fakeSafe(false)).setProvider('claude')).toMatchObject({ ok: true, provider: 'claude', status: 'locked', keyHint: null });
+    await a.setProvider('chatgpt');
 
     // removing the key
     expect(await a.setKey('claude', '')).toEqual({ ok: true, provider: 'claude', name: 'Claude', status: 'missing', keyHint: null });
     expect(JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')).keys).toEqual({});
     expect(sent.at(-1)).toEqual({ type: 'keys', keys: {}, provider: 'chatgpt' });
+  });
+
+  it('a stored key the keychain will not unlock is locked, not missing, and never reaches a check, the server or the log', async () => {
+    const dataDir = tempDir();
+    const sent: unknown[] = [];
+    const checked: string[] = [];
+    const lines: string[] = [];
+    let denied = false;
+    const safe = fakeSafe();
+    const keychain: SafeStorage = {
+      ...safe,
+      decryptString: (enc) => {
+        if (denied) throw new Error(`Error while decrypting the ciphertext provided to safeStorage.decryptString. ${safe.decryptString(enc)}`);
+        return safe.decryptString(enc);
+      },
+    };
+    const a = assistantSettings({
+      dataDir, safe: keychain, lang: () => 'nl',
+      check: async (_id, key) => { checked.push(key); return 'ok'; },
+      send: (m) => void sent.push(m), log: (line) => void lines.push(line),
+    });
+    expect(await a.setKey('claude', KEY)).toMatchObject({ ok: true, status: 'ok' });
+    // after an update, macOS asks for keychain access again and she says no
+    denied = true;
+    const locked = await a.get(true);
+    expect(locked).toEqual({ provider: 'claude', name: 'Claude', status: 'locked', keyHint: null });
+    expect(a.keysMessage()).toEqual({ type: 'keys', keys: {}, provider: 'claude' });
+    expect(checked).toEqual([KEY]);
+    // the stored key stays, so allowing access later brings it back
+    expect(JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')).keys.claude).toBeTruthy();
+    expect(lines.join('\n')).toMatch(/could not be unlocked/);
+    expect(JSON.stringify([locked, lines, sent.slice(1)])).not.toContain(KEY);
+    denied = false;
+    expect(await a.get(true)).toMatchObject({ status: 'ok', keyHint: 'sk-ant-…3f9a' });
+    // what Settings says, in both languages
+    expect(nl.settings.keyStatus.locked).toBe('Kan de opgeslagen sleutel niet ontgrendelen. Sta toegang tot de sleutelhanger toe of voer hem opnieuw in.');
+    expect(en.settings.keyStatus.locked).toBe('Could not unlock the stored key. Allow keychain access or enter it again.');
   });
 
   it('a refused key is asked again on a fresh look and on any change of key or provider; a good one is not', async () => {

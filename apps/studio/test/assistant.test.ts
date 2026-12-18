@@ -77,13 +77,14 @@ describe('the key hint as R3-01 draws it', () => {
 });
 
 describe('Beginnen with a key that does not work now', () => {
-  it('opens Settings only for a key she must change (missing, refused, wrong); the rest is said under the composer', () => {
+  it('opens Settings only for a key she must change or unlock (missing, refused, wrong, locked); the rest is said under the composer', () => {
     const got = Object.fromEntries(KEY_STATUSES.map((st) => [st, startProblem(st)]));
     expect(got).toEqual({
       ok: null,
       missing: { settings: 'needKey' },
       invalid: { settings: 'keyProblem' },
       'no-credit': { settings: 'keyProblem' },
+      locked: { settings: 'keyProblem' },
       'rate-limited': { say: 'rate-limited' },
       overloaded: { say: 'overloaded' },
       offline: { say: 'offline' },

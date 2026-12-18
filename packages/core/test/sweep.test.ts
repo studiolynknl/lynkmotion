@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyOps, parseTime, ProjectSchema, timelineSilences, timelineWords, toTimecode, type Project } from '../src/index.ts';
 import { fixtureProject, fixtureTranscript } from './fixtures.ts';
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 function ok(project: Project, ops: unknown[], ctx = {}) {
   const r = applyOps(project, ops as any, ctx);
@@ -356,7 +358,7 @@ describe('project.update with a new fps or size (core-11)', () => {
     const w = r.warnings.join(' ');
     expect(w).toContain('c_t');
     expect(w).toContain('c_s');
-    expect(w).not.toContain('c_a');
+    expect(w).not.toMatch(/\bc_a\b/);
     const t = r.project.tracks.flatMap((x) => x.clips).find((c) => c.id === 'c_t') as any;
     expect(t.transform.x).toBe(900);
   });
@@ -401,6 +403,8 @@ describe('project.update with a new fps or size (core-11)', () => {
   });
 
   it('names every text and captions clip on a new size: preset font sizes are pixels', () => {
+    // new ids are random: pin them so the captions id starts with "a" (c_aaaaaaaa), which must not count as c_a
+    vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation(<T extends ArrayBufferView>(a: T): T => { new Uint8Array(a.buffer, a.byteOffset, a.byteLength).fill(0); return a; });
     const p = ok(fixtureProject(), [
       { op: 'clip.add', trackId: 't_over', clip: { id: 'c_p', type: 'text', text: 'Preset', start: 4, duration: 1, style: { preset: 'bold-pop' } } },
       { op: 'captions.generate' },
@@ -408,7 +412,7 @@ describe('project.update with a new fps or size (core-11)', () => {
     const caps = p.tracks.flatMap((t) => t.clips).find((c) => c.type === 'captions')!;
     const w = ok(p, [{ op: 'project.update', settings: { width: 720, height: 1280 } }]).warnings.join(' ');
     for (const id of ['c_t', 'c_p', caps.id]) expect(w).toContain(id);
-    expect(w).not.toContain('c_a');
+    expect(w).not.toMatch(/\bc_a\b/);
   });
 
   it('does not warn when the size and fps stay the same', () => {

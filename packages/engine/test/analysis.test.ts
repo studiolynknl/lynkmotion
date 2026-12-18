@@ -4,7 +4,7 @@
  */
 import * as childProcess from 'node:child_process';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type { MediaAsset } from '@lynkmotion/core';
@@ -47,6 +47,29 @@ afterAll(() => {
   const wrapper = process.env.LYNK_FFMPEG;
   if (wrapper && basename(dirname(wrapper)).startsWith('lynk-ffwrap-') && process.env.LYNK_KEEP_TEST_DIRS !== '1') rmSync(dirname(wrapper), { recursive: true, force: true });
 });
+
+/**
+ * A limit for the FFmpeg runs the tests make themselves: they block the worker, so a run that stalls
+ * would hang the whole file (the test timeout cannot fire) instead of failing with FFmpeg's output.
+ */
+const LIMIT = { timeout: 60_000 };
+
+/** 16-bit mono WAV: a 5 ms 2 kHz click at 0.8 every `every` s from `first` s on, `seconds` long. */
+function clickTrack(rate: number, seconds: number, first: number, every: number): Buffer {
+  const n = rate * seconds;
+  const data = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i++) {
+    const t = i / rate;
+    const on = t >= first && (t - first) % every < 0.005;
+    data.writeInt16LE(on ? Math.round(0.8 * 32767 * Math.sin(2 * Math.PI * 2000 * t)) : 0, i * 2);
+  }
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0); head.writeUInt32LE(36 + data.length, 4); head.write('WAVE', 8);
+  head.write('fmt ', 12); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+  head.write('data', 36); head.writeUInt32LE(data.length, 40);
+  return Buffer.concat([head, data]);
+}
 
 async function assetOf(file: string): Promise<MediaAsset> {
   const { kind, ...p } = await probe(file);
@@ -109,8 +132,9 @@ describe('media analysis', () => {
     const dir = tempDir();
     // 120 BPM: a 5 ms 2 kHz click every 0.5 s from 0.25 s on, for 12 s
     const clicks = join(dir, 'clicks.m4a');
-    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', "aevalsrc='0.8*sin(2*PI*2000*t)*lt(mod(t-0.25,0.5),0.005)*gte(t,0.25)':s=48000:d=12",
-      '-c:a', 'aac', '-b:a', '192k', clicks]);
+    const wav = join(dir, 'clicks.wav');
+    writeFileSync(wav, clickTrack(48000, 12, 0.25, 0.5));
+    execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-y', '-i', wav, '-c:a', 'aac', '-b:a', '192k', clicks], LIMIT);
     const asset = await assetOf(clicks);
     expect(asset.kind).toBe('audio');
     vi.mocked(childProcess.spawn).mockClear();
@@ -137,7 +161,7 @@ describe('media analysis', () => {
     const cut = join(dir, 'cut.mp4');
     execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25:duration=2', '-f', 'lavfi', '-i', 'color=c=red:size=640x360:rate=25:duration=2',
       '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=4', '-filter_complex', "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a]volume=enable='gt(t,3.2)':volume=0,aformat=channel_layouts=stereo[a]",
-      '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', cut]);
+      '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', cut], LIMIT);
     for (const file of [m.talk, m.wide, m.rotated, m.music, cut]) {
       const asset = await assetOf(file);
       const paths = cachePaths(join(dir, String(Math.random()).slice(2)));
@@ -170,7 +194,7 @@ describe('media analysis', () => {
     const file = testMedia().talk;
     const asset = await assetOf(file);
     const broken = join(dir, 'broken.mp4');
-    execFileSync('sh', ['-c', `head -c 4000 "${file}" > "${broken}"`]);
+    execFileSync('sh', ['-c', `head -c 4000 "${file}" > "${broken}"`], LIMIT);
     await expect(analyzeMedia(asset, broken, cachePaths(dir))).rejects.toThrow(/ffmpeg failed/);
   });
 
@@ -224,7 +248,7 @@ describe('media analysis', () => {
   it('places silences by FFmpeg\'s default filter names when instance names are not printed', () => {
     // the same graph without instance names: FFmpeg then prints Parsed_ametadata_<n>
     const { text, names } = audioGraph();
-    const stderr = (graph: string) => childProcess.spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', testMedia().talk, '-filter_complex', graph, '-map', '[wavea]', '-f', 'null', '-']).stderr.toString().split('\n');
+    const stderr = (graph: string) => childProcess.spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', testMedia().talk, '-filter_complex', graph, '-map', '[wavea]', '-f', 'null', '-'], LIMIT).stderr.toString().split('\n');
     const named = parseSilenceLog(stderr(text), names);
     const unnamed = parseSilenceLog(stderr(text.replace(/ametadata@\w+/g, 'ametadata')), names);
     // FFmpeg before 7.1 prints six significant digits (2.00537), later versions keep microseconds (2.005375);
@@ -239,7 +263,7 @@ describe('media analysis', () => {
     const cut = join(dir, 'cut.mp4');
     execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25:duration=2', '-f', 'lavfi', '-i', 'color=c=red:size=640x360:rate=25:duration=2',
       '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=4', '-filter_complex', "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a]volume=enable='between(t,1,2)':volume=0[a]",
-      '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', cut]);
+      '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', cut], LIMIT);
     const asset = await assetOf(cut);
     const before = await separately(asset, cut, dir);
     expect(before.scenes).toHaveLength(1);

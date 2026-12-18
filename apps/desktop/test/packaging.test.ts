@@ -213,6 +213,36 @@ describe('macOS signing', () => {
   });
 });
 
+describe('release and CI workflows', () => {
+  type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
+  type Workflow = { permissions?: Record<string, string>; jobs: Record<string, { permissions?: Record<string, string>; steps: Step[] }> };
+  const yaml = builderDep('electron-builder', 'app-builder-lib')('js-yaml') as { load: (s: string) => unknown };
+  const workflowText = (file: string) => read(`../../.github/workflows/${file}`);
+  const workflow = (file: string) => yaml.load(workflowText(file)) as Workflow;
+
+  it('gives the token write access only in the job that publishes the release', () => {
+    const release = workflow('release.yml');
+    expect(release.permissions).toEqual({ contents: 'read' });
+    for (const [name, job] of Object.entries(release.jobs)) {
+      expect(job.permissions, name).toEqual(name === 'publish' ? { contents: 'write' } : undefined);
+    }
+    const ci = workflow('ci.yml');
+    expect(ci.permissions).toEqual({ contents: 'read' });
+    for (const [name, job] of Object.entries(ci.jobs)) expect(job.permissions, name).toBeUndefined();
+  });
+
+  // install scripts run in these jobs: a token left in .git/config, or an action a tag can move, reaches them
+  it.each(['release.yml', 'ci.yml'])('%s leaves no token in .git/config and pins third-party actions to a commit', (file) => {
+    const steps = Object.values(workflow(file).jobs).flatMap((j) => j.steps);
+    const checkouts = steps.filter((s) => s.uses?.startsWith('actions/checkout@'));
+    expect(checkouts.length).toBeGreaterThan(0);
+    for (const s of checkouts) expect(s.with?.['persist-credentials']).toBe(false);
+    const thirdParty = workflowText(file).split('\n').filter((l) => /^\s*(- )?uses: /.test(l) && !/uses: actions\//.test(l));
+    expect(thirdParty.length).toBeGreaterThan(0);
+    for (const line of thirdParty) expect(line).toMatch(/uses: [\w.-]+\/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
+  });
+});
+
 describe('version', () => {
   it('lynk --version and the MCP server report the version of the app they ship in', async () => {
     const { VERSION } = await import('@lynkmotion/cli/version');

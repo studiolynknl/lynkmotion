@@ -189,7 +189,7 @@ Dit staat niet op de schermafbeeldingen hierboven (die zijn van 0.3). Het is wat
 ### Bijwerken en de Mac-app
 
 - Windows: een nieuwe versie wordt op de achtergrond binnengehaald en pas geïnstalleerd als je in het venster "Nu installeren" kiest. "Later" laat alles zoals het is, ook als je de app sluit. De app is niet ondertekend, dus zonder die vraag zou een gehackte release zomaar op elke pc komen.
-- Mac zonder Developer ID: "Nieuwe versie beschikbaar" komt één keer per versie, niet bij elke start. Via Help › Check for updates zie je het opnieuw.
+- Mac zonder Developer ID: de melding "Lynk Motion … is beschikbaar" komt één keer per versie, niet bij elke start. Via Help › Check for updates zie je het opnieuw.
 - Mac: draait de app vanuit de schijfkopie of uit Downloads, dan biedt hij aan zichzelf naar Programma's te verplaatsen ("Verplaatsen" of "Niet nu"). Dat is nodig omdat Claude en ChatGPT de plek van de app onthouden; verdwijnt die plek als je de app sluit, dan werkt de koppeling stilletjes niet meer. "Niet nu" onthoudt de app tot de volgende versie.
 
 ## Nog open, buiten deze schermen

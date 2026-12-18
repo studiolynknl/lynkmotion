@@ -466,6 +466,28 @@ describe('macOS', () => {
   });
 });
 
+describe('a crashed page', () => {
+  it('reloads three times a minute, then goes back to the start screen, then says so, never a blank window', async () => {
+    const { afterCrash } = await import('../src/window.ts');
+    const t0 = 1_000_000;
+    let crashes: number[] = [];
+    const crash = (at: number, onWelcome = false, reason = 'crashed') => {
+      const r = afterCrash(crashes, at, onWelcome, reason);
+      crashes = r.crashes;
+      return r.action;
+    };
+    expect([crash(t0), crash(t0 + 1_000), crash(t0 + 2_000)]).toEqual(['reload', 'reload', 'reload']);
+    // the fourth within a minute: the studio keeps crashing, so the start screen instead
+    expect(crash(t0 + 3_000)).toBe('welcome');
+    // and if the start screen crashes too: a message, not a blank window
+    expect(crash(t0 + 4_000, true)).toBe('message');
+    // a minute later the count starts again
+    expect(crash(t0 + 70_000)).toBe('reload');
+    // a page that closed itself cleanly is not a crash
+    expect(afterCrash([], t0, false, 'clean-exit').action).toBeNull();
+  });
+});
+
 describe('window options', () => {
   it('creates the window with a hidden title bar and an overlay on Windows', async () => {
     const { windowOptions } = await import('../src/window.ts');

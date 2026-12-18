@@ -17,7 +17,7 @@ import { agentConfigFor, insideFolder } from './agent.ts';
 import { addRecent, existingProjects, loadSettings, removeRecent, setAnnounced, setAutoUpdate, setCompatibleDisplay, setMoveDeclined, setSettingsLog, setStudioPrefs } from './settings.ts';
 import { displaySwitches } from './display.ts';
 import { aiAppRequest, openAiApp } from './ai-apps.ts';
-import { ownPage, windowOptions } from './window.ts';
+import { afterCrash, ownPage, windowOptions } from './window.ts';
 import { TEST_FLAG } from './bridge.ts';
 import { desktopStrings, projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
@@ -621,16 +621,17 @@ function createWindow() {
     e.preventDefault();
     if (/^https?:\/\//.test(url)) void shell.openExternal(url);
   });
-  // a crashed page leaves a blank window: logged, and the page loads again (three times a minute at
-  // most, so a page that crashes as it loads does not loop)
-  let reloads: number[] = [];
+  // a crashed page leaves a blank window: logged, and the page loads again; a page that keeps crashing
+  // makes way for the start screen, or a message (see afterCrash)
+  let crashes: number[] = [];
   win.webContents.on('render-process-gone', (_e, d) => {
     log(`render process gone (${d.reason}, exit code ${d.exitCode})`);
-    const now = Date.now();
-    reloads = reloads.filter((t) => now - t < 60_000);
-    if (d.reason === 'clean-exit' || reloads.length >= 3 || !win) return;
-    reloads.push(now);
-    win.webContents.reload();
+    if (!win) return;
+    const r = afterCrash(crashes, Date.now(), ownPage(win.webContents.getURL(), { welcome: WELCOME }), d.reason);
+    crashes = r.crashes;
+    if (r.action === 'reload') win.webContents.reload();
+    else if (r.action === 'welcome') void serially(showWelcome).catch((err: Error) => log(`after a crash: ${err.stack ?? err}`));
+    else if (r.action === 'message') void dialog.showMessageBox(win, { type: 'error', message: desktopStrings(lang()).windowCrashed });
   });
   win.on('closed', () => {
     win = null;

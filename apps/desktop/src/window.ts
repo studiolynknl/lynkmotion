@@ -35,3 +35,15 @@ export function windowOptions(platform: NodeJS.Platform, preload = '', additiona
   if (platform === 'darwin') return { ...base, titleBarStyle: 'hidden', trafficLightPosition: { x: 16, y: 18 } };
   return { ...base, titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: '#b4b9c0', height: 52 } };
 }
+
+/**
+ * What to do when the window's page crashes: reload it, up to three times a minute; on the fourth, a
+ * studio that keeps crashing makes way for the start screen; a start screen that keeps crashing gets a
+ * message. Never a blank window with no way out. `crashes` are the times of the crashes still counted.
+ */
+export function afterCrash(earlier: number[], now: number, onWelcome: boolean, reason: string): { action: 'reload' | 'welcome' | 'message' | null; crashes: number[] } {
+  if (reason === 'clean-exit') return { action: null, crashes: earlier };
+  const crashes = [...earlier.filter((t) => now - t < 60_000), now];
+  if (crashes.length <= 3) return { action: 'reload', crashes };
+  return { action: onWelcome ? 'message' : 'welcome', crashes };
+}

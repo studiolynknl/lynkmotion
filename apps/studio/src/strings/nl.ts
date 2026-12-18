@@ -364,5 +364,6 @@ export const nl: Strings = {
     moveDetail: "Lynk Motion draait nu vanuit Downloads of de schijfkopie. Die plek verdwijnt als je de app sluit, en dan werkt de koppeling met Claude of ChatGPT niet meer. Verplaats de app naar Programma's; hij start daarna opnieuw.",
     move: 'Verplaatsen',
     notNow: 'Niet nu',
+    windowCrashed: 'Lynk Motion kan dit venster niet meer tonen. Sluit de app en start hem opnieuw; je werk is bewaard.',
   },
 };

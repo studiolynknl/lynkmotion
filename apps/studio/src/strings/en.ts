@@ -366,6 +366,7 @@ export const en = {
     moveDetail: 'Lynk Motion is running from Downloads or the disk image. That place goes away when you close the app, and then the link with Claude or ChatGPT stops working. Move the app to Applications; it starts again afterwards.',
     move: 'Move',
     notNow: 'Not now',
+    windowCrashed: 'Lynk Motion cannot show this window any more. Quit the app and start it again; your work is saved.',
   },
 };
 

@@ -89,6 +89,12 @@ describe('ops respect track locks (core-5)', () => {
   });
 });
 
+describe('transition.set respects track locks', () => {
+  it('fails on a clip on a locked track', () => {
+    expect(err(lock(T(), 't_main'), [{ op: 'transition.set', clipId: 'c_b', transition: { type: 'fadeBlack', duration: 0.5 } }]).code).toBe('LOCKED_TRACK');
+  });
+});
+
 describe('captions.editWord keeps words ordered (core-4)', () => {
   const captions = () => {
     const p = ok(T(), [{ op: 'captions.generate' }], { transcripts: trs }).project;

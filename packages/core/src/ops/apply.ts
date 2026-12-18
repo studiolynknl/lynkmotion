@@ -857,6 +857,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
   'transition.set': (st, op) => {
     const f = getClip(st, op.clipId);
     if (!('transitionIn' in f.clip) && f.clip.type === 'audio') fail('INVALID', 'Audio clips use fadeIn/fadeOut instead of transitions.');
+    assertUnlocked(f.track);
     const clip = f.clip as Exclude<Clip, { type: 'audio' }>;
     if (op.transition === null) { delete clip.transitionIn; return; }
     if (!['fadeBlack', 'fadeWhite'].includes(op.transition.type)) {

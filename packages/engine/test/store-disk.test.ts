@@ -2,11 +2,13 @@
  * The store and the disk it shares: a save that fails, files other processes write, the project lock,
  * import names, leftover temporary files, and the background work only long-lived openers start.
  */
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { ProjectStore } from '../src/index.ts';
-import { removeTempDirs, tempDir } from './fixtures.ts';
+import { probe, ProjectStore } from '../src/index.ts';
+import { removeTempDirs, tempDir, testMedia } from './fixtures.ts';
 
 afterAll(removeTempDirs);
 
@@ -139,4 +141,46 @@ describe('transcripts and analysis another process writes', () => {
     expect(mcp.transcripts.m_talk).toBeUndefined();
     await mcp.close();
   });
+});
+
+describe('two imports of files with the same name', () => {
+  /** Make copies, links and renames wait a moment, so both imports choose a name before either file is there. */
+  function slowCopies(): () => void {
+    const { copyFile, link, rename } = fsp;
+    const later = <A extends unknown[], R>(fn: (...a: A) => Promise<R>) => (async (...a: A) => {
+      await new Promise((r) => setTimeout(r, 100));
+      return fn(...a);
+    });
+    fsp.copyFile = later(copyFile) as typeof fsp.copyFile;
+    fsp.link = later(link) as typeof fsp.link;
+    fsp.rename = later(rename) as typeof fsp.rename;
+    syncBuiltinESMExports();
+    return () => {
+      Object.assign(fsp, { copyFile, link, rename });
+      syncBuiltinESMExports();
+    };
+  }
+
+  for (const move of [false, true]) {
+    it(`each get a file of their own (${move ? 'moved' : 'copied'})`, async () => {
+      const dir = tempDir();
+      const s = await ProjectStore.init(join(dir, 'p'), { name: 'Twee' });
+      const m = testMedia();
+      for (const [sub, file] of [['a', m.talk], ['b', m.wide]]) {
+        mkdirSync(join(dir, sub));
+        copyFileSync(file, join(dir, sub, 'IMG_0001.mp4'));
+      }
+      const restore = slowCopies();
+      let assets;
+      try {
+        assets = await Promise.all(['a', 'b'].map((sub) => s.importMedia(join(dir, sub, 'IMG_0001.mp4'), { analyze: false, move })));
+      } finally {
+        restore();
+      }
+      expect(new Set(assets.map((a) => a.path)).size).toBe(2);
+      // each file in media/ is the one its asset was probed from
+      for (const a of assets) expect((await probe(s.mediaPath(a))).width).toBe(a.probe.width);
+      await s.close();
+    });
+  }
 });

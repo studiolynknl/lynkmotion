@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { renameRetry, renameRetrySync, renameStats } from './fs-retry.ts';
 import { constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs';
-import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, link, mkdir, open, readFile, readdir, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import {
   AnalysisSchema, applyOps, createProject, newId, ProgressError, ProgressSchema, ProjectSchema, TranscriptSchema,
@@ -866,14 +866,26 @@ export class ProjectStore extends EventEmitter {
       await mkdir(this.paths.media, { recursive: true });
       const ext = convert ? '.png' : extname(src).toLowerCase();
       const stem = basename(src, extname(src)).replace(/[^\w.-]+/g, '-').slice(0, 60) || 'media';
-      let name = `${stem}${ext}`;
-      for (let i = 2; existsSync(join(this.paths.media, name)); i++) name = `${stem}-${i}${ext}`;
-      const dest = join(this.paths.media, name);
+      // a name is taken by creating its file, never by looking first: two imports at once each get their own
+      let dest = '';
+      for (let i = 1; ; i++) {
+        dest = join(this.paths.media, i === 1 ? `${stem}${ext}` : `${stem}-${i}${ext}`);
+        try {
+          if (convert) await (await open(dest, 'wx')).close();
+          else await this.bringIn(src, dest, opts.move === true);
+          break;
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+        }
+      }
       if (convert) {
-        await ffmpeg(['-v', 'error', '-y', '-i', src, '-frames:v', '1', dest]);
-        info = await probe(dest);
-      } else if (resolve(dest) !== src) {
-        await this.bringIn(src, dest, opts.move === true);
+        try {
+          await ffmpeg(['-v', 'error', '-y', '-i', src, '-frames:v', '1', dest]);
+          info = await probe(dest);
+        } catch (e) {
+          await rm(dest, { force: true });
+          throw e;
+        }
       }
       rel = relative(this.dir, dest).split('\\').join('/');
     }
@@ -890,19 +902,22 @@ export class ProjectStore extends EventEmitter {
   }
 
   /**
-   * Put a file into media/: `move` renames it (an upload's temporary file, on the same disk), and copies
-   * it when that cannot be done across volumes. A copy is a clone where the file system can (APFS, Btrfs).
+   * Put a file into media/ under a name no other file has: EEXIST when `dest` is taken. `move` links it
+   * and removes the original (an upload's temporary file, on the same disk; unlike a rename, a link never
+   * replaces a file), and copies it when that cannot be done (another volume, no links). A copy is a clone
+   * where the file system can (APFS, Btrfs).
    */
   private async bringIn(src: string, dest: string, move: boolean) {
     if (move) {
       try {
-        await rename(src, dest);
+        await link(src, dest);
+        await rm(src, { force: true });
         return;
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
+        if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw e;
       }
     }
-    await copyFile(src, dest, fsConstants.COPYFILE_FICLONE);
+    await copyFile(src, dest, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
     if (move) await rm(src, { force: true });
   }
 

@@ -25,4 +25,21 @@ describe('a file dropped outside the drop zones', () => {
     win.dispatchEvent(after);
     expect(after.defaultPrevented).toBe(false);
   });
+
+  it('shows "not allowed" outside the drop zones, and leaves the drop effect of a zone alone', () => {
+    const win = new EventTarget();
+    const stop = blockStrayFileDrops(win);
+    try {
+      const outside = drag('dragover', ['Files']);
+      win.dispatchEvent(outside);
+      expect(outside.dataTransfer.dropEffect).toBe('none');
+      // a drop zone (the media panel, the start screen) took it before the event reached the window
+      const zone = drag('dragover', ['Files']);
+      zone.preventDefault();
+      win.dispatchEvent(zone);
+      expect(zone.dataTransfer.dropEffect).toBe('copy');
+    } finally {
+      stop();
+    }
+  });
 });

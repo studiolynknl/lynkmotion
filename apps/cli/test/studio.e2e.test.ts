@@ -590,6 +590,45 @@ describe('studio (e2e)', () => {
     }
   });
 
+  it('a field keeps a stepped value on Tab, and a value that changed while it had focus but no typing', async () => {
+    const volume = (pr: Project) => { const c = find(pr, ids.video); return c?.type === 'video' ? c.volume : null; };
+    const text = (pr: Project) => { const c = find(pr, ids.text); return c?.type === 'text' ? c.text : null; };
+    await page.click(`[data-testid=clip-${ids.video}]`, { position: { x: 10, y: 10 } });
+    const field = page.locator('[data-testid=insp-volume]');
+    try {
+      // ArrowUp steps the value; leaving the field with Tab must not put the old text back
+      await field.focus();
+      await field.press('ArrowUp');
+      await until((pr) => volume(pr) === 1.05);
+      // the broadcast of the step reaches the page too
+      await page.waitForTimeout(300);
+      await field.press('Tab');
+      await page.waitForTimeout(500);
+      expect(volume(await state())).toBe(1.05);
+      expect(await field.inputValue()).toBe('1.05');
+      // an AI edit lands while she has the field focused without typing: leaving it keeps that edit
+      await field.focus();
+      await serverOps([{ op: 'clip.update', id: ids.video, set: { volume: 1.5 } }]);
+      await page.waitForTimeout(500);
+      await page.click('[data-testid=viewer-canvas]', { position: { x: 12, y: 12 } });
+      await page.waitForTimeout(500);
+      expect(volume(await state())).toBe(1.5);
+      expect(await field.inputValue()).toBe('1.5');
+      // the same for a text box
+      await page.click(`[data-testid=clip-${ids.text}]`, { position: { x: 10, y: 10 } });
+      const box = page.locator('[data-testid=insp-text]');
+      await box.focus();
+      await serverOps([{ op: 'clip.update', id: ids.text, set: { text: 'Van de AI' } }]);
+      await page.waitForTimeout(500);
+      await box.press('Tab');
+      await page.waitForTimeout(500);
+      expect(text(await state())).toBe('Van de AI');
+      expect(await box.inputValue()).toBe('Van de AI');
+    } finally {
+      await serverOps([{ op: 'clip.update', id: ids.video, set: { volume: 1 } }, { op: 'clip.update', id: ids.text, set: { text: 'Drag me' } }]);
+    }
+  });
+
   it('scales a clip by dragging its corner handle in one undo step', async () => {
     await seek(1);
     await page.click(`[data-testid=clip-${ids.video}]`, { position: { x: 20, y: 10 } });

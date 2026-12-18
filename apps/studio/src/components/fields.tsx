@@ -30,11 +30,15 @@ export function NumberField({ value, onCommit, step = 1, min, max, precision = 2
   const s = useStrings();
   const [text, setText] = useState(fmt(value, precision));
   const focused = useRef(false);
+  /** Set only by typing: a blur commits what she typed, never a stale copy of a value that changed meanwhile. */
+  const dirty = useRef(false);
   useEffect(() => { if (!focused.current) setText(fmt(value, precision)); }, [value, precision]);
   const clamp = (v: number) => Math.min(max ?? Infinity, Math.max(min ?? -Infinity, v));
   const commit = () => {
+    const typed = dirty.current;
+    dirty.current = false;
     const v = Number(text);
-    if (Number.isFinite(v) && Math.abs(v - value) > 1e-9) onCommit(clamp(v));
+    if (typed && Number.isFinite(v) && Math.abs(v - value) > 1e-9) onCommit(clamp(v));
     else setText(fmt(value, precision));
   };
   const scrub = (e: React.PointerEvent) => {
@@ -59,12 +63,16 @@ export function NumberField({ value, onCommit, step = 1, min, max, precision = 2
       <input value={text} inputMode="decimal" data-testid={testId}
         onFocus={() => { focused.current = true; }}
         onBlur={() => { focused.current = false; commit(); }}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => { dirty.current = true; setText(e.target.value); }}
         onKeyDown={(e) => {
           if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
           if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             e.preventDefault();
-            onCommit(clamp(value + (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : 1)));
+            const next = clamp(value + (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : 1));
+            // the field shows the step at once; the value itself comes back with the broadcast
+            dirty.current = false;
+            setText(fmt(next, precision));
+            onCommit(next);
           }
           e.stopPropagation();
         }} />
@@ -80,16 +88,24 @@ function fmt(v: number, p: number) {
 export function TextField({ value, onCommit, multiline, testId, placeholder }: { value: string; onCommit: (v: string) => void; multiline?: boolean; testId?: string; placeholder?: string }) {
   const [text, setText] = useState(value);
   const focused = useRef(false);
+  /** Set only by typing: a blur without typing shows the latest value instead of committing a stale one. */
+  const dirty = useRef(false);
   useEffect(() => { if (!focused.current) setText(value); }, [value]);
   const props = {
     value: text, placeholder, 'data-testid': testId,
     onFocus: () => { focused.current = true; },
-    onBlur: () => { focused.current = false; if (text !== value) onCommit(text); },
-    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setText(e.target.value),
+    onBlur: () => {
+      focused.current = false;
+      const typed = dirty.current;
+      dirty.current = false;
+      if (typed && text !== value) onCommit(text);
+      else setText(value);
+    },
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => { dirty.current = true; setText(e.target.value); },
     onKeyDown: (e: React.KeyboardEvent) => {
       e.stopPropagation();
       if (e.key === 'Enter' && (!multiline || e.metaKey || e.ctrlKey)) (e.target as HTMLElement).blur();
-      if (e.key === 'Escape') { setText(value); (e.target as HTMLElement).blur(); }
+      if (e.key === 'Escape') { dirty.current = false; setText(value); (e.target as HTMLElement).blur(); }
     },
   };
   return multiline ? <textarea rows={3} {...props} /> : <input {...props} />;

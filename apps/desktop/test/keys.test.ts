@@ -148,7 +148,11 @@ describe('the key in the app', () => {
     expect(checked).toEqual([KEY]);
     // the stored key stays, so allowing access later brings it back
     expect(JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')).keys.claude).toBeTruthy();
-    expect(lines.join('\n')).toMatch(/could not be unlocked/);
+    // said once in main.log, however often it is looked at (Settings, each project start)
+    await a.get();
+    a.keysMessage();
+    a.keysMessage();
+    expect(lines.filter((l) => /could not be unlocked/.test(l))).toHaveLength(1);
     expect(JSON.stringify([locked, lines, sent.slice(1)])).not.toContain(KEY);
     denied = false;
     expect(await a.get(true)).toMatchObject({ status: 'ok', keyHint: 'sk-ant-…3f9a' });

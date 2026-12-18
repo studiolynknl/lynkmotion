@@ -66,6 +66,8 @@ export function assistantSettings(o: AssistantSettingsOptions) {
    * on a fresh look (Beginnen, opening Settings), as she may have fixed it at the provider.
    */
   const known = new Map<string, KeyStatus>();
+  /** The stored keys (by provider and encrypted form) whose failure to unlock main.log has already been told. */
+  const lockedLogged = new Set<string>();
 
   /**
    * The provider's key, decrypted; undefined without one; 'locked' when one is stored but this computer
@@ -77,11 +79,16 @@ export function assistantSettings(o: AssistantSettingsOptions) {
     try {
       if (!o.safe.isEncryptionAvailable()) throw new Error('no keychain');
       const key = o.safe.decryptString(Buffer.from(encrypted, 'base64'));
+      lockedLogged.delete(`${id}\n${encrypted}`);
       if (!key) return undefined;
       o.secret?.(key);
       return key;
     } catch {
-      o.log?.(`assistant: the stored ${PROVIDER_NAMES[id]} key could not be unlocked (keychain access denied or unavailable)`);
+      // once per stored key: it is looked at on every Settings visit and project start
+      if (!lockedLogged.has(`${id}\n${encrypted}`)) {
+        lockedLogged.add(`${id}\n${encrypted}`);
+        o.log?.(`assistant: the stored ${PROVIDER_NAMES[id]} key could not be unlocked (keychain access denied or unavailable)`);
+      }
       return 'locked';
     }
   };

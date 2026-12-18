@@ -989,16 +989,22 @@ export class ProjectStore extends EventEmitter {
    */
   private async bringIn(src: string, dest: string, move: boolean) {
     if (move) {
+      let linked = false;
       try {
         await link(src, dest);
-        await rm(src, { force: true });
-        return;
+        linked = true;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw e;
       }
+      if (linked) {
+        // the file is in media/: the move is done. An original still held open (Windows) stays behind; the
+        // callers remove their temporary files themselves
+        await rm(src, { force: true }).catch(() => undefined);
+        return;
+      }
     }
     await copyFile(src, dest, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
-    if (move) await rm(src, { force: true });
+    if (move) await rm(src, { force: true }).catch(() => undefined);
   }
 
   /**

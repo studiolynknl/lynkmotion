@@ -2,7 +2,7 @@
  * The store and the disk it shares: a save that fails, files other processes write, the project lock,
  * import names, leftover temporary files, and the background work only long-lived openers start.
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -184,6 +184,35 @@ describe('two imports of files with the same name', () => {
       await s.close();
     });
   }
+});
+
+it('a moved import whose source cannot be removed ends with one file in media/', async () => {
+  const dir = tempDir();
+  const s = await ProjectStore.init(join(dir, 'p'), { name: 'Vast' });
+  const src = join(dir, 'upload.mp4');
+  copyFileSync(testMedia().talk, src);
+  // the source is held open (Windows: a scanner): removing it fails once
+  const { rm } = fsp;
+  let refused = 0;
+  fsp.rm = (async (path: string, ...rest: unknown[]) => {
+    if (String(path) === src && refused++ === 0) throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${src}'`), { code: 'EBUSY' });
+    return (rm as (...x: unknown[]) => Promise<void>)(path, ...rest);
+  }) as typeof fsp.rm;
+  syncBuiltinESMExports();
+  let asset;
+  try {
+    asset = await Promise.race([
+      s.importMedia(src, { analyze: false, move: true }),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the import did not end')), 5000)),
+    ]);
+  } finally {
+    fsp.rm = rm;
+    syncBuiltinESMExports();
+  }
+  expect(refused).toBe(1);
+  expect(asset.path).toBe('media/upload.mp4');
+  expect(readdirSync(s.paths.media)).toEqual(['upload.mp4']);
+  await s.close();
 });
 
 describe('the project lock', () => {

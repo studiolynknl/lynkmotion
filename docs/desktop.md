@@ -26,13 +26,13 @@ Settings, recent projects, logs and downloaded whisper models live in `~/Library
 
 ## Updates
 
-On every start the app checks the GitHub releases of this repository. When a newer version exists it downloads it in the background and installs it when you close the app; a dialog offers to restart straight away. **Help → Check for updates** does the same check on demand and tells you the result.
+On every start the app checks the GitHub releases of this repository. When a newer version exists it downloads it in the background. On Windows the app is not code-signed, so nothing is installed without asking: a dialog offers **Nu installeren** (**Install now**), and **Later** keeps the current version, also when you close the app. A signed Mac app installs the update when you close it; its dialog offers to restart straight away. **Help → Check for updates** does the same check on demand and tells you the result.
 
 Only published releases count. Drafts and pre-releases are invisible to the updater.
 
 Switch off **Automatisch bijwerken** (**Update automatically**) in **Instellingen** (**Settings**), tab **Algemeen** (**General**), to skip the check on start; **Help → Check for updates** still works. The setting holds for every project.
 
-On macOS this needs a signed app: macOS only installs an update signed by the same developer. A Mac build without a Developer ID (see [Signing the Mac app](#signing-the-mac-app)) still checks on start, but offers to open the releases page instead of downloading. Install the new version by replacing the app in **Applications**; your settings and projects stay.
+On macOS this needs a signed app: macOS only installs an update signed by the same developer. A Mac build without a Developer ID (see [Signing the Mac app](#signing-the-mac-app)) still checks on start, but offers to open the releases page instead of downloading. It says so once per version; **Help → Check for updates** says it again. Install the new version by replacing the app in **Applications**; your settings and projects stay.
 
 ## Settings
 

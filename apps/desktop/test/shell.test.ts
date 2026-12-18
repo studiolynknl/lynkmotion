@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ProjectStore } from '@lynkmotion/engine';
 import { chromiumUnder, faceVideo, running, tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { importPaths, startServerProcess, type Fork } from '../src/server-host.ts';
-import { addRecent, existingProjects, loadSettings, removeRecent, setAutoUpdate, setCompatibleDisplay, setSettingsLog, setStudioPrefs } from '../src/settings.ts';
+import { addRecent, existingProjects, loadSettings, removeRecent, setAnnounced, setAutoUpdate, setCompatibleDisplay, setSettingsLog, setStudioPrefs } from '../src/settings.ts';
 import { installedAt, lynkCommand, resolveResources, testHook, toolEnv, userDataDir } from '../src/paths.ts';
 import { editMenu, platformMenu } from '../src/menu.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent } from '../src/updates.ts';
@@ -69,6 +69,11 @@ describe('recent projects', () => {
     // a setter saves only what it changes: a field it does not know stays as it was
     expect(raw.later).toEqual({ kept: true });
     expect(raw).toMatchObject({ autoUpdate: false, compatibleDisplay: true, prefs: { lang: 'en' } });
+    // the version the unsigned Mac build announced last
+    expect(loadSettings(data).announced).toBeUndefined();
+    setAnnounced(data, '0.4.0');
+    expect(loadSettings(data).announced).toBe('0.4.0');
+    expect(loadSettings(data).recent).toEqual([here, unplugged]);
   });
 });
 
@@ -242,17 +247,52 @@ describe('updates', () => {
     expect(updater.checks).toBe(0);
   });
 
-  it('checks on start, downloads in the background and reports progress', async () => {
+  it('checks on start, downloads in the background and reports progress (a signed Mac installs on quit)', async () => {
     const updater = new FakeUpdater();
     const events: UpdateEvent[] = [];
-    startUpdates({ updater, isPackaged: true, notify: (e) => events.push(e) });
+    startUpdates({ updater, isPackaged: true, platform: 'darwin', notify: (e) => events.push(e) });
     await new Promise((r) => setImmediate(r));
     expect(updater.checks).toBe(1);
     expect(updater.autoDownload).toBe(true);
     expect(updater.autoInstallOnAppQuit).toBe(true);
     updater.emit('update-available', { version: '0.3.0' });
     updater.emit('update-downloaded', { version: '0.3.0' });
-    expect(events).toEqual([{ type: 'available', version: '0.3.0' }, { type: 'ready', version: '0.3.0' }]);
+    expect(events).toEqual([{ type: 'available', version: '0.3.0' }, { type: 'ready', version: '0.3.0', installOnQuit: true }]);
+  });
+
+  it('on Windows (unsigned), downloads in the background but installs only when she asks, never on quit', async () => {
+    // as electron-updater does: a download adds a quit handler (when autoInstallOnAppQuit is on), and at
+    // quit the handler installs only if autoInstallOnAppQuit is still on
+    class QuittingUpdater extends FakeUpdater {
+      private onQuit: (() => boolean) | null = null;
+      constructor() {
+        super();
+        this.on('update-downloaded', () => { if (this.autoInstallOnAppQuit) this.onQuit = () => this.autoInstallOnAppQuit; });
+      }
+      quit() { return this.onQuit?.() ?? false; }
+    }
+    for (const platform of ['win32', 'linux'] as const) {
+      const updater = new QuittingUpdater();
+      const events: UpdateEvent[] = [];
+      const u = startUpdates({ updater, isPackaged: true, platform, notify: (e) => events.push(e), enabled: () => true });
+      await new Promise((r) => setImmediate(r));
+      // automatic updates on: checked and downloaded in the background
+      expect(updater.checks).toBe(1);
+      expect(updater.autoDownload).toBe(true);
+      expect(updater.autoInstallOnAppQuit).toBe(false);
+      u.setEnabled(true);
+      await u.check({ manual: true });
+      expect(updater.autoInstallOnAppQuit).toBe(false);
+      updater.emit('update-downloaded', { version: '0.4.0' });
+      // main asks: Nu installeren or Later; Later installs nothing when she quits
+      expect(events.at(-1)).toEqual({ type: 'ready', version: '0.4.0', installOnQuit: false });
+      expect(updater.quit()).toBe(false);
+    }
+    // switched off: no check on start, so nothing downloads in the background
+    const off = new FakeUpdater();
+    startUpdates({ updater: off, isPackaged: true, platform: 'win32', notify: () => {}, enabled: () => false });
+    await new Promise((r) => setImmediate(r));
+    expect(off.checks).toBe(0);
   });
 
   it('only announces a new version when the build cannot install updates itself (unsigned macOS)', async () => {
@@ -279,40 +319,40 @@ describe('updates', () => {
     expect(events).toEqual([{ type: 'download', version: '0.3.0' }]);
   });
 
-  it('does not install an update on quit that was downloaded before auto-update was switched off', async () => {
-    // as electron-updater does: a download adds a quit handler (when autoInstallOnAppQuit is on), and at
-    // quit the handler installs only if autoInstallOnAppQuit is still on
-    class QuittingUpdater extends FakeUpdater {
-      private onQuit: (() => boolean) | null = null;
-      constructor() {
-        super();
-        this.on('update-downloaded', () => { if (this.autoInstallOnAppQuit) this.onQuit = () => this.autoInstallOnAppQuit; });
-      }
-      quit() { return this.onQuit?.() ?? false; }
-    }
-    let on = true;
-    const updater = new QuittingUpdater();
-    const u = startUpdates({ updater, isPackaged: true, notify: () => {}, enabled: () => on });
-    await new Promise((r) => setImmediate(r));
-    updater.emit('update-available', { version: '0.4.0' });
-    updater.emit('update-downloaded', { version: '0.4.0' });
-    // she switches automatic updates off in Instellingen (main tells the updater)
-    on = false;
-    u.setEnabled(false);
-    expect(updater.quit()).toBe(false);
-    // switched on again: the downloaded update is installed on quit after all
-    on = true;
-    u.setEnabled(true);
-    expect(updater.quit()).toBe(true);
-
-    // while switched off, an update she asks for herself (Help › Check for updates) is installed on quit
-    const asked = new QuittingUpdater();
-    const v = startUpdates({ updater: asked, isPackaged: true, notify: () => {}, enabled: () => false });
+  it('on a signed Mac, an update she asks for while automatic updates are off is installed on quit', async () => {
+    const asked = new FakeUpdater();
+    const v = startUpdates({ updater: asked, isPackaged: true, platform: 'darwin', notify: () => {}, enabled: () => false });
     await new Promise((r) => setImmediate(r));
     expect(asked.autoInstallOnAppQuit).toBe(false);
     await v.check({ manual: true });
-    asked.emit('update-downloaded', { version: '0.4.0' });
-    expect(asked.quit()).toBe(true);
+    expect(asked.autoInstallOnAppQuit).toBe(true);
+  });
+
+  it('announces a version once on an unsigned Mac, and again only when she checks herself', async () => {
+    let last: string | undefined;
+    const announced = { last: () => last, remember: (v: string) => { last = v; } };
+    const start = async () => {
+      const updater = new FakeUpdater();
+      const events: UpdateEvent[] = [];
+      const u = startUpdates({ updater, isPackaged: true, platform: 'darwin', autoInstall: false, announced, notify: (e) => events.push(e) });
+      await new Promise((r) => setImmediate(r));
+      updater.emit('update-available', { version: '0.4.0' });
+      return { updater, events, u };
+    };
+    expect((await start()).events).toEqual([{ type: 'download', version: '0.4.0' }]);
+    expect(last).toBe('0.4.0');
+    // the next launches: the same version is not announced again
+    expect((await start()).events).toEqual([]);
+    // Help › Check for updates still says so
+    const asked = await start();
+    await asked.u.check({ manual: true });
+    asked.updater.emit('update-available', { version: '0.4.0' });
+    expect(asked.events).toEqual([{ type: 'download', version: '0.4.0' }]);
+    // a newer version is announced once more
+    const next = await start();
+    next.updater.emit('update-available', { version: '0.5.0' });
+    expect(next.events).toEqual([{ type: 'download', version: '0.5.0' }]);
+    expect(last).toBe('0.5.0');
   });
 
   it('on macOS, keeps an update from Squirrel.Mac while switched off and says so when Squirrel already has one', async () => {

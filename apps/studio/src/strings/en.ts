@@ -351,6 +351,18 @@ export const en = {
     serverStopped: 'The project closed unexpectedly. Your changes are saved; open the project again to carry on.',
     toolMissing: (file: string) => `Lynk Motion is incomplete: ${file} is missing. Download the app again and move it to Applications.`,
   },
+  /** The desktop app's own dialogs (main process). */
+  desktop: {
+    later: 'Later',
+    updateReady: (version: string) => `Lynk Motion ${version} is ready`,
+    updateReadyDetail: 'Install the new version now. Lynk Motion closes and starts again; your work is saved.',
+    installNow: 'Install now',
+    updateReadyOnQuit: 'It is installed when you close the app. Restart now to use it straight away.',
+    restartNow: 'Restart now',
+    updateAvailable: (version: string) => `Lynk Motion ${version} is available`,
+    updateAvailableDetail: 'Download it from the releases page and replace the app in your Applications folder.',
+    download: 'Download',
+  },
 };
 
 export type Strings = typeof en;

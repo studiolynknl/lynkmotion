@@ -25,6 +25,8 @@ export interface Settings {
   assistant: { provider: ProviderId };
   /** The provider keys, each encrypted with safeStorage and stored as base64 (see keys.ts). Never the key itself. */
   keys: Partial<Record<ProviderId, string>>;
+  /** The new version the unsigned Mac build announced last: announced once per version (see updates.ts). */
+  announced?: string;
 }
 
 /** Only known keys with known values: from the page, or from a hand-edited file. */
@@ -87,6 +89,7 @@ function parse(raw: Record<string, unknown>): Settings {
     prefs: cleanPrefs(raw.prefs),
     assistant: { provider: isProviderId(provider) ? provider : 'claude' },
     keys: cleanKeys(raw.keys),
+    ...(typeof raw.announced === 'string' ? { announced: raw.announced } : {}),
   };
 }
 
@@ -149,6 +152,10 @@ export function setCompatibleDisplay(dataDir: string, on: boolean): Settings {
 /** Change some of the studio's settings; unknown keys and values are dropped. */
 export function setStudioPrefs(dataDir: string, partial: unknown): Settings {
   return change(dataDir, (raw) => { raw.prefs = { ...cleanPrefs(raw.prefs), ...cleanPrefs(partial) }; });
+}
+
+export function setAnnounced(dataDir: string, version: string): Settings {
+  return change(dataDir, (raw) => { raw.announced = version; });
 }
 
 export function setAssistantProvider(dataDir: string, provider: ProviderId): Settings {

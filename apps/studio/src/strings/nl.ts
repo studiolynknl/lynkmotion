@@ -349,4 +349,16 @@ export const nl: Strings = {
     serverStopped: 'Het project is onverwacht gesloten. Je wijzigingen zijn bewaard; open het project opnieuw om verder te gaan.',
     toolMissing: (file: string) => `Lynk Motion is niet compleet: ${file} ontbreekt. Download de app opnieuw en zet hem in Programma's.`,
   },
+  /** The desktop app's own dialogs (main process). */
+  desktop: {
+    later: 'Later',
+    updateReady: (version: string) => `Lynk Motion ${version} staat klaar`,
+    updateReadyDetail: 'Installeer de nieuwe versie nu. Lynk Motion sluit en start opnieuw; je werk is bewaard.',
+    installNow: 'Nu installeren',
+    updateReadyOnQuit: 'Hij wordt geïnstalleerd als je de app sluit. Herstart nu om hem meteen te gebruiken.',
+    restartNow: 'Nu herstarten',
+    updateAvailable: (version: string) => `Lynk Motion ${version} is beschikbaar`,
+    updateAvailableDetail: "Download hem van de releasepagina en vervang de app in je map Programma's.",
+    download: 'Downloaden',
+  },
 };

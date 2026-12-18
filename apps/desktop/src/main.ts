@@ -14,12 +14,12 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, safe
 import { editMenu, platformMenu } from './menu.ts';
 import { applyToolEnv, lynkCommand, MissingToolError, resolveResources, testHook } from './paths.ts';
 import { agentConfigFor, insideFolder } from './agent.ts';
-import { addRecent, existingProjects, loadSettings, removeRecent, setAutoUpdate, setCompatibleDisplay, setSettingsLog, setStudioPrefs } from './settings.ts';
+import { addRecent, existingProjects, loadSettings, removeRecent, setAnnounced, setAutoUpdate, setCompatibleDisplay, setSettingsLog, setStudioPrefs } from './settings.ts';
 import { displaySwitches } from './display.ts';
 import { aiAppRequest, openAiApp } from './ai-apps.ts';
 import { windowOptions } from './window.ts';
 import { TEST_FLAG } from './bridge.ts';
-import { projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
+import { desktopStrings, projectNames, recentCards, startStrings, thumbnails, welcomeLang, welcomeStrings } from './welcome.ts';
 import { loadAutoUpdater, startUpdates, type UpdateEvent, type Updater } from './updates.ts';
 import { importPaths, startServerProcess, type ServerProcess } from './server-host.ts';
 import { assistantSettings, checkKey, mayUseAssistant } from './keys.ts';
@@ -291,12 +291,14 @@ let updates: ReturnType<typeof startUpdates> | null = null;
 async function onUpdate(e: UpdateEvent) {
   log(`update: ${JSON.stringify(e)}`);
   if (!win) return;
+  const t = desktopStrings(lang());
   if (e.type === 'ready') {
+    // unsigned (Windows): installed only when she says so here; a signed Mac also installs it on quit
     const r = await dialog.showMessageBox(win, {
       type: 'info',
-      message: `Lynk Motion ${e.version} is ready`,
-      detail: 'It is installed when you close the app. Restart now to use it straight away.',
-      buttons: ['Restart now', 'Later'],
+      message: t.updateReady(e.version),
+      detail: e.installOnQuit ? t.updateReadyOnQuit : t.updateReadyDetail,
+      buttons: [e.installOnQuit ? t.restartNow : t.installNow, t.later],
       defaultId: 0,
       cancelId: 1,
     });
@@ -308,9 +310,9 @@ async function onUpdate(e: UpdateEvent) {
   } else if (e.type === 'download') {
     const r = await dialog.showMessageBox(win, {
       type: 'info',
-      message: `Lynk Motion ${e.version} is available`,
-      detail: 'Download it from the releases page and replace the app in your Applications folder.',
-      buttons: ['Download', 'Later'],
+      message: t.updateAvailable(e.version),
+      detail: t.updateAvailableDetail,
+      buttons: [t.download, t.later],
       defaultId: 0,
       cancelId: 1,
     });
@@ -451,8 +453,9 @@ function registerIpc() {
   ipcMain.handle('lynk:set-auto-update', (e, on: unknown) => {
     if (!trusted(e) || typeof on !== 'boolean') return null;
     const s = setAutoUpdate(userData, on);
-    // an update downloaded before she switched it off is not installed on quit (and is again once on),
-    // except on macOS once Squirrel.Mac has it: then she is told it is still installed when she quits
+    // a signed Mac: an update downloaded before she switched it off is not installed on quit (and is again
+    // once on), except once Squirrel.Mac has it: then she is told it is still installed when she quits.
+    // Elsewhere nothing is installed on quit at all; the switch decides the check and the download.
     const r = updates?.setEnabled(on);
     if (r?.installsOnQuit && win) {
       void dialog.showMessageBox(win, {
@@ -611,6 +614,17 @@ if (!app.requestSingleInstanceLock()) {
           autoInstall: autoUpdates(),
           notify: (e) => void onUpdate(e),
           enabled: () => loadSettings(userData).autoUpdate,
+          // the unsigned Mac build announces a version once, not at every launch
+          announced: {
+            last: () => loadSettings(userData).announced,
+            remember: (v) => {
+              try {
+                setAnnounced(userData, v);
+              } catch (err) {
+                log(`could not note the announced version: ${(err as Error).message}`);
+              }
+            },
+          },
         });
       } catch (e) {
         log(`updates unavailable: ${(e as Error).stack ?? e}`);

@@ -22,6 +22,11 @@ export function startStrings(lang: WelcomeLang) {
   return (lang === 'en' ? en : nl).start;
 }
 
+/** The desktop app's own dialogs (updates, moving the app), in her language. */
+export function desktopStrings(lang: WelcomeLang) {
+  return (lang === 'en' ? en : nl).desktop;
+}
+
 /** The page's own copy: plain strings, since they travel over IPC. Texts per project come with the cards. */
 export function welcomeStrings(lang: WelcomeLang) {
   const t = lang === 'en' ? en : nl;

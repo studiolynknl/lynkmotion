@@ -223,6 +223,12 @@ export class ProjectStore extends EventEmitter {
   /** Revision of project.json as this store last wrote or read it, and the file's signature then. */
   private lastWrittenRevision = -1;
   private projectSig: FileSig | null = null;
+  /**
+   * The transcript and analysis files as this store last read them, by path: their signature and media
+   * id. reloadFromDisk reads only the files whose signature changed, so a store that does not watch the
+   * folder (`lynk mcp`) still sees what another process wrote there.
+   */
+  private sideFiles = new Map<string, { sig: FileSig; mediaId: string }>();
   /** undo.json as this store last wrote or read it: another signature means another process wrote it. */
   private undoSig: FileSig | null = null;
   /** Steps whose file this store wrote or read. */
@@ -329,13 +335,17 @@ export class ProjectStore extends EventEmitter {
     this.lastWrittenRevision = this.project.revision;
     this.transcripts = {};
     this.analysis = {};
+    this.sideFiles.clear();
     for (const [dir, target, schema] of [[this.paths.transcripts, this.transcripts, TranscriptSchema], [this.paths.analysisDir, this.analysis, AnalysisSchema]] as const) {
       if (!existsSync(dir)) continue;
       for (const f of await readdir(dir)) {
         if (!f.endsWith('.json')) continue;
         try {
-          const v = (schema as typeof TranscriptSchema).parse(JSON.parse(await readFile(join(dir, f), 'utf8')));
+          const path = join(dir, f);
+          const sig = await fileSig(path);
+          const v = (schema as typeof TranscriptSchema).parse(JSON.parse(await readFile(path, 'utf8')));
           (target as Record<string, unknown>)[v.mediaId] = v;
+          if (sig) this.sideFiles.set(path, { sig, mediaId: v.mediaId });
         } catch (e) {
           console.warn(`[lynk] skipping invalid ${f}: ${(e as Error).message}`);
         }
@@ -403,7 +413,7 @@ export class ProjectStore extends EventEmitter {
       return false;
     }
     const disk = read.project;
-    if (disk.revision === this.project.revision && JSON.stringify(disk) === JSON.stringify(this.project)) return false;
+    if (disk.revision === this.project.revision && JSON.stringify(disk) === JSON.stringify(this.project)) return this.reloadSideFiles();
     // the writer of these very bytes: the file is not read a second time, so a newer write by someone
     // else cannot be loaded under this writer's name
     const source = await this.writerOf(read.text);
@@ -422,6 +432,66 @@ export class ProjectStore extends EventEmitter {
     }
     this.emitChange('reload', source, []);
     return true;
+  }
+
+  /**
+   * Take the transcripts and analyses another process wrote, changed or removed since this store last
+   * read them (loadAll reloads them all when project.json changes). A file this store wrote itself holds
+   * the text it has, and changes nothing. Returns true when something changed.
+   */
+  private async reloadSideFiles(): Promise<boolean> {
+    const transcriptsChanged: string[] = [];
+    const analysed: string[] = [];
+    for (const kind of ['transcript', 'analysis'] as const) {
+      const dir = kind === 'transcript' ? this.paths.transcripts : this.paths.analysisDir;
+      let names: string[] = [];
+      try {
+        names = await readdir(dir);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') continue;
+      }
+      const present = new Set<string>();
+      for (const f of names) {
+        if (!f.endsWith('.json')) continue;
+        const path = join(dir, f);
+        present.add(path);
+        const sig = await fileSig(path);
+        if (!sig || sameSig(sig, this.sideFiles.get(path)?.sig ?? null)) continue;
+        let text: string;
+        let value: Transcript | Analysis;
+        try {
+          text = await readFile(path, 'utf8');
+          value = (kind === 'transcript' ? TranscriptSchema : AnalysisSchema).parse(JSON.parse(text));
+        } catch {
+          continue; // half-written or not ours: looked at again next time
+        }
+        const id = value.mediaId;
+        this.sideFiles.set(path, { sig, mediaId: id });
+        if (kind === 'transcript') {
+          const held = this.transcripts[id];
+          if (held && (transcriptText(held) === text || JSON.stringify(held) === JSON.stringify(value))) continue;
+          this.transcripts = { ...this.transcripts, [id]: value as Transcript };
+          transcriptsChanged.push(id);
+        } else {
+          const held = this.analysis[id];
+          if (held && (JSON.stringify(held, null, 2) === text || JSON.stringify(held) === JSON.stringify(value))) continue;
+          this.analysis[id] = value as Analysis;
+          analysed.push(id);
+        }
+      }
+      // a transcript removed elsewhere (an undo of its first edit) is gone here too; nothing removes analyses
+      for (const [path, { mediaId }] of this.sideFiles) {
+        if (dirname(path) !== dir || present.has(path)) continue;
+        this.sideFiles.delete(path);
+        if (kind !== 'transcript' || !this.transcripts[mediaId]) continue;
+        const { [mediaId]: _gone, ...rest } = this.transcripts;
+        this.transcripts = rest;
+        transcriptsChanged.push(mediaId);
+      }
+    }
+    if (transcriptsChanged.length) this.emitChange('reload', 'disk', transcriptsChanged);
+    for (const id of analysed) this.emit('analysis', { mediaId: id, status: 'done' });
+    return transcriptsChanged.length > 0 || analysed.length > 0;
   }
 
   private get stepsDir() { return join(this.paths.cache, 'undo'); }
@@ -539,8 +609,12 @@ export class ProjectStore extends EventEmitter {
     this.mark('project');
     for (const id of changedTranscripts) {
       const t = this.transcripts[id];
-      if (t) await writeAtomic(this.paths.transcript(id), transcriptText(t));
-      else await rm(this.paths.transcript(id), { force: true });
+      const path = this.paths.transcript(id);
+      if (t) this.sideFiles.set(path, { sig: await writeAtomic(path, transcriptText(t)), mediaId: id });
+      else {
+        await rm(path, { force: true });
+        this.sideFiles.delete(path);
+      }
     }
     this.mark('transcripts');
   }
@@ -1190,7 +1264,8 @@ export class ProjectStore extends EventEmitter {
     const t = TranscriptSchema.parse({ ...transcript, mediaId });
     await this.serial(async () => {
       await mkdir(this.paths.transcripts, { recursive: true });
-      await writeAtomic(this.paths.transcript(mediaId), transcriptText(t));
+      const path = this.paths.transcript(mediaId);
+      this.sideFiles.set(path, { sig: await writeAtomic(path, transcriptText(t)), mediaId });
       this.transcripts[mediaId] = t;
       this.emitChange('ops', source, [mediaId]);
     });

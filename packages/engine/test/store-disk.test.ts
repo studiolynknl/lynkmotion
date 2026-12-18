@@ -77,3 +77,66 @@ describe('an edit whose save fails', () => {
     await s.close();
   });
 });
+
+describe('transcripts and analysis another process writes', () => {
+  const analysisOf = (mediaId: string, loudness: number) => ({
+    format: 'lynkmotion.analysis', version: 1, mediaId, probe: { duration: 1, hasAudio: true }, silences: [], scenes: [], loudness: { integrated: loudness },
+  });
+
+  it('are picked up by reloadFromDisk, also when project.json did not change', async () => {
+    const dir = tempDir();
+    const mcp = await ProjectStore.init(dir, { name: 'Twee' });
+    const studio = await ProjectStore.open(dir);
+    const changes: { transcriptsChanged: string[] }[] = [];
+    const analysed: unknown[] = [];
+    mcp.on('change', (e) => changes.push(e));
+    mcp.on('analysis', (e) => analysed.push(e));
+
+    await studio.saveTranscript('m_talk', words('m_talk', 'hallo'));
+    expect(await mcp.reloadFromDisk()).toBe(true);
+    expect(mcp.transcripts.m_talk.words[0].text).toBe('hallo');
+    expect(changes.at(-1)?.transcriptsChanged).toEqual(['m_talk']);
+    // nothing new: nothing to tell
+    expect(await mcp.reloadFromDisk()).toBe(false);
+
+    // a newer transcript replaces the one held, so an edit here does not write the old words back
+    await studio.saveTranscript('m_talk', words('m_talk', 'goedemorgen'));
+    expect(await mcp.reloadFromDisk()).toBe(true);
+    expect(mcp.transcripts.m_talk.words[0].text).toBe('goedemorgen');
+
+    mkdirSync(studio.paths.analysisDir, { recursive: true });
+    writeFileSync(studio.paths.analysis('m_talk'), JSON.stringify(analysisOf('m_talk', -16), null, 2));
+    expect(await mcp.reloadFromDisk()).toBe(true);
+    expect(mcp.analysis.m_talk.loudness?.integrated).toBe(-16);
+    expect(analysed).toEqual([{ mediaId: 'm_talk', status: 'done' }]);
+
+    // a transcript removed elsewhere is gone here too
+    rmSync(studio.paths.transcript('m_talk'));
+    expect(await mcp.reloadFromDisk()).toBe(true);
+    expect(mcp.transcripts.m_talk).toBeUndefined();
+    expect(await mcp.reloadFromDisk()).toBe(false);
+    await mcp.close();
+    await studio.close();
+  });
+
+  it('are not taken for news when this store wrote them', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Zelf' });
+    await s.saveTranscript('m_talk', words('m_talk', 'hallo'));
+    const changes: unknown[] = [];
+    s.on('change', (e) => changes.push(e));
+    expect(await s.reloadFromDisk()).toBe(false);
+    expect(changes).toEqual([]);
+    await s.close();
+  });
+
+  it('include the removal of a transcript this store saved', async () => {
+    const dir = tempDir();
+    const mcp = await ProjectStore.init(dir, { name: 'Weg' });
+    await mcp.saveTranscript('m_talk', words('m_talk', 'hallo'));
+    rmSync(mcp.paths.transcript('m_talk'));
+    expect(await mcp.reloadFromDisk()).toBe(true);
+    expect(mcp.transcripts.m_talk).toBeUndefined();
+    await mcp.close();
+  });
+});

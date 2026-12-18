@@ -136,5 +136,5 @@ describe('ffmpegAac with the FFmpeg on PATH', () => {
     } finally {
       aacStallLimit.reports = limit;
     }
-  });
+  }, 60_000); // a stall of about 2 s and a retry with the fast coder: seconds; a stall that is never stopped fails here
 });

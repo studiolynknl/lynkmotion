@@ -1430,14 +1430,15 @@ describe('Stiltes weghalen (e2e)', () => {
     await sd?.srv.close();
   });
 
-  it('says in Dutch which clip kept a silence and which was cut as music, by their names', async () => {
+  it('says in Dutch which clip kept a silence, by its name, and not that music was cut', async () => {
     await sd.page.click('[data-testid=remove-silences]');
     const toast = sd.page.locator('[data-testid=error-toast]');
     await toast.waitFor();
     const text = await toast.innerText();
     expect(text).toContain('Stiltes weghalen');
     expect(text).toContain('Niet overal geknipt: onder rotated.mp4 klinkt nog geluid.');
-    expect(text).toContain('Telt als muziek (niet uitgeschreven): music.m4a.');
+    // the music that was cut is for agents (the op warning), not a toast she cannot act on
+    expect(text).not.toContain('muziek');
     // no English core sentence and no clip ids
     expect(text).not.toContain('has sound there');
     expect(text).not.toContain('c_');

@@ -29,13 +29,10 @@ describe('silenceNotice: the Stiltes weghalen toast in her language, from the st
     expect(silenceNotice(report, project, nl, 'nl')).toBe('Niet overal geknipt: het geluid van Inspreektekst.wav is nog niet geanalyseerd.');
   });
 
-  it('names an untranscribed clip that was cut as music, and says how to undo it', () => {
-    const report = { blocked: [], music: [{ clipId: 'c_vo', mediaId: 'm_vo' }] };
-    const text = silenceNotice(report, project, nl, 'nl')!;
-    expect(text).toMatch(/^Telt als muziek \(niet uitgeschreven\): Inspreektekst\.wav\./);
-    expect(text).toContain('Ongedaan maken');
-    expect(text).not.toMatch(/[A-Za-z]+ (has|counts|sound there)/);
-    expect(silenceNotice(report, project, en, 'en')).toMatch(/^Counts as music \(not transcribed\): Inspreektekst\.wav\./);
+  it('leaves clips cut as music to the agents: background music would toast on every cut', () => {
+    expect(silenceNotice({ blocked: [], music: [{ clipId: 'c_vo', mediaId: 'm_vo' }] }, project, nl, 'nl')).toBeNull();
+    const both = { blocked: [{ clipId: 'c_b', mediaId: 'm_b', reason: 'has sound there' as const }], music: [{ clipId: 'c_vo', mediaId: 'm_vo' }] };
+    expect(silenceNotice(both, project, nl, 'nl')).toBe('Niet overal geknipt: onder Strand.mp4 klinkt nog geluid.');
   });
 
   it('says nothing when nothing was kept or cut as music', () => {

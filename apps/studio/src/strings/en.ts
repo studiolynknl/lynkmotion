@@ -136,7 +136,6 @@ export const en = {
     silencesNotice: {
       sound: (names: string) => `Not cut everywhere: there is still sound under ${names}.`,
       notAnalysed: (names: string) => `Not cut everywhere: the sound of ${names} has not been analysed yet.`,
-      music: (names: string) => `Counts as music (not transcribed): ${names}. Is it speech? Choose Transcribe first, then remove silences again. Undo brings it back.`,
     },
     addTrack: 'Add track', mute: 'Mute', hide: 'Hide', lock: 'Lock', empty: 'Drag media here or use “Add to timeline”.',
   },

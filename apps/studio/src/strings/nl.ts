@@ -134,7 +134,6 @@ export const nl: Strings = {
     silencesNotice: {
       sound: (names: string) => `Niet overal geknipt: onder ${names} klinkt nog geluid.`,
       notAnalysed: (names: string) => `Niet overal geknipt: het geluid van ${names} is nog niet geanalyseerd.`,
-      music: (names: string) => `Telt als muziek (niet uitgeschreven): ${names}. Is het spraak? Kies dan eerst Uitschrijven en haal de stiltes opnieuw weg. Ongedaan maken zet het terug.`,
     },
     addTrack: 'Spoor toevoegen', mute: 'Dempen', hide: 'Verbergen', lock: 'Vergrendelen', empty: 'Sleep media hierheen of kies “Op de tijdlijn zetten”.',
   },

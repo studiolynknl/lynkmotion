@@ -7,6 +7,7 @@ import type { Page } from 'playwright-core';
 import { cleanEvalError, closeRenderPage, renderPages, withRenderSession } from '../browser.ts';
 import { encoderFor, ffmpeg, ffmpegAac, FFMPEG, parseFfmpegTime, type H264Encoder } from '../ffmpeg.ts';
 import { renameRetry } from '../fs-retry.ts';
+import { killTree } from '../process-tree.ts';
 import type { RenderRoutes } from '../http/render-routes.ts';
 import type { ProjectStore } from '../store.ts';
 import { loudnormFilter, measureForLoudnorm, mixAudio } from './audio.ts';
@@ -129,7 +130,7 @@ class FrameEncoder {
   kill() {
     if (this.exited) return;
     this.killed = true;
-    this.proc.kill('SIGKILL');
+    killTree(this.proc);
   }
 }
 

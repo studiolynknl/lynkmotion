@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { killTree } from './process-tree.ts';
 
 export const FFMPEG = process.env.LYNK_FFMPEG || 'ffmpeg';
 export const FFPROBE = process.env.LYNK_FFPROBE || 'ffprobe';
@@ -8,7 +9,8 @@ export interface RunResult { code: number; stdout: Buffer; stderr: string }
 /**
  * Run a binary, collecting stdout (binary) and stderr (text), and passing each on as it comes to
  * `onStdout` and `onStderr`. Rejects on spawn failure, and when `signal` aborts: the process is
- * killed and the promise rejects once it has exited, so a caller that awaits it knows the process is gone.
+ * killed with every process it started (see killTree) and the promise rejects once it has exited, so a
+ * caller that awaits it knows the process is gone.
  */
 export function run(bin: string, args: string[], opts: { input?: Buffer; onStdout?: (chunk: Buffer) => void; onStderr?: (chunk: string) => void; signal?: AbortSignal } = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
@@ -17,7 +19,7 @@ export function run(bin: string, args: string[], opts: { input?: Buffer; onStdou
     let aborted: Error | null = null;
     const onAbort = () => {
       aborted = abortError(opts.signal!);
-      child.kill('SIGKILL');
+      killTree(child);
     };
     opts.signal?.addEventListener('abort', onAbort, { once: true });
     const out: Buffer[] = [];

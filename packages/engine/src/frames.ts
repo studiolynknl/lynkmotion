@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { MediaAsset } from '@lynkmotion/core';
 import { FFMPEG } from './ffmpeg.ts';
+import { killTree } from './process-tree.ts';
 
 /** Decoders started in this process (tests count them). */
 export const decoderStats = { started: 0 };
@@ -125,7 +126,7 @@ class DecoderSession {
   }
 
   close() {
-    this.proc.kill('SIGKILL');
+    killTree(this.proc);
   }
 }
 

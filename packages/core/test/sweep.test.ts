@@ -128,7 +128,7 @@ describe('timeline.removeWords on sub-frame words (core-6)', () => {
   it('warns when a requested word produced no cut', () => {
     const p = ok(T(), [{ op: 'timeline.removeWords', wordIds: ['u'] }], { transcripts: tr([{ id: 'u', start: 0.5, end: 0.5 }]) });
     expect(p.project.tracks[0].clips.map((c) => c.duration)).toEqual([5, 5]);
-    expect(p.warnings.join(' ')).toMatch(/u/);
+    expect(p.warnings.join(' ')).toContain('for u:');
   });
 });
 

@@ -719,7 +719,7 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
       // floor/ceil to the frame grid: a word shorter than a frame still cuts a frame
       const a = Math.max(0, Math.floor((first.start - op.padding) * st.fps + 1e-6) / st.fps);
       const b = Math.max(0, Math.ceil((last.end + op.padding) * st.fps - 1e-6) / st.fps);
-      if (b - a <= EPS) st.warnings.push(`Nothing was cut for ${words.slice(runStart, k).map((w) => w.id).join(', ')}: the word has no duration.`);
+      if (b - a <= EPS) st.warnings.push(`Nothing was cut for ${words.slice(runStart, idx[k - 1] + 1).map((w) => w.id).join(', ')}: the word has no duration.`);
       ranges.push([a, b]);
       runStart = idx[k];
     }

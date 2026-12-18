@@ -136,6 +136,7 @@ export const en = {
     silencesNotice: {
       sound: (names: string) => `Not cut everywhere: there is still sound under ${names}.`,
       notAnalysed: (names: string) => `Not cut everywhere: the sound of ${names} has not been analysed yet.`,
+      none: 'No silences found to remove.',
     },
     addTrack: 'Add track', mute: 'Mute', hide: 'Hide', lock: 'Lock', empty: 'Drag media here or use “Add to timeline”.',
   },

@@ -251,7 +251,7 @@ describe('timeline.removeSilences cuts only where nobody talks (core-2)', () => 
     const said = 'c_vo counts as music because it has no transcript; if it is speech, transcribe it and run removeSilences again (undo restores this cut).';
     const r = ok(P(), [{ op: 'timeline.removeSilences', padding: 0 }], { analysis });
     expect(r.warnings).toContain(said);
-    expect(r.silences).toEqual({ blocked: [], music: [{ clipId: 'c_vo', mediaId: 'm_vo' }] });
+    expect(r.silences).toEqual({ cut: 1, blocked: [], music: [{ clipId: 'c_vo', mediaId: 'm_vo' }] });
     // not when it is ducked, transcribed, or on a locked track (then it is not cut)
     for (const [p, trs] of [[P([], { duckUnderSpeech: -12 }), {}], [P(), transcripts], [P([], {}, { locked: true }), {}]] as const) {
       const w = ok(p, [{ op: 'timeline.removeSilences', padding: 0 }], { analysis, transcripts: trs }).warnings.join(' ');
@@ -281,6 +281,8 @@ describe('timeline.removeSilences cuts only where nobody talks (core-2)', () => 
       const r = cut(only(clip), {}, analysis);
       expect(total(r.project, 't_m')).toBeCloseTo(20, 5);
       expect(r.warnings.join(' ')).toContain('no audible clip counts as speech');
+      // nothing cut and nothing blocked: the studio says "Geen stiltes gevonden"
+      expect(r.silences).toEqual({ cut: 0, blocked: [], music: [] });
       expect(timelineSilences(only(clip), { analysis, transcripts })).toEqual([]);
     }
   });
@@ -305,7 +307,7 @@ describe('timeline.removeSilences cuts only where nobody talks (core-2)', () => 
     expect(w).toContain('c_b (has sound there)');
     expect(w).not.toContain('c_vo');
     // the same, structured, for the studio
-    expect(r.silences).toEqual({ blocked: [{ clipId: 'c_b', mediaId: 'm_b', reason: 'has sound there' }], music: [] });
+    expect(r.silences).toEqual({ cut: 1, blocked: [{ clipId: 'c_b', mediaId: 'm_b', reason: 'has sound there' }], music: [] });
   });
 
   it('mediaIds limits the cuts to those media, and another clip still blocks them', () => {

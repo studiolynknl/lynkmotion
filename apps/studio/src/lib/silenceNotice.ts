@@ -4,8 +4,9 @@ import type { Lang, Strings } from '../strings/index.ts';
 /**
  * The Stiltes weghalen toast text, in her language: which clips kept silences from being cut, by their media
  * names (the op's own warnings are English and name clip ids, for agents). Clips cut as music are left to the
- * agents: real background music would toast on every cut, and she can do nothing about it. Null when there is
- * nothing to say.
+ * agents: real background music would toast on every cut, and she can do nothing about it. When nothing was cut
+ * and nothing was in the way, it says so: the button would otherwise seem to do nothing. Null when silences were
+ * cut and none were kept.
  */
 export function silenceNotice(report: SilenceReport | undefined, project: Project, s: Strings, lang: Lang): string | null {
   if (!report) return null;
@@ -18,5 +19,6 @@ export function silenceNotice(report: SilenceReport | undefined, project: Projec
     sound.length ? T.sound(names(sound)) : '',
     unknown.length ? T.notAnalysed(names(unknown)) : '',
   ].filter(Boolean);
-  return parts.length ? parts.join(' ') : null;
+  if (parts.length) return parts.join(' ');
+  return report.cut === 0 ? T.none : null;
 }

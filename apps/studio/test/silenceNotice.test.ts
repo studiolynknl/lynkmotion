@@ -15,7 +15,7 @@ const project = ProjectSchema.parse({
 
 describe('silenceNotice: the Stiltes weghalen toast in her language, from the structured report', () => {
   it('names the clips that still have sound there by their media names, once each', () => {
-    const report = { blocked: [
+    const report = { cut: 1, blocked: [
       { clipId: 'c_b', mediaId: 'm_b', reason: 'has sound there' as const },
       { clipId: 'c_b2', mediaId: 'm_b', reason: 'has sound there' as const },
       { clipId: 'c_c', mediaId: 'm_c', reason: 'has sound there' as const },
@@ -25,18 +25,23 @@ describe('silenceNotice: the Stiltes weghalen toast in her language, from the st
   });
 
   it('names clips that are not analysed yet', () => {
-    const report = { blocked: [{ clipId: 'c_vo', mediaId: 'm_vo', reason: 'not analysed yet' as const }], music: [] };
+    const report = { cut: 1, blocked: [{ clipId: 'c_vo', mediaId: 'm_vo', reason: 'not analysed yet' as const }], music: [] };
     expect(silenceNotice(report, project, nl, 'nl')).toBe('Niet overal geknipt: het geluid van Inspreektekst.wav is nog niet geanalyseerd.');
   });
 
   it('leaves clips cut as music to the agents: background music would toast on every cut', () => {
-    expect(silenceNotice({ blocked: [], music: [{ clipId: 'c_vo', mediaId: 'm_vo' }] }, project, nl, 'nl')).toBeNull();
-    const both = { blocked: [{ clipId: 'c_b', mediaId: 'm_b', reason: 'has sound there' as const }], music: [{ clipId: 'c_vo', mediaId: 'm_vo' }] };
+    expect(silenceNotice({ cut: 1, blocked: [], music: [{ clipId: 'c_vo', mediaId: 'm_vo' }] }, project, nl, 'nl')).toBeNull();
+    const both = { cut: 1, blocked: [{ clipId: 'c_b', mediaId: 'm_b', reason: 'has sound there' as const }], music: [{ clipId: 'c_vo', mediaId: 'm_vo' }] };
     expect(silenceNotice(both, project, nl, 'nl')).toBe('Niet overal geknipt: onder Strand.mp4 klinkt nog geluid.');
   });
 
-  it('says nothing when nothing was kept or cut as music', () => {
-    expect(silenceNotice({ blocked: [], music: [] }, project, nl, 'nl')).toBeNull();
+  it('says no silences were found when nothing was cut and nothing blocked', () => {
+    expect(silenceNotice({ cut: 0, blocked: [], music: [] }, project, nl, 'nl')).toBe('Geen stiltes gevonden om weg te halen.');
+    expect(silenceNotice({ cut: 0, blocked: [], music: [{ clipId: 'c_vo', mediaId: 'm_vo' }] }, project, en, 'en')).toBe('No silences found to remove.');
+  });
+
+  it('says nothing when silences were cut and none were kept', () => {
+    expect(silenceNotice({ cut: 2, blocked: [], music: [{ clipId: 'c_vo', mediaId: 'm_vo' }] }, project, nl, 'nl')).toBeNull();
     expect(silenceNotice(undefined, project, nl, 'nl')).toBeNull();
   });
 });

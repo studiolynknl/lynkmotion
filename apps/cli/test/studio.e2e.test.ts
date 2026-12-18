@@ -1443,6 +1443,26 @@ describe('Stiltes weghalen (e2e)', () => {
     expect(text).not.toContain('has sound there');
     expect(text).not.toContain('c_');
   });
+
+  it('says when there is nothing left to cut', async () => {
+    const page = sd.page;
+    const toast = page.locator('[data-testid=error-toast]');
+    if (await toast.count()) await toast.locator('button').click();
+    // without the b-roll the kept silence is cut, quietly
+    const r = await fetch(`${sd.srv.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops: [{ op: 'clip.remove', id: 'c_broll' }], source: 'test' }) });
+    expect(r.ok).toBe(true);
+    const revision = async () => (await (await fetch(`${sd.srv.url}/api/state`)).json()).project.revision as number;
+    const before = await revision();
+    await page.click('[data-testid=remove-silences]');
+    for (const end = Date.now() + 10_000; await revision() === before && Date.now() < end;) await page.waitForTimeout(100);
+    expect(await revision()).toBeGreaterThan(before);
+    await page.waitForTimeout(300);
+    expect(await toast.count()).toBe(0);
+    // what is left is shorter than the minimum: nothing to cut and nothing in the way
+    await page.click('[data-testid=remove-silences]');
+    await toast.waitFor();
+    expect(await toast.innerText()).toContain('Geen stiltes gevonden om weg te halen.');
+  });
 });
 
 /**

@@ -171,6 +171,8 @@ function subtractRegions(from: Region[], cut: Region[]): Region[] {
 export interface SilenceBlocker { clipId: string; mediaId: string; reason: 'not analysed yet' | 'has sound there' }
 /** What removeSilences could not do as asked, for a front end to say in its own words (the warnings say it for agents). */
 export interface SilenceReport {
+  /** How many stretches were cut (0: nothing was found, or everything was blocked). */
+  cut: number;
   blocked: SilenceBlocker[];
   /** Audio clips without transcript words that were cut: music never votes, so a voice-over not transcribed yet is cut like music. */
   music: { clipId: string; mediaId: string }[];

@@ -748,7 +748,8 @@ const HANDLERS: { [K in OpName]: Handler<K> } = {
       && !c.muted && c.volume > 0 && typeof c.duckUnderSpeech !== 'number'
       && !st.transcripts[c.mediaId]?.words.length && merged.some(([a, b]) => a < clipEnd(c) - EPS && b > c.start + EPS));
     for (let i = merged.length - 1; i >= 0; i--) removeRange(st, merged[i][0], merged[i][1], true, op.trackIds);
-    st.silences ??= { blocked: [], music: [] };
+    st.silences ??= { cut: 0, blocked: [], music: [] };
+    st.silences.cut += merged.length;
     st.silences.blocked.push(...scan.blocked);
     st.silences.music.push(...music.map((c) => ({ clipId: c.id, mediaId: c.mediaId })));
     for (const c of music) st.warnings.push(`${c.id} counts as music because it has no transcript; if it is speech, transcribe it and run removeSilences again (undo restores this cut).`);

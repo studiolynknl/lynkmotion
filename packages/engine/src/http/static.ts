@@ -88,7 +88,7 @@ export async function readBody(req: IncomingMessage, limit = 512 * 1024 * 1024):
   let size = 0;
   for await (const c of req) {
     size += (c as Buffer).length;
-    if (size > limit) throw new Error('Request body too large');
+    if (size > limit) throw Object.assign(new Error('Request body too large'), { status: 413 });
     chunks.push(c as Buffer);
   }
   return Buffer.concat(chunks);

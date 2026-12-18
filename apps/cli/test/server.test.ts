@@ -217,6 +217,52 @@ describe('studio server', () => {
     }
   });
 
+  it('keeps the name of an uploaded file as it was written, accents and all', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, {});
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const file = readFileSync(testMedia().logo);
+      const post = async (name: string) => {
+        const res = await fetch(`${srv.url}/api/import`, { method: 'POST', headers: { 'x-filename': encodeURIComponent(name) }, body: file });
+        return (await res.json()) as { ok: boolean; asset: { name: string; path: string } };
+      };
+      const a = await post('café Zürich.png');
+      expect(a.asset.name).toBe('café Zürich.png');
+      const b = await post('ビデオ.png');
+      expect(b.asset.name).toBe('ビデオ.png');
+      // a path in the header is still cut to its file name
+      const c = await post('../../etc/x y.png');
+      expect(c.asset.name).toBe('x y.png');
+      expect(c.asset.path.startsWith('media/')).toBe(true);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('answers 413 to a JSON body over 8 MB', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, {});
+    const srv = await startStudioServer({ dir, port: 0 });
+    try {
+      const big = Buffer.alloc(9 * 1024 * 1024, 0x20);
+      const res = await fetch(`${srv.url}/api/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: big });
+      expect(res.status).toBe(413);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('refuses to listen on an address other than this computer', async () => {
+    const dir = tempDir();
+    await ProjectStore.init(dir, {});
+    for (const host of ['0.0.0.0', '192.168.1.20', '::']) {
+      await expect(startStudioServer({ dir, port: 0, host })).rejects.toThrow(/only .*this computer|127\.0\.0\.1/);
+    }
+    const srv = await startStudioServer({ dir, port: 0, host: 'localhost' });
+    await srv.close();
+  });
+
   it('an uploaded file is moved, not copied', async () => {
     const dir = tempDir();
     await ProjectStore.init(dir, {});
@@ -421,7 +467,7 @@ describe('studio server', () => {
       expect(assets).toHaveLength(1);
       expect(assets[0].path).toBe('media/Mijn-clip.mp4');
       // named as the upload of that file is
-      expect(assets[0].name).toBe('Mijn-clip.mp4');
+      expect(assets[0].name).toBe('Mijn clip.mp4');
       expect(existsSync(src)).toBe(true);
       await expect.poll(() => !!srv.store.analysis[assets[0].id], { timeout: 30_000 }).toBe(true);
       expect(existsSync(srv.store.paths.proxy(assets[0].id))).toBe(true);

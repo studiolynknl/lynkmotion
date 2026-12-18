@@ -112,8 +112,11 @@ function isAllowed(req: IncomingMessage, boundHost: string): boolean {
   }
 }
 
+/** The studio's own calls are small (ops, a chat message); 8 MB leaves room for a long op batch. */
+const MAX_JSON_BODY = 8 * 1024 * 1024;
+
 async function jsonBody<T>(req: IncomingMessage): Promise<T> {
-  const raw = (await readBody(req, 64 * 1024 * 1024)).toString('utf8');
+  const raw = (await readBody(req, MAX_JSON_BODY)).toString('utf8');
   if (!raw) return {} as T;
   try {
     return JSON.parse(raw) as T;
@@ -165,6 +168,10 @@ export async function startStudioServer(opts: {
   assistant?: { keys?: KeyStore; endpoints?: Partial<Record<ProviderId, string>> };
 }): Promise<StudioServer> {
   const host = opts.host ?? '127.0.0.1';
+  // the server has no sign-in: anyone who can reach it can edit and export the project and read its files
+  if (!/^(localhost|127(\.\d+){3}|\[?::1\]?)$/i.test(host)) {
+    throw new Error(`Lynk Motion's studio only listens on this computer (127.0.0.1), not on "${host}": it has no password, so anyone on the network could use it.`);
+  }
   const store = await ProjectStore.open(opts.dir);
   store.watch();
   const routes = new RenderRoutes(store);
@@ -441,10 +448,12 @@ export async function startStudioServer(opts: {
     }
     if (post && path === '/api/import') {
       // Raw file upload (drag & drop in the studio): body = file bytes, X-Filename header.
-      const name = basename(decodeURIComponent(String(req.headers['x-filename'] ?? 'upload.bin'))).replace(/[^\w.-]+/g, '-') || 'upload.bin';
+      // the name she sees keeps its accents; only the temporary path is made safe
+      const name = basename(decodeURIComponent(String(req.headers['x-filename'] ?? 'upload.bin')).replace(/\\/g, '/')) || 'upload.bin';
+      const safe = name.replace(/[^\w.-]+/g, '-') || 'upload.bin';
       const dir = join(store.paths.tmp, `upload-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
       await mkdir(dir, { recursive: true });
-      const tmp = join(dir, name);
+      const tmp = join(dir, safe);
       try {
         // Stream to disk: phone videos are often several GB.
         await pipeline(req, limitBytes(MAX_UPLOAD), createWriteStream(tmp));
@@ -635,7 +644,7 @@ export async function startStudioServer(opts: {
       const assets: MediaAsset[] = [];
       for (const p of paths) {
         // named as an upload of the same file would be
-        const name = basename(p).replace(/[^\w.-]+/g, '-') || 'upload.bin';
+        const name = basename(p) || 'upload.bin';
         const asset = await store.importMedia(p, { analyze: false, name, source: 'studio' });
         assets.push(asset);
         queueAnalysis(asset.id).catch(() => undefined);

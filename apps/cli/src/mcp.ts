@@ -86,7 +86,8 @@ async function runLogged(t: ToolDef, ctx: ToolContext, args: unknown, defaultDir
 }
 
 export function createMcpServer(opts: { project?: string } = {}) {
-  const ws = new Workspace(opts.project ? resolve(opts.project) : undefined);
+  // a long-lived process: its projects run their background work (noise removal, beats)
+  const ws = new Workspace(opts.project ? resolve(opts.project) : undefined, { background: true });
   // the folder `lynk mcp` was started with, or the project the agent created: chosen, so no need to ask
   let defaultDir = ws.defaultDir;
   const ctx: ToolContext = {

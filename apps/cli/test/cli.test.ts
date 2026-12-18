@@ -4,7 +4,8 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
-import { opsInputSource } from '../src/actions.ts';
+import { opsInputSource, Workspace } from '../src/actions.ts';
+import { ProjectStore } from '@lynkmotion/engine';
 
 const BIN = resolve(import.meta.dirname, '..', 'bin', 'lynk.mjs');
 const pexec = promisify(execFile);
@@ -26,6 +27,21 @@ describe('lynk ops input', () => {
     expect(opsInputSource('-', undefined, true)).toBe('stdin');
     expect(opsInputSource('[]', undefined, true)).toBe('arg');
     expect(opsInputSource(undefined, 'ops.json', true)).toBe('file');
+  });
+});
+
+describe('a short command', () => {
+  it('opens the project without starting background work (noise removal, beats)', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Kort' });
+    const m = await s.importMedia(testMedia().music, { analyze: false });
+    await s.apply([{ op: 'clip.add', trackId: s.project.tracks[2].id, clip: { type: 'audio', mediaId: m.id, start: 0, duration: 2, denoise: true } }]);
+    await s.close();
+    const ws = new Workspace();
+    const store = await ws.open(dir);
+    expect(store.background).toBe(false);
+    expect(store.denoisingIds).toEqual([]);
+    await ws.close();
   });
 });
 

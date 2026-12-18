@@ -509,9 +509,9 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
       return { dir: s.dir, music, tone, video };
     }
 
-    it('are found once, in the background, when the project opens', async () => {
+    it('are found once, in the background, when a long-lived opener opens the project', async () => {
       const { dir, music, tone, video } = await oldProject();
-      const s = await ProjectStore.open(dir);
+      const s = await ProjectStore.open(dir, { background: true });
       // open does not wait for them
       expect(s.analysis[music.id].beats).toBeUndefined();
       const events: unknown[] = [];
@@ -526,7 +526,7 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
       expect(JSON.parse(readFileSync(s.paths.analysis(music.id), 'utf8')).beats).toEqual(s.analysis[music.id].beats);
       await s.close();
       // the next open has nothing left to do
-      const again = await ProjectStore.open(dir);
+      const again = await ProjectStore.open(dir, { background: true });
       const later: unknown[] = [];
       again.on('analysis', (e) => later.push(e));
       await again.backfillBeats();
@@ -538,7 +538,7 @@ await store.apply([{ op: 'project.update', name: 'Two' }], { source: 'mcp' });`,
     it('closing the project stops them, and the next open finds them', async () => {
       const { dir, music } = await oldProject();
       // open has started FFmpeg on the click track; the close kills it before anything is written
-      const s = await ProjectStore.open(dir);
+      const s = await ProjectStore.open(dir, { background: true });
       await s.close();
       expect(childProcesses()).toEqual([]);
       expect(JSON.parse(readFileSync(s.paths.analysis(music.id), 'utf8'))).not.toHaveProperty('beats');

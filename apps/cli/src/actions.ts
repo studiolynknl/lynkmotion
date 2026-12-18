@@ -21,7 +21,8 @@ export type RenderHost = { routes: RenderRoutes; baseUrl: string } | undefined;
 export class Workspace {
   private stores = new Map<string, Promise<ProjectStore>>();
 
-  constructor(readonly defaultDir?: string) {}
+  /** `background`: a long-lived process (`lynk mcp`), whose stores start noise removal and the beat backfill. */
+  constructor(readonly defaultDir?: string, private readonly opts: { background?: boolean } = {}) {}
 
   resolveDir(dir?: string): string {
     const d = dir ?? this.defaultDir;
@@ -33,7 +34,7 @@ export class Workspace {
     const abs = this.resolveDir(dir);
     let s = this.stores.get(abs);
     if (!s) {
-      s = ProjectStore.open(abs);
+      s = ProjectStore.open(abs, { background: this.opts.background });
       this.stores.set(abs, s);
       s.catch(() => this.stores.delete(abs));
     }

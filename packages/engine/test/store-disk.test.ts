@@ -235,3 +235,46 @@ describe('the project lock', () => {
     await b.close();
   });
 });
+
+describe('background work when a project opens', () => {
+  /** A project with a "Ruis weg" clip whose cleaned audio is not made yet, and music analysed before beat detection. */
+  async function project() {
+    const dir = tempDir();
+    const s = await ProjectStore.init(join(dir, 'p'), { name: 'Achtergrond' });
+    const m = await s.importMedia(testMedia().music);
+    const { beats: _b, bpm: _p, ...old } = s.analysis[m.id];
+    writeFileSync(s.paths.analysis(m.id), JSON.stringify(old, null, 2));
+    const clip = { type: 'audio' as const, mediaId: m.id, start: 0, duration: 2, denoise: true };
+    expect((await s.apply([{ op: 'clip.add', trackId: s.project.tracks[2].id, clip }], { source: 'test' })).ok).toBe(true);
+    await s.close();
+    rmSync(s.paths.denoised(m.id), { force: true });
+    return { dir: s.dir, m };
+  }
+  const beatsOnDisk = (s: ProjectStore, id: string) => 'beats' in JSON.parse(readFileSync(s.paths.analysis(id), 'utf8'));
+
+  it('is not started by a short command, nor by its edits', async () => {
+    const { dir, m } = await project();
+    const s = await ProjectStore.open(dir);
+    expect(s.background).toBe(false);
+    expect(s.denoisingIds).toEqual([]);
+    await s.apply([{ op: 'marker.add', t: 1 }], { source: 'cli' });
+    expect(s.denoisingIds).toEqual([]);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(beatsOnDisk(s, m.id)).toBe(false);
+    await s.close();
+    // asked for, it still runs: an export waits for the cleaned audio it needs
+    const again = await ProjectStore.open(dir);
+    expect(await again.ensureDenoised(m.id)).toBe(true);
+    await again.close();
+  });
+
+  it('is started by a long-lived opener (the studio, lynk mcp)', async () => {
+    const { dir, m } = await project();
+    const s = await ProjectStore.open(dir, { background: true });
+    expect(s.background).toBe(true);
+    expect(s.denoisingIds).toEqual([m.id]);
+    await expect.poll(() => beatsOnDisk(s, m.id), { timeout: 20_000 }).toBe(true);
+    await expect.poll(() => s.denoised.has(m.id), { timeout: 20_000 }).toBe(true);
+    await s.close();
+  });
+});

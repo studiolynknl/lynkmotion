@@ -105,12 +105,12 @@ describe('ensureDenoised', () => {
   });
 });
 
-describe('when the store starts noise removal', () => {
+describe('when a store opened for background work starts noise removal', () => {
   const clipWith = (s: ProjectStore, mediaId: string) => ({ op: 'clip.add' as const, trackId: s.project.tracks[2].id, clip: { type: 'audio' as const, mediaId, start: 0, duration: 2, denoise: true } });
 
-  it('starts it for an op that sets denoise, with no server involved', async () => {
+  it('starts it for an op that sets denoise, with no server involved (lynk mcp)', async () => {
     const dir = tempDir();
-    const s = await ProjectStore.init(dir, { name: 'Op' });
+    const s = await ProjectStore.init(dir, { name: 'Op', background: true });
     const m = await s.importMedia(noisyTone(dir), { analyze: false });
     const runs: string[][] = [];
     s.denoiseRunner = async (args) => { runs.push(args); throw new Error('stub'); };
@@ -126,7 +126,7 @@ describe('when the store starts noise removal', () => {
     s.denoiseRunner = async () => { throw new Error('stub'); };
     await s.apply([clipWith(s, m.id)]);
     await s.close();
-    const again = await ProjectStore.open(dir);
+    const again = await ProjectStore.open(dir, { background: true });
     await expect.poll(() => existsSync(again.paths.denoised(m.id))).toBe(true);
     expect(again.denoised.has(m.id)).toBe(true);
     await again.close();
@@ -134,7 +134,7 @@ describe('when the store starts noise removal', () => {
 
   it('does not run FFmpeg again for a media it failed for, on later changes', async () => {
     const dir = tempDir();
-    const s = await ProjectStore.init(dir, { name: 'Failed' });
+    const s = await ProjectStore.init(dir, { name: 'Failed', background: true });
     const m = await s.importMedia(noisyTone(dir), { analyze: false });
     let runs = 0;
     const events: string[] = [];

@@ -172,7 +172,7 @@ export async function startStudioServer(opts: {
   if (!/^(localhost|127(\.\d+){3}|\[?::1\]?)$/i.test(host)) {
     throw new Error(`Lynk Motion's studio only listens on this computer (127.0.0.1), not on "${host}": it has no password, so anyone on the network could use it.`);
   }
-  const store = await ProjectStore.open(opts.dir);
+  const store = await ProjectStore.open(opts.dir, { background: true });
   store.watch();
   const routes = new RenderRoutes(store);
   const jobs = new Map<string, ExportJob>();

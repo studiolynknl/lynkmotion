@@ -475,7 +475,8 @@ describe('export with noise removal', () => {
     const dir = tempDir();
     const tone = join(dir, 'tone.wav');
     execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=48000:duration=2', '-ac', '2', tone]);
-    const s = await ProjectStore.init(dir, { name: 'Denoise', width: 320, height: 568 });
+    // as the studio and `lynk mcp` open it: an edit that sets "denoise" starts the run in the background
+    const s = await ProjectStore.init(dir, { name: 'Denoise', width: 320, height: 568, background: true });
     const m = await s.importMedia(tone, { analyze: false });
     if (runner) s.denoiseRunner = runner;
     const r = await s.apply([{ op: 'clip.add', trackId: s.project.tracks[2].id, clip: { type: 'audio', mediaId: m.id, start: 0, duration: 2, denoise: true } }]);

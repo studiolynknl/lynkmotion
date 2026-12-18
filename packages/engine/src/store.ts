@@ -254,6 +254,13 @@ export class ProjectStore extends EventEmitter {
   /** The beat backfill running now (see backfillBeats). */
   private beatsBackfill: Promise<void> | null = null;
   private closed = false;
+  /**
+   * Opened by a long-lived process (the studio server, `lynk mcp`): it starts work of its own in the
+   * background, noise removal and the beat backfill. A short command (`lynk ops`, `lynk context`, an
+   * export) would only start FFmpeg to kill it on exit; it runs what it asks for itself.
+   */
+  private backgroundWork = false;
+  get background() { return this.backgroundWork; }
   /** Aborted by close(): stops the analyses running in this store, FFmpeg processes and all. */
   private readonly closing = new AbortController();
   /** Analyses running now; close() waits for them (and so for their FFmpeg processes) to end. */
@@ -275,10 +282,12 @@ export class ProjectStore extends EventEmitter {
     this.paths = projectPaths(dir);
   }
 
-  static async init(dir: string, opts: { name?: string; width?: number; height?: number; fps?: number }): Promise<ProjectStore> {
+  /** `background`: see open(). */
+  static async init(dir: string, opts: { name?: string; width?: number; height?: number; fps?: number; background?: boolean }): Promise<ProjectStore> {
     const abs = resolve(dir);
     if (existsSync(join(abs, 'project.json'))) throw new Error(`${abs} already contains a project.json`);
     const s = new ProjectStore(abs);
+    s.backgroundWork = opts.background === true;
     for (const d of [abs, s.paths.media, s.paths.transcripts, s.paths.analysisDir, s.paths.scenes, s.paths.fonts, s.paths.exports]) await mkdir(d, { recursive: true });
     s.project = createProject({ name: opts.name ?? basename(abs), width: opts.width, height: opts.height, fps: opts.fps });
     s.projectSig = await writeAtomic(s.paths.project, JSON.stringify(s.project, null, 2));
@@ -289,15 +298,22 @@ export class ProjectStore extends EventEmitter {
     return s;
   }
 
-  static async open(dir: string): Promise<ProjectStore> {
+  /**
+   * Open a project. `background`: only for long-lived openers (the studio server, `lynk mcp`), which then
+   * start noise removal and the beat backfill now and after each change; a short command leaves them out.
+   */
+  static async open(dir: string, opts: { background?: boolean } = {}): Promise<ProjectStore> {
     const abs = resolve(dir);
     if (!existsSync(join(abs, 'project.json'))) throw new Error(`No project.json in ${abs}. Create one with \`lynk init ${dir}\`.`);
     const s = new ProjectStore(abs);
+    s.backgroundWork = opts.background === true;
     await s.loadAll();
     await s.loadUndoState();
     s.syncProgress();
-    s.ensureProjectDenoised();
-    void s.backfillBeats();
+    if (s.backgroundWork) {
+      s.ensureProjectDenoised();
+      void s.backfillBeats();
+    }
     return s;
   }
 
@@ -834,10 +850,11 @@ export class ProjectStore extends EventEmitter {
 
   /**
    * Start the noise removal of every media a clip asks it for ("denoise": true), except media it failed
-   * for until that media changes. Runs when the project opens and after every change (edit, undo, reload).
+   * for until that media changes. Runs when the project opens and after every change (edit, undo, reload),
+   * in a store opened for background work only.
    */
   ensureProjectDenoised(): void {
-    if (this.closed) return;
+    if (this.closed || !this.backgroundWork) return;
     const wanted = new Set<string>();
     for (const t of this.project.tracks) for (const c of t.clips) if ((c.type === 'video' || c.type === 'audio') && c.denoise) wanted.add(c.mediaId);
     for (const id of wanted) {
@@ -849,7 +866,7 @@ export class ProjectStore extends EventEmitter {
 
   /**
    * Find the beats of music analysed before beat detection: audio media whose analysis has no `beats`,
-   * one at a time. open() starts it in the background; a call while it runs gets the same promise. Each
+   * one at a time. open() starts it for a long-lived opener; a call while it runs gets the same promise. Each
    * result is published as an analysis is (memory, file, an 'analysis' event with status 'done'). Never
    * rejects: a failure is a warning. close() stops it, and the next open tries again.
    */

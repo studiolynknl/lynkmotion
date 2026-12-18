@@ -145,7 +145,8 @@ export const TOOLS: ToolDef[] = [
       fps: z.number().positive().optional(),
     },
     async run(ctx, a) {
-      const s = await ProjectStore.init(a.dir, a);
+      // only `lynk mcp` offers this tool: a long-lived process, so the project runs its background work
+      const s = await ProjectStore.init(a.dir, { ...a, background: true });
       ctx.created?.(s);
       return text(`Created ${s.project.name} in ${s.dir}. Tracks: ${s.project.tracks.map((t) => `${t.id} (${t.name}, ${t.kind})`).join(', ')}. Next: import_media.`);
     },

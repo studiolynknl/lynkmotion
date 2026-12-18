@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { closeRenderers, getBrowser, ProjectStore } from '@lynkmotion/engine';
-import { longTranscriptProject, tempDir } from '../../../packages/engine/test/fixtures.ts';
+import { longTranscriptProject, tempDir, testMedia } from '../../../packages/engine/test/fixtures.ts';
 import { contextAction } from '../src/actions.ts';
 import { currentProjectFile, writeCurrentProject, clearCurrentProject } from '../src/current.ts';
 import { readActivity } from '@lynkmotion/engine';
@@ -107,6 +107,23 @@ describe('MCP server', () => {
     expect(text).toContain('(only from 3600.00 to 3700.00)');
     expect(text.length).toBeLessThan(10_000);
     await client.close();
+  });
+
+  it('starts the background work a long-lived opener does: noise removal of "Ruis weg" clips', async () => {
+    const dir = tempDir();
+    const s = await ProjectStore.init(dir, { name: 'Ruis' });
+    const m = await s.importMedia(testMedia().music, { analyze: false });
+    await s.apply([{ op: 'clip.add', trackId: s.project.tracks[2].id, clip: { type: 'audio', mediaId: m.id, start: 0, duration: 2, denoise: true } }]);
+    await s.close();
+    expect(existsSync(s.paths.denoised(m.id))).toBe(false);
+    const server = createMcpServer({ project: dir });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test', version: '0' });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    await client.callTool({ name: 'get_context', arguments: {} });
+    await expect.poll(() => existsSync(s.paths.denoised(m.id)), { timeout: 20_000 }).toBe(true);
+    await client.close();
+    await server.close();
   });
 
   it('closing the server closes its projects and the browser they rendered in before it returns', async () => {

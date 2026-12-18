@@ -156,6 +156,34 @@ describe('MCP server', () => {
     expect(err).not.toMatch(/RangeError|Maximum call stack/);
   }, 30000);
 
+  it('export out from MCP: a relative path lands in the project\'s exports folder, ~ is the home folder, a missing folder is made', async () => {
+    const dir = tempDir();
+    const store = await ProjectStore.init(dir, { name: 'Out reel', width: 160, height: 120 });
+    await store.apply([{ op: 'clip.add', trackId: store.project.tracks[1].id, clip: { type: 'text', text: 'Hi', start: 0, duration: 1 } }], { source: 'test' });
+    store.close();
+    const server = createMcpServer({ project: dir });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test', version: '0' });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const home = tempDir();
+    const oldHome = process.env.HOME;
+    const oldProfile = process.env.USERPROFILE;
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    try {
+      for (const [out, expected] of [['drafts/one.mp4', join(dir, 'exports', 'drafts', 'one.mp4')], ['~/Movies/two.mp4', join(home, 'Movies', 'two.mp4')]] as const) {
+        const r = await client.callTool({ name: 'export', arguments: { preset: 'custom', quality: 'small', out, range: { start: 0, end: 0.5 } } });
+        expect(r.isError, (r.content as TextContent[])[0].text).toBeFalsy();
+        expect(JSON.parse((r.content as TextContent[])[0].text).file).toBe(expected);
+        expect(existsSync(expected)).toBe(true);
+      }
+    } finally {
+      if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
+      if (oldProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldProfile;
+    }
+    await client.close();
+  }, 120_000);
+
   it('instructions name report_progress in the workflow and say to act on notes, then remove them', async () => {
     const server = createMcpServer({ project: tempDir() });
     const [a, b] = InMemoryTransport.createLinkedPair();

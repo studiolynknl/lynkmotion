@@ -5,6 +5,7 @@
  * assistant inside it get the same behaviour and the same messages.
  */
 import { mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, relative, resolve, win32 } from 'node:path';
 import { z } from 'zod';
 import { MAX_ETA_SECONDS, parseTime, referenceMarkdown } from '@lynkmotion/core';
@@ -102,12 +103,16 @@ async function withHeartbeat<T>(store: ProjectStore, ctx: ToolContext, fn: () =>
  * Where an export goes. The assistant's export always goes into the project's exports/ folder: its `out`
  * is a file name there (a folder inside it is fine). An absolute path, or one that leads out of the
  * folder with `..`, is refused, since text in her footage reaches the model and could ask for any file.
- * From MCP, `out` is read against the caller's working folder as before, and an absolute path is used
- * as given.
+ * From MCP, an absolute path is used as given, `~` is the home folder, and a relative path is read
+ * against the project's exports/ folder (the MCP process's own working folder is wherever the AI app
+ * started it).
  */
 function exportOut(store: ProjectStore, ctx: ToolContext, out: string | undefined): string | undefined {
   if (!out) return undefined;
-  if (ctx.source !== 'assistant') return resolve(out);
+  if (ctx.source !== 'assistant') {
+    const home = out === '~' || /^~[\\/]/.test(out) ? resolve(homedir(), out.slice(2)) : undefined;
+    return home ?? resolve(store.paths.exports, out);
+  }
   const exports = resolve(store.paths.exports);
   const file = resolve(exports, out);
   const inside = relative(exports, file);
@@ -273,7 +278,7 @@ export const TOOLS: ToolDef[] = [
       preset: z.string().optional().describe('tiktok, instagram-reels, instagram-feed, youtube-shorts, youtube, linkedin, x, whatsapp, custom (see list_presets). Default tiktok.'),
       quality: z.enum(['small', 'balanced', 'high']).optional(),
       targetSizeMB: z.number().positive().optional().describe('Two-pass encode to hit this size.'),
-      out: z.string().optional().describe('Output path (default: exports/).'),
+      out: z.string().optional().describe('Output .mp4 path (default: a file in the project\'s exports/ folder). A relative path is read from that folder, ~ is your home folder, and missing folders are created.'),
       range: z.object({ start: z.number().min(0), end: z.number().positive() }).optional(),
     },
     async run(ctx, a) {

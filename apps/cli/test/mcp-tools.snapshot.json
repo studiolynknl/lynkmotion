@@ -355,7 +355,7 @@
             "exclusiveMinimum": 0
           },
           "out": {
-            "description": "Output path (default: exports/).",
+            "description": "Output .mp4 path (default: a file in the project's exports/ folder). A relative path is read from that folder, ~ is your home folder, and missing folders are created.",
             "type": "string"
           },
           "range": {
